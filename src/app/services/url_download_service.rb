@@ -10,6 +10,9 @@ class UrlDownloadService
   PROGRESS_INTERVAL_SEC = 1
   # HuBMAP assets CDN rejects requests with no / default curl User-Agent (HTTP 403).
   USER_AGENT = 'ASAP-external-catalog (https://asap.epfl.ch)'.freeze
+  HTML_STARTS = ['<!doctype html', '<html', '<head', '<body'].freeze
+  WEB_PAGE_MESSAGE = 'The link led to a web page (HTML), not to a data file. If it is a Google Drive, Dropbox or ' \
+                     "repository page link, use the file's direct download link, or download the file and upload it.".freeze
 
   class Error < StandardError; end
 
@@ -61,9 +64,19 @@ class UrlDownloadService
     end
 
     verify_complete!(@expected_size)
+    verify_not_web_page!
     size = File.size(@dest_path)
     report_progress!(downloaded: size)
     size
+  end
+
+  # True when the file starts like an HTML page (BOM and leading whitespace ignored).
+  def self.web_page?(path)
+    head = File.open(path, 'rb') { |f| f.read(4096) } || ''
+    text = head.dup.force_encoding(Encoding::UTF_8).scrub.delete_prefix("﻿").lstrip.downcase
+    text.start_with?(*HTML_STARTS) || (text.include?('<html') && (text.include?('<head') || text.include?('<script')))
+  rescue SystemCallError
+    false
   end
 
   private
@@ -182,6 +195,17 @@ class UrlDownloadService
 
     raise Error,
           "Download incomplete: got #{actual} bytes, expected #{expected} bytes from Content-Length"
+  end
+
+  # A share link (Google Drive, Dropbox, a repository landing page) answers HTTP 200 with a web page, which curl --fail
+  # accepts: preparsing would then read the HTML as a data matrix. The page is deleted, otherwise a retry would resume
+  # (curl -C -) after its last byte.
+  def verify_not_web_page!
+    return unless self.class.web_page?(@dest_path)
+
+    @logger.info("[UrlDownloadService] Fu##{@fu.id} #{@url} returned a web page, not a file")
+    FileUtils.rm_f(@dest_path)
+    raise Error, WEB_PAGE_MESSAGE
   end
 
   def fetch_remote_size

@@ -55,6 +55,36 @@ class UrlDownloadServiceTest < ActiveSupport::TestCase
     assert_match(/expected 100 bytes/, error.message)
   end
 
+  # A Google Drive / Dropbox share link answers HTTP 200 with a web page; it was saved and preparsed as a matrix.
+  test 'refuses a web page and deletes it so a retry does not resume after it' do
+    fu, dest = remote_fu('input_file.txt')
+    service = UrlDownloadService.new(fu: fu, url: fu.url, dest_path: dest)
+    service.define_singleton_method(:fetch_remote_size) { nil }
+    service.define_singleton_method(:download_with_curl!) do |_pid_path|
+      File.write(dest, "\n  <!doctype html><html lang=\"en-US\"><head><script>z=[\"BOQ_wizbind\"]</script></head></html>")
+    end
+
+    error = assert_raises(UrlDownloadService::Error) { service.call }
+    assert_equal UrlDownloadService::WEB_PAGE_MESSAGE, error.message
+    refute File.exist?(dest), 'the downloaded web page should be deleted'
+  end
+
+  test 'keeps text matrices and binary files' do
+    {
+      'input_file.txt' => "gene\tcell1\tcell2\nWASH7P\t0\t1\n",
+      'input_file.csv' => "\"\",\"cell1\"\n\"html\",3\n",
+      'input_file.h5ad' => "\x89HDF\r\n\x1a\n#{'x' * 64}".b
+    }.each do |name, content|
+      fu, dest = remote_fu(name)
+      service = UrlDownloadService.new(fu: fu, url: fu.url, dest_path: dest)
+      service.define_singleton_method(:fetch_remote_size) { nil }
+      service.define_singleton_method(:download_with_curl!) { |_pid_path| File.binwrite(dest, content) }
+
+      assert_equal content.bytesize, service.call, name
+      assert File.exist?(dest), name
+    end
+  end
+
   test 'progress_callback receives downloaded and total bytes' do
     fu = register_for_test_cleanup(
       Fu.create!(
@@ -81,5 +111,22 @@ class UrlDownloadServiceTest < ActiveSupport::TestCase
 
     assert_equal 20, service.call
     assert reports.any? { |downloaded, total| downloaded == 20 && total == 20 }
+  end
+
+  private
+
+  def remote_fu(upload_file_name)
+    fu = register_for_test_cleanup(
+      Fu.create!(
+        name: upload_file_name,
+        upload_file_name: upload_file_name,
+        upload_file_size: 0,
+        status: 'downloading',
+        url: "https://example.com/#{upload_file_name}"
+      )
+    )
+    dest = File.join(fu.global_upload_dir.to_s, fu.upload_file_name)
+    FileUtils.mkdir_p(File.dirname(dest))
+    [fu, dest]
   end
 end

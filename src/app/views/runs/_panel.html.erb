@@ -780,6 +780,18 @@
       <% end %>
       <%# End of std_view conditional - our improved sections are always shown above %>
 
+      <!-- Software: exact Docker build the run executed in (recorded when the run starts) -->
+      <% if @run&.docker_build %>
+        <div class="pt-4 border-t border-gray-200 relative">
+          <h4 class="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-2 flex items-center gap-2">
+            <i class="fab fa-docker text-gray-500"></i>
+            Software
+          </h4>
+          <span class="text-xs font-medium text-gray-500 uppercase">Docker image</span>
+          <p class="mt-1"><%= render 'shared/docker_build', build: @run.docker_build %></p>
+        </div>
+      <% end %>
+
       <!-- Additional Information (Admin only) -->
       <% if admin? %>
         <div class="pt-4 border-t border-gray-200 relative">

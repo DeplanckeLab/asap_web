@@ -83,4 +83,33 @@ class DockerImageTest < ActiveSupport::TestCase
       assert_equal digest, build.digest
     end
   end
+
+  def build_for(image, tag, hex)
+    register_for_test_cleanup(DockerBuild.create!(docker_image: image, tag: tag, digest: "sha256:#{hex * 64}"))
+  end
+
+  test 'current_build is the build recorded for the pinned patch tag' do
+    image = pin_image('test/asap_run_current', 'v8.8')
+    assert_nil image.current_build
+
+    build_for(image, 'v8.7', 'd')
+    pinned = build_for(image, 'v8.8', 'e')
+    assert_equal pinned, image.current_build
+    assert_equal 'sha256:eeeeeeeeeeee', pinned.short_digest
+    assert_equal 'test/asap_run_current:v8.8', pinned.full_name
+  end
+
+  test 'latest_run_with_build is the most recent run started with one of the image builds' do
+    image = pin_image('test/asap_run_latest', 'v8.8')
+    assert_nil image.latest_run_with_build
+
+    older = build_for(image, 'v8.7', '1')
+    newer = build_for(image, 'v8.8', '2')
+    project = create_test_project!(user_id: User::GUEST_SANDBOX_USER_ID, public: false)
+    register_for_test_cleanup(Run.create!(project_id: project.id, step_id: Step.order(:id).first.id, docker_build_id: newer.id))
+    latest = register_for_test_cleanup(Run.create!(project_id: project.id, step_id: Step.order(:id).first.id, docker_build_id: older.id))
+
+    assert_equal latest, image.latest_run_with_build
+    assert_equal older, image.latest_run_with_build.docker_build
+  end
 end

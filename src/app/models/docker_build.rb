@@ -212,6 +212,11 @@ class DockerBuild < ApplicationRecord
     "#{docker_image.name}:#{tag}"
   end
 
+  # sha256:abd0d8a08c7a: enough to tell builds apart on screen.
+  def short_digest
+    digest.to_s[0, 19]
+  end
+
   # Hub URL uses the major catalog tag (v8), not the patch tag (v8.1).
   def dockerhub_layers_url
     major_ref = "#{docker_image.name}:#{docker_image.tag}"

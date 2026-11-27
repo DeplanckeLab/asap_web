@@ -2228,15 +2228,8 @@ class ProjectsController < ApplicationController
         h_cmd['docker_call'] = h_cmd['docker_call'].gsub('--network=asap2_asap_network', '--net=host')
       end
       h_cmd['time_call'] = nil
-      %w[opts args].each do |ek|
-        next unless h_cmd[ek]
-
-        h_cmd[ek].each_index do |i|
-          next unless h_cmd[ek][i] && h_cmd[ek][i]['value']
-
-          h_cmd[ek][i]['value'] = h_cmd[ek][i]['value'].to_s.gsub(project_dir.to_s, '$PROJECT_DIR')
-        end
-      end
+      # Option values keep the real project path here: Basic.build_cmd refuses `$` in a value, so the path
+      # is replaced by $PROJECT_DIR in the built command line below.
 
       db_meta = h_cmd['db_json']
       if db_meta.is_a?(Hash)
@@ -2272,7 +2265,17 @@ class ProjectsController < ApplicationController
       list_cmds.push("echo '-> #{operation}'")
       list_cmds.push('')
 
-      cmd_line = Basic.build_cmd(h_cmd)
+      begin
+        cmd_line = Basic.build_cmd(h_cmd)
+      rescue Basic::UnsafeCommandParameterError => e
+        # A run recorded before parameters were checked: leave its command out rather than export it
+        # (the script is meant to be run by the user) or fail the whole export. The value is not copied
+        # into the script, even as a comment.
+        Rails.logger.warn("[ProjectsController#get_commands] run #{run.id} not exported: #{e.message}")
+        list_cmds.push('## Command not exported: one of its parameters contains characters not allowed in a shell command.')
+        list_cmds.push('')
+        next
+      end
       cmd_line = cmd_line.gsub(project_dir.to_s, '$PROJECT_DIR')
       cmd_line = cmd_line.gsub(/postgres:\d+\/asap_data_v\d+/, "$ASAP_DATA_DB_HOST:$ASAP_DATA_DB_PORT/#{asap_data_db}")
       cmd_line = cmd_line.gsub(/postgres:\d+\/asap2_data_v\d+/, "$ASAP_DATA_DB_HOST:$ASAP_DATA_DB_PORT/#{asap_data_db}")

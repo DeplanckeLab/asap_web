@@ -200,6 +200,38 @@
                   </span>
                 <% end %>
               </div>
+              <% if record %>
+                <% current_build = record.current_build %>
+                <% latest_run = record.latest_run_with_build %>
+                <% if record.runtime_tag.present? || latest_run %>
+                  <dl class="grid grid-cols-1 gap-3 border-t border-gray-200 bg-white px-4 py-3 sm:grid-cols-2">
+                    <% if record.runtime_tag.present? %>
+                      <div>
+                        <dt class="text-xs font-medium uppercase text-gray-500">Build used for new runs</dt>
+                        <dd class="mt-1">
+                          <% if current_build %>
+                            <%= render 'shared/docker_build', build: current_build %>
+                          <% else %>
+                            <span class="font-mono text-sm text-gray-900"><%= record.runtime_ref %></span>
+                            <span class="text-xs text-gray-500">(no run with it yet)</span>
+                          <% end %>
+                        </dd>
+                      </div>
+                    <% end %>
+                    <% if latest_run %>
+                      <div>
+                        <dt class="text-xs font-medium uppercase text-gray-500">Latest build used by a run</dt>
+                        <dd class="mt-1">
+                          <%= render 'shared/docker_build', build: latest_run.docker_build %>
+                          <span class="block text-xs text-gray-500">
+                            run started <%= l((latest_run.start_time || latest_run.submitted_at || latest_run.created_at), format: :short) %>
+                          </span>
+                        </dd>
+                      </div>
+                    <% end %>
+                  </dl>
+                <% end %>
+              <% end %>
               <% if tools.present? %>
                 <% if grouped_tools.present? %>
                   <div class="divide-y divide-gray-100">

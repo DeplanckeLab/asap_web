@@ -6627,8 +6627,18 @@ module Basic
       #  
       #end
       
-      h_std_method_attrs = JSON.parse(h_p[:std_method].attrs_json)
-      
+      # Attr definitions used for defaults when a run attr is blank: std_method attrs complemented by the
+      # step-level method_attrs_json (e.g. enrichment's adj_method default "fdr" lives only on the step).
+      # Without the step fallback, a missing value yields a bare option (`-adj -geneset ...`).
+      h_std_method_attrs = (JSON.parse(h_p[:std_method].attrs_json.presence || '{}') rescue {})
+      h_step_method_attrs = (JSON.parse(step.method_attrs_json.presence || '{}') rescue {})
+      if h_step_method_attrs.is_a?(Hash)
+        h_step_method_attrs.each do |k, v|
+          next unless v.is_a?(Hash)
+          h_std_method_attrs[k] = h_std_method_attrs[k].is_a?(Hash) ? v.merge(h_std_method_attrs[k]) : v
+        end
+      end
+
       run_parents = []
       h_parent_runs = {}
       
@@ -7318,8 +7328,8 @@ module Basic
       h_cmd['args'] ||= []
       cmd_parts = [
         h_cmd['program'],
-        h_cmd['opts'].map { |e| command_json_opt_shell_fragment(e) }.join(' '),
-        h_cmd['args'].map { |e| safe_cmdline_param(e['value']) }.join(' '),
+        h_cmd['opts'].map { |e| command_json_opt_shell_fragment(e, docker_wrapped: docker_wrapped_command?(h_cmd)) }.join(' '),
+        h_cmd['args'].map { |e| safe_cmdline_param(e['value'], docker_wrapped: docker_wrapped_command?(h_cmd)) }.join(' '),
         (h_cmd['exec_stdout']) ? "1> #{h_cmd['exec_stdout']}" : nil,
         (h_cmd['exec_stderr']) ? "2> #{h_cmd['exec_stderr']}" : nil
       ]
@@ -7423,20 +7433,23 @@ module Basic
     end
     private :substitute_docker_call_placeholders!
 
-    def command_json_opt_shell_fragment(entry)
+    def command_json_opt_shell_fragment(entry, docker_wrapped: true)
       opt = entry['opt']
       val = entry['value']
       return opt.to_s if val.nil? || val.to_s.strip == ''
 
-      "#{opt} #{safe_cmdline_param(val)}"
+      "#{opt} #{safe_cmdline_param(val, docker_wrapped: docker_wrapped)}"
     end
     private :command_json_opt_shell_fragment
 
-    # Characters that let a value escape its argument position in the generated
-    # command line. Values pass through several shell layers (host spawn shell,
-    # `docker run ... "..."`, then `sh -c '...'`), so these cannot be quoted
-    # reliably and are rejected instead.
+    # Characters that let a value escape its argument position in the generated command line. A value
+    # passes through three shell layers: the shell that runs `docker run ... -c "<core>"` (Slurm batch
+    # script or spawn), the container's /bin/sh running <core> = `sh -c '<body>'`, then the sh running
+    # <body>. Values with these characters are encoded for all three layers (shell_layers_quoted_param);
+    # values without them keep their historical encoding, so existing commands are unchanged.
     UNSAFE_CMDLINE_CHARS = /[`$'\\;&|<>\n\r\0]/
+    # Never accepted: line breaks and NUL have no business in a parameter value.
+    REJECTED_CMDLINE_CHARS = /[\n\r\0]/
     # Single-character delimiter values that are legitimately passed to parsers;
     # a backslash escape survives all shell layers and yields the literal char.
     # "\\t" (backslash + t) is a legacy tab-delimiter spelling, passed unchanged.
@@ -7444,19 +7457,37 @@ module Basic
 
     class UnsafeCommandParameterError < ArgumentError; end
 
-    def safe_cmdline_param p
+    # docker_wrapped: false for commands with no `docker run ... "<core>"` layer (rails programs, run in the
+    # website container through `bash -c '...'`): there, values with shell metacharacters are still refused.
+    def safe_cmdline_param p, docker_wrapped: true
       p = p.to_s
       return CMDLINE_DELIMITER_VALUES[p] if CMDLINE_DELIMITER_VALUES.key?(p)
-      if p.match?(UNSAFE_CMDLINE_CHARS)
+      if p.match?(REJECTED_CMDLINE_CHARS) || (!docker_wrapped && p.match?(UNSAFE_CMDLINE_CHARS))
         raise UnsafeCommandParameterError,
               "Parameter value contains characters that are not allowed (` $ ' \\ ; & | < > or line breaks): #{p[0, 80].inspect}"
       end
+      return shell_layers_quoted_param(p) if p.match?(UNSAFE_CMDLINE_CHARS)
       if p.match(/["\s]/)
         p = "\"#{p}\""
         p.gsub!(/(["])/){|var| "\\#{var}"}
       end
       return p
     end
+
+    # One literal argument for the innermost sh, written for the three layers it passes through (innermost
+    # first): a double-quoted word for the sh running the body; then '\'' for each ' as the body sits in
+    # `sh -c '...'`; then backslashes before \\ $ ` " as <core> sits in `docker run ... "..."`.
+    def shell_layers_quoted_param(value)
+      word = '"' + value.gsub(/[\\$`"]/) { |c| "\\#{c}" } + '"'
+      word = word.gsub("'") { "'\\''" }
+      word.gsub(/[\\$`"]/) { |c| "\\#{c}" }
+    end
+    private :shell_layers_quoted_param
+
+    def docker_wrapped_command?(h_cmd)
+      !(h_cmd['program'] && h_cmd['program'].start_with?('rails'))
+    end
+    private :docker_wrapped_command?
 
     def build_cmd h_cmd
       puts "H_CMD: " + h_cmd.to_json
@@ -7475,8 +7506,8 @@ module Basic
       
       cmd_parts = [
                    program_cmd,
-                   h_cmd['opts'].map { |e| command_json_opt_shell_fragment(e) }.join(" "), 
-                   h_cmd['args'].map{|e| safe_cmdline_param(e['value'])}.join(" "),
+                   h_cmd['opts'].map { |e| command_json_opt_shell_fragment(e, docker_wrapped: docker_wrapped_command?(h_cmd)) }.join(" "),
+                   h_cmd['args'].map{|e| safe_cmdline_param(e['value'], docker_wrapped: docker_wrapped_command?(h_cmd))}.join(" "),
                    (h_cmd['exec_stdout']) ? "1> #{h_cmd['exec_stdout']}" : nil,
                    (h_cmd['exec_stderr']) ? "2> #{h_cmd['exec_stderr']}" : nil
                   ]
@@ -8802,4 +8833,7 @@ puts "TEST RUN"
       return t.select{|e| e}.sort.last
     end
   end
+
+  # Defined inside `class << self` with the command builders: callers rescue it as Basic::UnsafeCommandParameterError.
+  UnsafeCommandParameterError = singleton_class::UnsafeCommandParameterError
 end

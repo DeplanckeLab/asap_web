@@ -1,0 +1,14 @@
+<%# One Docker build: image:patch tag and short digest, linked to its layers on Docker Hub.
+   Parameters:
+   - build: DockerBuild %>
+<% build = local_assigns.fetch(:build) %>
+<% layers_url = build.dockerhub_layers_url %>
+<span class="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+  <span class="font-mono text-sm text-gray-900"><%= build.full_name %></span>
+  <% if layers_url %>
+    <%= link_to build.short_digest, layers_url, target: '_blank', rel: 'noopener',
+        title: build.digest, class: 'font-mono text-xs text-blue-600 hover:text-blue-800 hover:underline' %>
+  <% else %>
+    <span class="font-mono text-xs text-gray-500" title="<%= build.digest %>"><%= build.short_digest %></span>
+  <% end %>
+</span>

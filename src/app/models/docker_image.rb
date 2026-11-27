@@ -42,6 +42,19 @@ class DockerImage < ApplicationRecord
     "#{name}:#{runtime_tag.presence || tag}"
   end
 
+  # Build new runs of this image use: the one recorded for the pinned patch tag (runtime_tag).
+  # nil while no run has started with that tag yet (builds are recorded when a run starts).
+  def current_build
+    return nil if runtime_tag.blank?
+
+    docker_builds.where(tag: runtime_tag).order(updated_at: :desc).first
+  end
+
+  # The most recent run started with one of this image's builds (that run carries its build), or nil.
+  def latest_run_with_build
+    Run.where(docker_build_id: docker_builds.select(:id)).includes(:docker_build).order(id: :desc).first
+  end
+
   # Resolve the content-addressable image digest (sha256:...) for a local docker image ref.
   # Prefers RepoDigests (registry manifest digest); uses image Id when RepoDigests is empty.
   def self.fetch_digest_from_docker!(image_ref)

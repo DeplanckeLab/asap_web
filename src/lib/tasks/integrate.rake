@@ -191,7 +191,7 @@ task :integrate, [:project_key] => [:environment] do |t, args|
       raise "[IntegrateRake] R integration failed: #{err}"
     end
     unless r_exitstatus == 0
-      friendly = Basic.integration_command_error_message(r_output, context: 'R integration')
+      friendly = Basic.integration_command_error_message(r_output, context: 'R integration', exit_status: r_exitstatus)
       raise "[IntegrateRake] #{friendly}"
     end
     unless File.exist?(loom_file)

@@ -5038,7 +5038,10 @@ module Basic
       'Batch correction requires at least two distinct batch levels. The selected batch metadata has only one value in one or more source projects (for example donor_id is "pooled" everywhere). Choose "None" to treat each project as its own batch, or pick a metadata column with multiple categories.'
     end
 
-    def integration_command_error_message(output, context: 'Integration')
+    # Exit status of a process killed by SIGKILL (128 + 9): the kernel's out-of-memory killer, or docker kill.
+    KILLED_EXIT_STATUS = 137
+
+    def integration_command_error_message(output, context: 'Integration', exit_status: nil)
       result = integration_r_result_from_output(output)
       if result && result['displayed_error'].present?
         err = result['displayed_error']
@@ -5050,12 +5053,21 @@ module Basic
         return integration_batch_levels_error_message
       end
 
+      # A killed process prints nothing: the bare "R integration failed" said neither why nor what to do.
+      if exit_status.to_i == KILLED_EXIT_STATUS
+        return "#{context} was stopped by the system (exit status #{KILLED_EXIT_STATUS}), most likely because it " \
+               'ran out of memory. Integrate fewer cells, for example by filtering the projects first or ' \
+               'integrating fewer of them.'
+      end
+
       if (m = text.match(/Error in[^:\n]*:\s*(.+)/))
         return m[1].strip
       end
 
       tail = text.strip.split("\n").reject(&:blank?).last(2).join(' ')
-      tail.presence || "#{context} failed"
+      return tail if tail.present?
+
+      exit_status.nil? ? "#{context} failed" : "#{context} failed (exit status #{exit_status}) without any message"
     end
 
     def integration_user_error_message(message)

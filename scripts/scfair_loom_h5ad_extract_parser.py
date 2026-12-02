@@ -35,6 +35,17 @@ LABEL_PAIRS_OBS = {
     "tissue_ontology_term_id": "tissue",
 }
 
+# Pairs read only for catalog facets (extract "facet_pairs"), never for validation.
+# Older CELLxGENE schemas (< 5.0) kept organism per cell in obs; current files store it in
+# uns. FacetMetadataBuilder uses this obs pair only when uns has no organism.
+FACET_ONLY_OBS_PAIRS = {
+    "organism_ontology_term_id": "organism",
+}
+
+# Plain obs columns (no ontology ID) that downstream catalogs facet on. Besides the capped
+# distinct_values, they get uncapped value_counts: [{"value": ..., "n_cells": ...}].
+COUNTED_OBS_FIELDS = {"suspension_type"}
+
 SCHEMA_OBS_FIELDS = [
     "assay_ontology_term_id",
     "assay",
@@ -134,6 +145,17 @@ def uns_scalar(value: Any, type_name: str | None = None) -> dict[str, Any]:
 
 def obs_column(distinct_values: list[str]) -> dict[str, Any]:
     return {"distinct_values": distinct_values}
+
+
+def value_counts(values: list[str | None]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    for raw in values:
+        if raw is None:
+            continue
+        val = str(raw).strip()
+        if val:
+            counts[val] = counts.get(val, 0) + 1
+    return [{"value": val, "n_cells": n} for val, n in counts.items()]
 
 
 def var_column(per_feature_values: list[str]) -> dict[str, Any]:
@@ -506,6 +528,8 @@ def build_obs_columns(
         distinct = truncate_unique(series)
         if distinct:
             columns[col] = obs_column(distinct)
+            if col in COUNTED_OBS_FIELDS:
+                columns[col]["value_counts"] = value_counts(series)
     return columns
 
 
@@ -531,6 +555,70 @@ def build_paired_uns(uns_scalars: dict[str, Any]) -> dict[str, Any]:
             [{"id": str(term_id), "label": str(label)}],
         )
     return paired
+
+
+def count_obs_pairs(
+    obs_series: dict[str, list[str | None]],
+    id_field: str,
+    label_field: str,
+    id_only: bool,
+) -> list[dict[str, Any]]:
+    """Count {id, label} pairs per cell. With id_only, keep only rows that have an ID but no
+    label (label None); otherwise keep every row with an ID. Rows without an ID are dropped."""
+    ids = obs_series.get(id_field)
+    if not ids:
+        return []
+    labels = obs_series.get(label_field)
+    if labels is not None and len(labels) != len(ids):
+        labels = None
+    counts: dict[tuple[str, str | None], int] = {}
+    for i, id_val in enumerate(ids):
+        id_str = str(id_val).strip() if id_val is not None else ""
+        if not id_str:
+            continue
+        label_val = labels[i] if labels is not None else None
+        label_str = (str(label_val).strip() if label_val is not None else "") or None
+        if id_only and label_str is not None:
+            continue
+        key = (id_str, label_str)
+        counts[key] = counts.get(key, 0) + 1
+    return [{"id": i, "label": l, "n_cells": n} for (i, l), n in counts.items()]
+
+
+def build_facet_pairs(
+    obs_series: dict[str, list[str | None]],
+    obs_cols: list[str],
+    uns_scalars: dict[str, Any],
+    paired_uns: dict[str, Any],
+) -> dict[str, Any]:
+    """Facet-only pairs that paired_fields leaves out, kept apart so validation input is unchanged.
+
+    - obs: rows with an ontology ID but no label (or no label column), label None;
+      plus FACET_ONLY_OBS_PAIRS (organism per cell, older schemas), every row with an ID.
+    - uns: organism ID without an organism label.
+    FacetMetadataBuilder merges these with paired_fields.
+    """
+    obs: dict[str, Any] = {}
+    for id_field, label_field in LABEL_PAIRS_OBS.items():
+        if id_field not in obs_cols:
+            continue
+        pairs = count_obs_pairs(obs_series, id_field, label_field, id_only=True)
+        if pairs:
+            obs[id_field] = paired_block(label_field, pairs)
+    for id_field, label_field in FACET_ONLY_OBS_PAIRS.items():
+        if id_field not in obs_cols:
+            continue
+        pairs = count_obs_pairs(obs_series, id_field, label_field, id_only=False)
+        if pairs:
+            obs[id_field] = paired_block(label_field, pairs)
+
+    uns: dict[str, Any] = {}
+    term_id = uns_scalars.get("organism_ontology_term_id")
+    if "organism_ontology_term_id" not in paired_uns and term_id is not None and str(term_id).strip():
+        uns["organism_ontology_term_id"] = paired_block(
+            "organism", [{"id": str(term_id).strip(), "label": None}]
+        )
+    return {"obs": obs, "uns": uns}
 
 
 def resolve_var_index_series(var_group: h5py.Group) -> list[str] | None:
@@ -597,6 +685,7 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
                     uns_scalars[key] = val
 
         paired_uns = build_paired_uns(uns_scalars)
+        facet_pairs = build_facet_pairs(obs_series, obs_cols, uns_scalars, paired_uns)
 
         var_series: dict[str, list[str | None]] = {}
         if "var" in f:
@@ -653,6 +742,7 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
             },
             "uns": uns,
             "paired_fields": {"obs": paired_obs, "uns": paired_uns},
+            "facet_pairs": facet_pairs,
             "obs": {"columns": obs_columns},
             "var": var_doc,
             "extensions": extensions or None,
@@ -694,6 +784,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
                     uns_scalars[key] = val
 
         paired_uns = build_paired_uns(uns_scalars)
+        facet_pairs = build_facet_pairs(obs_series, col_attrs, uns_scalars, paired_uns)
 
         groups_present = top_level_groups(f, ["matrix", "col_attrs", "row_attrs", "attrs"])
         anndata_mapping_present = "attrs" in f and "anndata_mapping" in f["attrs"]
@@ -749,6 +840,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
             },
             "uns": uns,
             "paired_fields": {"obs": paired_obs, "uns": paired_uns},
+            "facet_pairs": facet_pairs,
             "obs": {"columns": obs_columns},
             "var": var_doc,
             "extensions": extensions or None,
@@ -801,6 +893,54 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
     assert_true(uns_scalar(np.int64(51))["value"] == 51, "uns_scalar converts numpy integers")
     assert_true(isinstance(uns_scalar(np.int64(51))["value"], int), "uns_scalar value is native int")
     assert_true(bool(paired_block("a", [{"id": "1", "label": "2"}])["pairs"]), "paired_block helper")
+    assert_true(
+        value_counts(["cell", "nucleus", "cell", None, ""]) == [
+            {"value": "cell", "n_cells": 2},
+            {"value": "nucleus", "n_cells": 1},
+        ],
+        "value_counts helper",
+    )
+    cols = build_obs_columns({"suspension_type": ["cell", "cell"]}, ["suspension_type"], {})
+    assert_true(
+        cols["suspension_type"].get("value_counts") == [{"value": "cell", "n_cells": 2}],
+        "suspension_type gets value_counts",
+    )
+    obs = {
+        "cell_type_ontology_term_id": ["CL:0000236", "CL:0000236", "CL:0000084", None],
+        "cell_type": ["B cell", "", None, "T cell"],
+        "organism_ontology_term_id": ["NCBITaxon:9606"] * 4,
+        "organism": ["Homo sapiens"] * 4,
+    }
+    cols = list(obs)
+    paired = build_paired_obs(obs, cols)
+    assert_true(
+        paired["cell_type_ontology_term_id"]["pairs"] == [{"id": "CL:0000236", "label": "B cell", "n_cells": 1}],
+        "paired_fields keep only rows with both ID and label",
+    )
+    assert_true("organism_ontology_term_id" not in paired, "obs organism stays out of paired_fields")
+    fp = build_facet_pairs(obs, cols, {"organism_ontology_term_id": "NCBITaxon:9606"}, {})
+    assert_true(
+        fp["obs"]["cell_type_ontology_term_id"]["pairs"] == [
+            {"id": "CL:0000236", "label": None, "n_cells": 1},
+            {"id": "CL:0000084", "label": None, "n_cells": 1},
+        ],
+        "facet_pairs keep ID-only rows",
+    )
+    assert_true(
+        fp["obs"]["organism_ontology_term_id"]["pairs"]
+        == [{"id": "NCBITaxon:9606", "label": "Homo sapiens", "n_cells": 4}],
+        "facet_pairs carry obs organism",
+    )
+    assert_true(
+        fp["uns"]["organism_ontology_term_id"]["pairs"] == [{"id": "NCBITaxon:9606", "label": None}],
+        "facet_pairs keep uns organism ID without a label",
+    )
+    no_label_col = build_facet_pairs({"tissue_ontology_term_id": ["UBERON:0002048"] * 2}, ["tissue_ontology_term_id"], {}, {})
+    assert_true(
+        no_label_col["obs"]["tissue_ontology_term_id"]["pairs"]
+        == [{"id": "UBERON:0002048", "label": None, "n_cells": 2}],
+        "facet_pairs cover a missing label column",
+    )
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

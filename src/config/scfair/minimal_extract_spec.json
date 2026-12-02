@@ -120,12 +120,31 @@
       }
     },
 
+    "facet_pairs": {
+      "description": "Facet-only ID/label pairs that paired_fields leaves out; not read by validation. obs: rows with an ontology ID but no label (or no label column), label null; plus organism_ontology_term_id/organism per cell (schemas < 5.0), every row with an ID. uns: organism_ontology_term_id when uns has no organism label.",
+      "shape": {
+        "obs|uns": {
+          "id_field_name": {
+            "label_field": "string",
+            "pairs": [
+              {
+                "id": "string",
+                "label": "string | null",
+                "n_cells": "integer — obs only"
+              }
+            ]
+          }
+        }
+      }
+    },
+
     "obs": {
       "description": "scFAIR schema obs columns not covered by paired_fields — distinct values only. Only fields listed in schema_fields.obs are emitted.",
       "shape": {
         "columns": {
           "field_name": {
-            "distinct_values": "string[] — unique non-empty values across all cells"
+            "distinct_values": "string[] — unique non-empty values across all cells (first 200)",
+            "value_counts": "[{\"value\": string, \"n_cells\": integer}] — uncapped; only for suspension_type. Facets only, not read by validation."
           }
         }
       }

@@ -5038,9 +5038,6 @@ module Basic
       'Batch correction requires at least two distinct batch levels. The selected batch metadata has only one value in one or more source projects (for example donor_id is "pooled" everywhere). Choose "None" to treat each project as its own batch, or pick a metadata column with multiple categories.'
     end
 
-    # Exit status of a process killed by SIGKILL (128 + 9): the kernel's out-of-memory killer, or docker kill.
-    KILLED_EXIT_STATUS = 137
-
     def integration_command_error_message(output, context: 'Integration', exit_status: nil)
       result = integration_r_result_from_output(output)
       if result && result['displayed_error'].present?
@@ -5053,12 +5050,9 @@ module Basic
         return integration_batch_levels_error_message
       end
 
-      # A killed process prints nothing: the bare "R integration failed" said neither why nor what to do.
-      if exit_status.to_i == KILLED_EXIT_STATUS
-        return "#{context} was stopped by the system (exit status #{KILLED_EXIT_STATUS}), most likely because it " \
-               'ran out of memory. Integrate fewer cells, for example by filtering the projects first or ' \
-               'integrating fewer of them.'
-      end
+      # The container was killed (usually out of memory) and printed nothing useful: generic message for every run.
+      # What to do about it is integration.v8.R's to say, through displayed_error (handled above).
+      return CrashedRunMessage.for(exit_status, what: context) if CrashedRunMessage.killed?(exit_status)
 
       if (m = text.match(/Error in[^:\n]*:\s*(.+)/))
         return m[1].strip
@@ -5067,7 +5061,7 @@ module Basic
       tail = text.strip.split("\n").reject(&:blank?).last(2).join(' ')
       return tail if tail.present?
 
-      exit_status.nil? ? "#{context} failed" : "#{context} failed (exit status #{exit_status}) without any message"
+      CrashedRunMessage.for(exit_status, what: context) || "#{context} failed"
     end
 
     def integration_user_error_message(message)
@@ -8312,24 +8306,15 @@ puts "TEST RUN"
       #  puts "OUTPUT_JSON = " +  h_output_files.to_json                                                                                                                                             
       status_id = (!h_results["original_error"] and !h_results["displayed_error"]) ? 3 : 4
 
-      ### check if it might be a problem of memory
-      #puts "BLA"
+      ### A container killed by the system (usually out of memory) reports nothing itself: say so, for every step.
+      # Uses the run's real exit status (GNU time in exec_run_details.log). The former guess compared the free memory
+      # of the web server with the run's peak RAM, which says nothing about a run on a SLURM node.
       if status_id == 4
-        begin
-          d = `free -b 2>/dev/null`
-          lines = d.to_s.split(/\n/)
-          if lines.size > 1
-            free_mem = lines[1].to_s.split(/\s+/)[6]
-            if free_mem
-              diff = free_mem.to_i - h_time_info['M'].to_i
-              if diff < 10000000
-                h_results["displayed_error"] ||= []
-                h_results["displayed_error"].push 'Probably out of RAM. The method you are using is probably not scalable to high dimensional datasets. Please try another more scalable method (using RAM prediction tool.'
-              end
-            end
-          end
-        rescue => e
-          logger.warn("[Basic.finish_run] Could not check free memory: #{e.message}")
+        exit_status = CrashedRunMessage.exit_status_from_run_details(time_info_filename)
+        if CrashedRunMessage.killed?(exit_status)
+          crashed = CrashedRunMessage.for(exit_status, what: CrashedRunMessage.run_name(run))
+          errors = Array(h_results['displayed_error'])
+          h_results['displayed_error'] = errors.include?(crashed) ? errors : errors + [crashed]
         end
       end
 

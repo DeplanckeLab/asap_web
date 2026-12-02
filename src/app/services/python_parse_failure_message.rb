@@ -8,8 +8,11 @@ class PythonParseFailureMessage
     existing = read_displayed_error(output_json_path)
     return normalize(existing) if useful?(existing)
 
+    # Killed by the system (usually out of memory): the console output would not say why
+    return CrashedRunMessage.for(exitstatus, what: 'Parsing') if CrashedRunMessage.killed?(exitstatus)
+
     raw = parse_stdout.to_s.strip
-    raw = "Python parser failed with exit status #{exitstatus}" if raw.blank?
+    raw = CrashedRunMessage.for(exitstatus, what: 'Parsing') || 'Parsing failed without reporting an error.' if raw.blank?
 
     mapped = Hdf5FileCheck.user_message(raw)
     return mapped if mapped.present?

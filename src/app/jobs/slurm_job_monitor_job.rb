@@ -116,10 +116,11 @@ class SlurmJobMonitorJob < ApplicationJob
         
         # Check exec_run_details.log for exit code
         if File.exist?(exec_run_details) && File.mtime(exec_run_details) > exec_mtime_cutoff
-          details_content = File.read(exec_run_details)
-          if details_content.include?('Command exited with non-zero status')
-            error_msg = extract_error_message(run) || "Job exited with non-zero status (see exec.err or exec.out for details)"
-            Rails.logger.warn("[SlurmJobMonitorJob] Run##{run_id} exited with non-zero status")
+          exit_status = CrashedRunMessage.exit_status_from_run_details(exec_run_details)
+          if exit_status
+            # extract_error_message: the script's own displayed_error, else "killed by the system", else exec.err
+            error_msg = extract_error_message(run) || CrashedRunMessage.for(exit_status, what: CrashedRunMessage.run_name(run))
+            Rails.logger.warn("[SlurmJobMonitorJob] Run##{run_id} exited with status #{exit_status}")
             
             # Create output.json with displayed_error if it doesn't exist
             unless File.exist?(output_json_filename)
@@ -445,7 +446,12 @@ class SlurmJobMonitorJob < ApplicationJob
         # Not JSON, continue checking other files
       end
     end
-    
+
+    # Container killed by the system (usually out of memory): it reported nothing and exec.err does not say why.
+    # Same generic message for every step; advice for a step comes from its asap_run script (displayed_error above).
+    exit_status = CrashedRunMessage.exit_status_from_run_details(output_dir + 'exec_run_details.log')
+    return CrashedRunMessage.for(exit_status, what: CrashedRunMessage.run_name(run)) if CrashedRunMessage.killed?(exit_status)
+
     # Check exec.err for errors
     exec_err = output_dir + "exec.err"
     if File.exist?(exec_err)

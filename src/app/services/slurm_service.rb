@@ -667,7 +667,8 @@ class SlurmService
       :running
     when 'COMPLETED', 'COMPLETING', 'CD'
       :completed
-    when 'FAILED', 'F'
+    when 'FAILED', 'F', 'OUT_OF_MEMORY', 'OOM'
+      # OUT_OF_MEMORY was unmapped (:unknown): polled again, then failed with "SLURM job has unknown status: unknown"
       :failed
     when 'CANCELLED', 'CA', 'CANCELLED+'
       :cancelled

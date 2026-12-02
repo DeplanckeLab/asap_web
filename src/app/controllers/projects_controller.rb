@@ -18326,7 +18326,7 @@ class ProjectsController < ApplicationController
             end
           }.join(" ") : ''),
           (([4, 5].include?(run.status_id) && h_res['displayed_error'].is_a?(Array)) ? ("<p class='card-text'>" + ((h_res['displayed_error']) ? h_res['displayed_error'].map { |e|
-            help = (e && (e.match(/Probably out of RAM/) || e.match(/Not enough memory/))) ? "<a href='#{tutorial_home_index_path({ t: 'out_of_ram' })}'>Help</a>" : ''
+            help = (e && e.to_s.match?(/Probably out of RAM|Not enough memory|ran out of memory/)) ? "<a href='#{tutorial_home_index_path({ t: 'out_of_ram' })}'>Help</a>" : ''
             "<p class='text-danger text-truncate' title=\"#{e}\">#{e} <small>#{help}</small></p>"
           }.join(" ") : '') + "</p>") : '')
         ].join("")

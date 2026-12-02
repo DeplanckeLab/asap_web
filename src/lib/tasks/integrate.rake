@@ -257,6 +257,9 @@ task :integrate, [:project_key] => [:environment] do |t, args|
     end
     unless parse_exitstatus == 0
       tail = parse_output.to_s.strip.split("\n").last(5).join(' ')
+      if CrashedRunMessage.killed?(parse_exitstatus) || tail.blank?
+        raise "[IntegrateRake] #{CrashedRunMessage.for(parse_exitstatus, what: 'Parsing of the integrated data')}"
+      end
       raise "[IntegrateRake] Parsing exited with status #{parse_exitstatus}. #{tail}"
     end
     unless h_parsing["nber_cols"] && h_parsing["nber_rows"]

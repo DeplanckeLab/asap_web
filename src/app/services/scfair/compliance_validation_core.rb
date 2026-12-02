@@ -168,6 +168,8 @@ module Scfair
         valid_checks: valid_checks,
         check_groups: check_groups,
         checks_catalog: CheckCatalog.checks_for(format),
+        # Compact facet block (label + ontology id + cell counts); persisted separately from result_json.
+        facet_metadata: FacetMetadataBuilder.call(extract),
         summary: {
           errors_count: errors.count,
           warnings_count: warnings.count,

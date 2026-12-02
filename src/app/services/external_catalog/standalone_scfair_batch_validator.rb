@@ -28,6 +28,7 @@ module ExternalCatalog
       dry_run: false,
       skip_existing: true,
       retry_failed: false,
+      missing_metadata: false,
       max_filesize: nil,
       candidate_ids: nil,
       project_ids: nil,
@@ -40,6 +41,9 @@ module ExternalCatalog
       @dry_run = dry_run
       @skip_existing = skip_existing
       @retry_failed = retry_failed
+      # Re-queue only URLs whose completed admin check predates facet metadata
+      # (metadata_json NULL) and that have no completed admin check with metadata.
+      @missing_metadata = missing_metadata
       @max_filesize = max_filesize.present? ? Integer(max_filesize) : nil
       @candidate_ids = Array(candidate_ids).compact.map(&:to_i).reject(&:zero?).presence
       @project_ids = Array(project_ids).compact.map(&:to_i).reject(&:zero?).presence
@@ -56,7 +60,7 @@ module ExternalCatalog
       @skipped_blank_url = 0
       @skipped_missing_file = 0
       @scanned = 0
-      @skipped_existing = (@skip_existing || @retry_failed) ? count_already_validated : 0
+      @skipped_existing = (@skip_existing || @retry_failed) && !@missing_metadata ? count_already_validated : 0
 
       # LIMIT is "enqueue up to N new validations", not "take N candidates then skip".
       catch(:limit_reached) do
@@ -112,9 +116,7 @@ module ExternalCatalog
         end
 
         # Defensive: still skip if a race inserted a check after the SQL exclude.
-        if (@skip_existing || @retry_failed) && already_validated?(url)
-          next
-        end
+        next if skip_url?(url)
 
         enqueue_or_count!(
           url: url,
@@ -149,9 +151,7 @@ module ExternalCatalog
           next
         end
 
-        if (@skip_existing || @retry_failed) && already_validated?(url)
-          next
-        end
+        next if skip_url?(url)
 
         enqueue_or_count!(
           url: url,
@@ -174,8 +174,12 @@ module ExternalCatalog
 
     def each_candidate
       scope = candidate_scope
-      scope = restrict_to_failed_retries(scope) if @retry_failed
-      scope = exclude_already_validated(scope) if @skip_existing || @retry_failed
+      if @missing_metadata
+        scope = restrict_to_missing_metadata(scope)
+      else
+        scope = restrict_to_failed_retries(scope) if @retry_failed
+        scope = exclude_already_validated(scope) if @skip_existing || @retry_failed
+      end
       scope = scope.ordered_by_size
 
       # find_each ignores ORDER BY; walk in ordered pages instead.
@@ -194,8 +198,12 @@ module ExternalCatalog
 
     def each_asap_project
       projects = asap_project_scope.to_a
-      projects = projects.select { |p| asap_project_eligible_for_retry?(p) } if @retry_failed
-      projects = projects.reject { |p| asap_project_already_validated?(p) } if @skip_existing || @retry_failed
+      if @missing_metadata
+        projects = projects.select { |p| (url = asap_entry_url(p)).present? && missing_metadata?(url) }
+      else
+        projects = projects.select { |p| asap_project_eligible_for_retry?(p) } if @retry_failed
+        projects = projects.reject { |p| asap_project_already_validated?(p) } if @skip_existing || @retry_failed
+      end
       projects = projects.select { |p| asap_within_max_filesize?(p) } if @max_filesize
       projects = sort_asap_projects(projects)
 
@@ -273,6 +281,29 @@ module ExternalCatalog
       return false if url.blank?
 
       StandaloneComplianceCheck.where(source_url: url, admin_run: true, status: 'failed').exists?
+    end
+
+    # MISSING_METADATA: URLs with a completed admin check but none carrying metadata_json.
+    def restrict_to_missing_metadata(scope)
+      scope.where(
+        <<~SQL.squish
+          EXISTS (
+            SELECT 1
+            FROM standalone_compliance_checks scc
+            WHERE scc.admin_run = TRUE
+              AND scc.status = 'completed'
+              AND scc.source_url = #{CANDIDATE_TABLE}.url
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM standalone_compliance_checks scc
+            WHERE scc.admin_run = TRUE
+              AND scc.status = 'completed'
+              AND scc.metadata_json IS NOT NULL
+              AND scc.source_url = #{CANDIDATE_TABLE}.url
+          )
+        SQL
+      )
     end
 
     # RETRY_FAILED: only URLs that already have an admin check with status=failed.
@@ -353,6 +384,17 @@ module ExternalCatalog
 
       ext = File.extname(candidate.filename.to_s.presence || candidate.url.to_s).downcase
       STANDALONE_FORMATS.include?(ext.delete_prefix('.'))
+    end
+
+    def skip_url?(url)
+      return !missing_metadata?(url) if @missing_metadata
+
+      (@skip_existing || @retry_failed) && already_validated?(url)
+    end
+
+    def missing_metadata?(url)
+      completed = StandaloneComplianceCheck.where(source_url: url, admin_run: true, status: 'completed')
+      completed.exists? && !completed.where.not(metadata_json: nil).exists?
     end
 
     def already_validated?(url)

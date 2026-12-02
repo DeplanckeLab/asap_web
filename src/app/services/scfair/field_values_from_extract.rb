@@ -116,14 +116,15 @@ module Scfair
 
           "#{id_val} || #{label_val}"
         end
-        out["#{id_path}#label_pairs"] = pair_tokens.first(DISTINCT_LIMIT) if pair_tokens.any?
+        # Ontology label pairs are not capped: every cell type / tissue / ... must be validated.
+        out["#{id_path}#label_pairs"] = pair_tokens.uniq if pair_tokens.any?
 
         ids = pairs.filter_map { |pair| pair['id'].to_s.strip }.reject(&:blank?).uniq
-        out[id_path] = ids.first(DISTINCT_LIMIT) if ids.any?
+        out[id_path] = ids if ids.any?
 
         if layer == 'obs' && label_field.present?
           labels = pairs.map { |p| p['label'].to_s }.reject(&:blank?).uniq
-          out[field_path(:obs, label_field)] = labels.first(DISTINCT_LIMIT) if labels.any?
+          out[field_path(:obs, label_field)] = labels if labels.any?
         end
       end
     end

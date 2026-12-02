@@ -22,6 +22,7 @@ import h5py
 import numpy as np
 
 SPEC_REFERENCE = "src/config/scfair/minimal_extract_spec.json"
+# Cap for plain obs columns (donor_id, ...). Ontology label pairs are never capped.
 MAX_DISTINCT = 200
 
 LABEL_PAIRS_OBS = {
@@ -277,7 +278,15 @@ def read_dataset_scalar(group: h5py.Group, key: str) -> Any | None:
     if isinstance(val, np.ndarray) and val.shape == ():
         val = val.item()
     if np.ndim(val) == 0:
+        if isinstance(val, bytes):
+            return val.decode("utf-8", "replace")
         return val
+    # ASAP stores many loom global attrs as length-1 string datasets under attrs/.
+    if isinstance(val, np.ndarray) and val.size == 1:
+        item = val.reshape(-1)[0]
+        if isinstance(item, bytes):
+            return item.decode("utf-8", "replace")
+        return item
     return None
 
 
@@ -285,6 +294,7 @@ STRUCTURAL_DATAFRAME_KEYS = {"_index", "index", "__categories"}
 
 
 def list_group_columns(group: h5py.Group) -> list[str]:
+    # Top-level keys only (used for uns and other groups without column-order).
     return sorted(k for k in group.keys() if k not in STRUCTURAL_DATAFRAME_KEYS)
 
 
@@ -300,6 +310,11 @@ def read_dataframe_declared_columns(group: h5py.Group) -> list[str]:
 
 
 def dataframe_stored_column_names(group: h5py.Group) -> list[str]:
+    """Return AnnData dataframe column names as stored in HDF5.
+
+    Names may contain "/" (stored as nested paths) or leading "_" (valid metadata).
+    Existence is tested with ``name in group``, not via ``group.keys()`` alone.
+    """
     declared = read_dataframe_declared_columns(group)
     stored: set[str] = set()
     if declared:
@@ -434,26 +449,25 @@ def store_obs_label_pairs(
     obs_series: dict[str, list[str | None]],
     id_field: str,
     label_field: str,
-    max_pairs: int = MAX_DISTINCT,
 ) -> dict[str, Any] | None:
+    """Return every distinct {id, label} pair with the number of cells carrying it.
+
+    Not capped: these are the ontology facets (cell type, tissue, ...) that downstream
+    catalogs index, and large atlases can carry well over a few hundred values.
+    """
     ids = obs_series.get(id_field)
     labels = obs_series.get(label_field)
     if not ids or not labels or len(ids) != len(labels):
         return None
-    pairs: list[dict[str, str]] = []
-    seen: set[str] = set()
+    counts: dict[tuple[str, str], int] = {}
     for id_val, label_val in zip(ids, labels):
         if not id_val or not label_val:
             continue
-        token = f"{id_val} || {label_val}"
-        if token in seen:
-            continue
-        seen.add(token)
-        pairs.append({"id": str(id_val), "label": str(label_val)})
-        if len(pairs) >= max_pairs:
-            break
-    if not pairs:
+        key = (str(id_val), str(label_val))
+        counts[key] = counts.get(key, 0) + 1
+    if not counts:
         return None
+    pairs = [{"id": id_val, "label": label_val, "n_cells": n} for (id_val, label_val), n in counts.items()]
     return paired_block(label_field, pairs)
 
 

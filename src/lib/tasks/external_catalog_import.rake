@@ -528,6 +528,7 @@ namespace :external_catalog do
        '(all = catalog + ASAP public; asap = public ASAP only) COUNT/N/LIMIT ' \
        '(LIMIT = max NEW validations to enqueue after skipping existing) MAX_FILESIZE SKIP_EXISTING=1 ' \
        'RETRY_FAILED=1 (only re-queue URLs whose admin check status=failed; completed stay skipped) ' \
+       'MISSING_METADATA=1 (only re-queue URLs whose completed admin check has no facet metadata_json) ' \
        'CANDIDATE_IDS=1,2 PROJECT_IDS=1,2 PUBLIC_IDS=48,98 SCHEMA_ID IMPORT_USER_EMAIL|IMPORT_USER_ID ' \
        'DRY_RUN=1. Runs in background via Solid Queue.'
   task validate_scfair_standalone: :environment do
@@ -536,6 +537,7 @@ namespace :external_catalog do
     dry_run = external_catalog_bool('DRY_RUN')
     skip_existing = external_catalog_bool('SKIP_EXISTING', default: true)
     retry_failed = external_catalog_bool('RETRY_FAILED')
+    missing_metadata = external_catalog_bool('MISSING_METADATA')
     max_filesize = ENV['MAX_FILESIZE'].presence&.to_i
     schema_id = ENV['SCHEMA_ID'].presence
     candidate_ids = ENV['CANDIDATE_IDS'].to_s.split(',').map(&:strip).reject(&:blank?)
@@ -547,7 +549,8 @@ namespace :external_catalog do
       end
 
     puts "external_catalog:validate_scfair_standalone SOURCE=#{source} LIMIT=#{count.inspect} " \
-         "SKIP_EXISTING=#{skip_existing} RETRY_FAILED=#{retry_failed} DRY_RUN=#{dry_run} " \
+         "SKIP_EXISTING=#{skip_existing} RETRY_FAILED=#{retry_failed} MISSING_METADATA=#{missing_metadata} " \
+         "DRY_RUN=#{dry_run} " \
          "SCHEMA_ID=#{schema_id || 'default'} USER=#{user&.email || 'none'} " \
          "MAX_FILESIZE=#{max_filesize.inspect} CANDIDATE_IDS=#{candidate_ids.presence || 'all'} " \
          "PROJECT_IDS=#{project_ids.presence || 'all'} PUBLIC_IDS=#{public_ids.presence || 'all'}"
@@ -560,6 +563,7 @@ namespace :external_catalog do
       dry_run: dry_run,
       skip_existing: skip_existing,
       retry_failed: retry_failed,
+      missing_metadata: missing_metadata,
       max_filesize: max_filesize,
       candidate_ids: candidate_ids,
       project_ids: project_ids,

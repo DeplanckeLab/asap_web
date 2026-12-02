@@ -253,6 +253,17 @@ paths:
         ```
 
         Add `download=1` on a completed lookup to receive the JSON as a file attachment.
+
+        Add `include=metadata` to also receive `metadata`: for each facet (cell_type, tissue,
+        assay, disease, sex, development_stage, self_reported_ethnicity, organism) every
+        label + ontology ID pair with its cell count, plus `n_obs`. Values are not capped.
+        If the stored check completed before facet metadata was recorded, the file is
+        re-validated and the endpoint returns 202 until the new result is ready.
+
+        ```bash
+        curl -H 'Accept: application/json' \
+          '__ASAP_API_BASE__/compliance/checks?source_url=https%3A%2F%2Fexample.com%2Fdataset.h5ad&include=metadata'
+        ```
       operationId: lookupStandaloneComplianceCheckApi
       tags:
         - Compliance
@@ -286,6 +297,13 @@ paths:
           schema:
             type: boolean
             example: false
+        - name: include
+          in: query
+          required: false
+          description: Comma-separated extra blocks. `metadata` adds the facet block (`metadata`); a completed check without stored metadata is re-validated (202).
+          schema:
+            type: string
+            example: metadata
       responses:
         '200':
           description: Latest matching standalone compliance check.
@@ -435,6 +453,65 @@ components:
           type: object
           description: Stored compliance report JSON for this check.
           additionalProperties: true
+        metadata_available:
+          type: boolean
+          description: Whether facet metadata was stored for this check (false for checks recorded before it existed, and for failed checks).
+          example: true
+        metadata:
+          $ref: '#/components/schemas/StandaloneComplianceCheckMetadata'
+    StandaloneComplianceCheckMetadata:
+      title: Facet metadata of a standalone check
+      type: object
+      nullable: true
+      description: |
+        Returned only with `include=metadata`. Null when no metadata is stored for the check.
+        Facets are keyed by label column; values are sorted by `n_cells` (descending) and not capped.
+      properties:
+        version:
+          type: integer
+          example: 1
+        format:
+          type: string
+          example: h5ad
+        n_obs:
+          type: integer
+          nullable: true
+          description: Number of cells.
+          example: 12345
+        n_vars:
+          type: integer
+          nullable: true
+          description: Number of features.
+          example: 30000
+        facets:
+          type: object
+          description: Facet name (cell_type, tissue, assay, disease, sex, development_stage, self_reported_ethnicity, organism) to its values.
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              properties:
+                id:
+                  type: string
+                  nullable: true
+                  example: CL:0000236
+                label:
+                  type: string
+                  nullable: true
+                  example: B cell
+                n_cells:
+                  type: integer
+                  nullable: true
+                  example: 812
+          example:
+            cell_type:
+              - id: CL:0000236
+                label: B cell
+                n_cells: 812
+            organism:
+              - id: NCBITaxon:9606
+                label: Homo sapiens
+                n_cells: 12345
     DataFileMetadataCatalog:
       title: Data file metadata catalog
       type: object

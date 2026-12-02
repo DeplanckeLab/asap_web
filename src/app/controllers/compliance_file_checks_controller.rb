@@ -18,9 +18,11 @@ class ComplianceFileChecksController < ApplicationController
   end
 
   # GET /compliance/checks?source_url=... and/or ?filename=...
-  # GET /api/compliance/checks?source_url=...[&recheck=1]
+  # GET /api/compliance/checks?source_url=...[&recheck=1][&include=metadata]
   # API: URL-only lookup. Returns stored results when present; with recheck=1 or when
   # no results exist yet, queues download+validation and returns 202 until complete.
+  # include=metadata adds the facet block (metadata_json); a completed check recorded
+  # before facet metadata existed is re-validated (202) so the block can be filled.
   def lookup
     if api_compliance_lookup?
       api_lookup
@@ -99,7 +101,7 @@ class ComplianceFileChecksController < ApplicationController
     recheck = ActiveModel::Type::Boolean.new.cast(params[:recheck])
     unless recheck
       check = StandaloneComplianceCheck.latest_matching(source_url: source_url).first
-      if check
+      if check && !(include_metadata? && check.needs_metadata_refresh?)
         render_check_lookup_payload(check)
         return
       end
@@ -135,8 +137,10 @@ class ComplianceFileChecksController < ApplicationController
       status: check.status,
       checked_at: check.checked_at,
       admin_run: check.admin_run,
+      metadata_available: check.metadata_json.present?,
       result: check.result_json
     }
+    payload[:metadata] = check.metadata_json if include_metadata?
 
     if ActiveModel::Type::Boolean.new.cast(params[:download])
       send_data payload.to_json,
@@ -146,6 +150,11 @@ class ComplianceFileChecksController < ApplicationController
     else
       render json: payload
     end
+  end
+
+  # ?include=metadata (comma-separated list, e.g. include=metadata,foo).
+  def include_metadata?
+    params[:include].to_s.split(',').map { |v| v.strip.downcase }.include?('metadata')
   end
 
   def find_in_progress_compliance_fu(source_url)

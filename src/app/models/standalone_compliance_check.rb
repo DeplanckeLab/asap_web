@@ -17,6 +17,7 @@ class StandaloneComplianceCheck < ApplicationRecord
   scope :failed_outcome, -> { where(passed: false) }
   scope :admin_runs, -> { where(admin_run: true) }
   scope :user_runs, -> { where(admin_run: false) }
+  scope :missing_metadata, -> { where(status: 'completed', metadata_json: nil) }
   # Checks whose source_url matches an external catalog candidate for the portal.
   scope :for_portal_source, lambda { |source|
     key = portal_source_filter(source)
@@ -73,6 +74,12 @@ class StandaloneComplianceCheck < ApplicationRecord
     scope = scope.where(source_url: url) if url
     scope = scope.where(filename: name) if name
     scope
+  end
+
+  # Completed before facet metadata was recorded: only a re-validation can fill it
+  # (files are not kept). Failed checks have no extract to take metadata from.
+  def needs_metadata_refresh?
+    status == 'completed' && metadata_json.blank?
   end
 
   def guest?

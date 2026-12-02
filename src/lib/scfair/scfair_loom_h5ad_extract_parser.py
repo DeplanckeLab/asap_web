@@ -22,6 +22,7 @@ import h5py
 import numpy as np
 
 SPEC_REFERENCE = "src/config/scfair/minimal_extract_spec.json"
+# Cap for plain obs columns (donor_id, ...). Ontology label pairs are never capped.
 MAX_DISTINCT = 200
 
 LABEL_PAIRS_OBS = {
@@ -448,26 +449,25 @@ def store_obs_label_pairs(
     obs_series: dict[str, list[str | None]],
     id_field: str,
     label_field: str,
-    max_pairs: int = MAX_DISTINCT,
 ) -> dict[str, Any] | None:
+    """Return every distinct {id, label} pair with the number of cells carrying it.
+
+    Not capped: these are the ontology facets (cell type, tissue, ...) that downstream
+    catalogs index, and large atlases can carry well over a few hundred values.
+    """
     ids = obs_series.get(id_field)
     labels = obs_series.get(label_field)
     if not ids or not labels or len(ids) != len(labels):
         return None
-    pairs: list[dict[str, str]] = []
-    seen: set[str] = set()
+    counts: dict[tuple[str, str], int] = {}
     for id_val, label_val in zip(ids, labels):
         if not id_val or not label_val:
             continue
-        token = f"{id_val} || {label_val}"
-        if token in seen:
-            continue
-        seen.add(token)
-        pairs.append({"id": str(id_val), "label": str(label_val)})
-        if len(pairs) >= max_pairs:
-            break
-    if not pairs:
+        key = (str(id_val), str(label_val))
+        counts[key] = counts.get(key, 0) + 1
+    if not counts:
         return None
+    pairs = [{"id": id_val, "label": label_val, "n_cells": n} for (id_val, label_val), n in counts.items()]
     return paired_block(label_field, pairs)
 
 

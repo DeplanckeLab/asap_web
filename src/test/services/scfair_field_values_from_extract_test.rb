@@ -74,4 +74,20 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal ['true'], field_values['uns/spatial/is_single']
     assert_equal %w[donor_id assay assay_ontology_term_id], field_values['metadata/obs/columns']
   end
+
+  test 'does not cap ontology label pairs' do
+    pairs = (1..300).map { |i| { 'id' => format('CL:%07d', i), 'label' => "type #{i}", 'n_cells' => 1 } }
+    extract = {
+      'format' => 'h5ad',
+      'paired_fields' => {
+        'obs' => { 'cell_type_ontology_term_id' => { 'label_field' => 'cell_type', 'pairs' => pairs } }
+      }
+    }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal 300, out['obs/cell_type_ontology_term_id'].size
+    assert_equal 300, out['obs/cell_type'].size
+    assert_equal 300, out['obs/cell_type_ontology_term_id#label_pairs'].size
+  end
 end

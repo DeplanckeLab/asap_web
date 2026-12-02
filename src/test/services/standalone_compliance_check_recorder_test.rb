@@ -73,4 +73,27 @@ class StandaloneComplianceCheckRecorderTest < TestBaseWithoutFixtures
     assert_equal '198.51.100.7', record.creator_ip
     assert_equal 'boom', record.result_json['error']
   end
+
+  test 'record_completed! stores facet_metadata in metadata_json, not result_json' do
+    facet_metadata = {
+      'version' => 1, 'format' => 'h5ad', 'n_obs' => 10, 'n_vars' => 5,
+      'facets' => { 'cell_type' => [{ 'id' => 'CL:0000236', 'label' => 'B cell', 'n_cells' => 10 }] }
+    }
+    record = register_for_test_cleanup(
+      StandaloneComplianceCheckRecorder.record_completed!(
+        task_id: SecureRandom.uuid,
+        result: {
+          valid: true, format: 'h5ad', schema_id: 'scfair_7_1_0', validated_at: Time.current.iso8601,
+          errors: [], warnings: [], valid_checks: [], summary: { errors_count: 0 },
+          facet_metadata: facet_metadata
+        },
+        filename: 'facets.h5ad',
+        schema_id: 'scfair_7_1_0'
+      )
+    )
+
+    assert_equal facet_metadata, record.reload.metadata_json
+    refute record.result_json.key?('facet_metadata')
+    refute record.needs_metadata_refresh?
+  end
 end

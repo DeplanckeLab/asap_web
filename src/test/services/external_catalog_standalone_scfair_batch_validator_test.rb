@@ -409,4 +409,58 @@ class ExternalCatalogStandaloneScfairBatchValidatorTest < TestBaseWithoutFixture
     assert_equal 1, result.queued
     assert_equal 0, result.skipped_missing_file
   end
+
+  test 'missing_metadata requeues only completed admin checks without metadata_json' do
+    upload_type_id = UploadType.id_for('compliance_file_check')
+    skip 'compliance_file_check upload type missing' if upload_type_id.blank?
+
+    suffix = SecureRandom.hex(4)
+    candidates = %w[legacy with_meta failed never].to_h do |kind|
+      url = "https://example.com/meta-#{kind}-#{suffix}.h5ad"
+      candidate = register_for_test_cleanup(
+        ExternalCatalogCandidate.create!(
+          source: 'cellxgene',
+          external_id: "batch-meta-#{kind}-#{suffix}",
+          provider_tag: 'cxg',
+          title: "Metadata #{kind}",
+          url: url,
+          filename: "#{kind}.h5ad",
+          format_kind: 'h5ad',
+          project_type_tag: 'sc',
+          filesize: 5,
+          obsolete: false
+        )
+      )
+      [kind, candidate]
+    end
+
+    { 'legacy' => ['completed', nil], 'with_meta' => ['completed', { 'version' => 1 }], 'failed' => ['failed', nil] }
+      .each do |kind, (status, metadata)|
+        register_for_test_cleanup(
+          StandaloneComplianceCheck.create!(
+            task_id: SecureRandom.uuid,
+            filename: "#{kind}.h5ad",
+            source_url: candidates[kind].url,
+            format: 'h5ad',
+            schema_id: 'scfair_7_1_0',
+            passed: status == 'completed',
+            status: status,
+            checked_at: Time.current,
+            result_json: { 'valid' => status == 'completed' },
+            metadata_json: metadata,
+            admin_run: true
+          )
+        )
+      end
+
+    result = ExternalCatalog::StandaloneScfairBatchValidator.new(
+      candidate_ids: candidates.values.map(&:id),
+      dry_run: true,
+      missing_metadata: true,
+      source: 'cellxgene'
+    ).call
+
+    assert_equal 1, result.queued
+    assert_equal 1, result.candidates
+  end
 end

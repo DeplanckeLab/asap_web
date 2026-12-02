@@ -103,7 +103,7 @@
     },
 
     "paired_fields": {
-      "description": "Deduplicated ID/label pairs for columns listed in paired_field_definitions.",
+      "description": "Deduplicated ID/label pairs for columns listed in paired_field_definitions. obs pairs are not capped and carry n_cells (number of cells with that pair).",
       "shape": {
         "obs|uns": {
           "id_field_name": {
@@ -111,7 +111,8 @@
             "pairs": [
               {
                 "id": "string",
-                "label": "string"
+                "label": "string",
+                "n_cells": "integer — obs only; cells carrying this id/label pair"
               }
             ]
           }

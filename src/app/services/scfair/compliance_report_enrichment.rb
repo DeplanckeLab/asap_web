@@ -4,6 +4,7 @@ module Scfair
   # Enriches compliance validation items with check details and optional field values.
   module ComplianceReportEnrichment
     PRESENCE_VALUE_CATEGORIES = %w[uns.required_presence obs.required_presence var.required].freeze
+    DISPLAY_VALUES_LIMIT = 200
 
   private
 
@@ -40,8 +41,10 @@ module Scfair
       field = (item[:field] || item['field']).to_s
       values = lookup_field_values(field_values, field)
       return item if values.blank?
+      # Display only: label pairs are uncapped for validation, keep the stored report small.
+      return item.merge(values: values) if values.size <= DISPLAY_VALUES_LIMIT
 
-      item.merge(values: values)
+      item.merge(values: values.first(DISPLAY_VALUES_LIMIT), values_total: values.size)
     end
 
     def show_field_values?(item, category_id)

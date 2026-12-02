@@ -277,4 +277,79 @@ class ComplianceResultDownloadTest < ActionDispatch::IntegrationTest
     }
     File.write(File.join(dir, 'cxg_validation_result.json'), payload.to_json)
   end
+
+  test 'API lookup with include=metadata returns the facet block' do
+    url = "https://example.com/datasets/#{SecureRandom.hex(4)}.h5ad"
+    facet_metadata = {
+      'version' => 1, 'format' => 'h5ad', 'n_obs' => 10, 'n_vars' => 5,
+      'facets' => { 'cell_type' => [{ 'id' => 'CL:0000236', 'label' => 'B cell', 'n_cells' => 10 }] }
+    }
+    check = register_for_test_cleanup(
+      StandaloneComplianceCheckRecorder.record_completed!(
+        task_id: SecureRandom.uuid,
+        result: {
+          valid: true, format: 'h5ad', schema_id: 'scfair_7_1_0', validated_at: Time.current.iso8601,
+          errors: [], warnings: [], valid_checks: [], summary: { errors_count: 0 },
+          facet_metadata: facet_metadata
+        },
+        filename: 'dataset.h5ad',
+        schema_id: 'scfair_7_1_0',
+        source_url: url,
+        admin_run: true
+      )
+    )
+
+    get '/api/compliance/checks', params: { source_url: url }
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal true, body['metadata_available']
+    refute body.key?('metadata')
+    refute body['result'].key?('facet_metadata')
+
+    get '/api/compliance/checks', params: { source_url: url, include: 'metadata' }
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert_equal check.id, body['id']
+    assert_equal facet_metadata, body['metadata']
+  end
+
+  test 'API lookup with include=metadata re-validates a check recorded without metadata' do
+    upload_type_id = UploadType.id_for('compliance_file_check')
+    skip 'compliance_file_check upload type missing' if upload_type_id.blank?
+
+    url = "https://example.com/datasets/#{SecureRandom.hex(4)}.h5ad"
+    register_for_test_cleanup(
+      StandaloneComplianceCheckRecorder.record_completed!(
+        task_id: SecureRandom.uuid,
+        result: {
+          valid: true, format: 'h5ad', schema_id: 'scfair_7_1_0', validated_at: Time.current.iso8601,
+          errors: [], warnings: [], valid_checks: [], summary: { errors_count: 0 }
+        },
+        filename: 'dataset.h5ad',
+        schema_id: 'scfair_7_1_0',
+        source_url: url,
+        admin_run: true
+      )
+    )
+
+    get '/api/compliance/checks', params: { source_url: url }
+    assert_response :success
+    assert_equal false, JSON.parse(response.body)['metadata_available']
+
+    assert_enqueued_with(job: IsolatedComplianceUrlDownloadJob) do
+      get '/api/compliance/checks', params: { source_url: url, include: 'metadata' }
+    end
+    assert_response :accepted
+    body = JSON.parse(response.body)
+    fu = Fu.find_by(id: body['fu_id'])
+    assert fu
+    register_for_test_cleanup(fu)
+
+    # A second call while the download runs reports the same in-progress task.
+    assert_no_enqueued_jobs(only: IsolatedComplianceUrlDownloadJob) do
+      get '/api/compliance/checks', params: { source_url: url, include: 'metadata' }
+    end
+    assert_response :accepted
+    assert_equal body['task_id'], JSON.parse(response.body)['task_id']
+  end
 end

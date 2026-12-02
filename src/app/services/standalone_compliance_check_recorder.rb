@@ -3,8 +3,10 @@
 # Persists standalone (non-project) scFAIR check outcomes without keeping the file.
 # Omits field_values and checks_catalog from result_json — those are large and
 # reconstructible; errors/warnings/valid_checks/summary are the durable outcome.
+# facet_metadata (label/ontology id/cell counts per facet) goes to metadata_json so
+# result_json stays small.
 class StandaloneComplianceCheckRecorder
-  OMIT_RESULT_KEYS = %w[field_values checks_catalog].freeze
+  OMIT_RESULT_KEYS = %w[field_values checks_catalog facet_metadata].freeze
 
   class << self
     def record_completed!(task_id:, result:, filename:, schema_id:, user_id: nil, source_url: nil, fu_id: nil, admin_run: false, creator_ip: nil)
@@ -21,7 +23,8 @@ class StandaloneComplianceCheckRecorder
         passed: ActiveModel::Type::Boolean.new.cast(result.fetch(:valid) { result.fetch('valid') }),
         status: 'completed',
         checked_at: parse_checked_at(result.fetch(:validated_at) { result.fetch('validated_at') }),
-        result_json: persistable_result(result)
+        result_json: persistable_result(result),
+        metadata_json: facet_metadata(result)
       )
     end
 
@@ -51,6 +54,11 @@ class StandaloneComplianceCheckRecorder
     def persistable_result(result)
       hash = result.deep_stringify_keys
       hash.except(*OMIT_RESULT_KEYS)
+    end
+
+    def facet_metadata(result)
+      value = result[:facet_metadata] || result['facet_metadata']
+      value.is_a?(Hash) ? value.deep_stringify_keys : nil
     end
 
     def parse_checked_at(value)

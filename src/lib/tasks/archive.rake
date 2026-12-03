@@ -790,7 +790,10 @@ namespace :projects do
     unarchived.find_each do |project|
       next if project.being_cloned
       next if project.filesystem_project_data_present?
-      next if project.archive_file_path.exist? # local .tgz: unarchive/archive in flight, leave it
+      # A real local .tgz means an archive/unarchive is in flight: leave it. Empty or tiny
+      # leftovers (0 or 29 bytes from failed runs) are not, and must not hide an S3 archive.
+      tgz = project.archive_file_path
+      next if tgz.exist? && tgz.size.to_i >= ProjectS3Archive::MIN_ARCHIVE_BYTES
 
       size = project.disk_size_archived || ProjectS3Archive.remote_archive_size(project, s3b: s3b)
       if size

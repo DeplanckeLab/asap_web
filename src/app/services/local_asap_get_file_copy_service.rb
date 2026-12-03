@@ -78,6 +78,11 @@ class LocalAsapGetFileCopyService
       end
 
       unless File.exist?(filepath)
+        if project.legacy_asap_old?
+          raise "Project #{project.key} is an ASAP v1 project: its data is on asap-old " \
+                "(#{project.asap_old_url}) in the v1 format, with no loom/h5ad file"
+        end
+
         # Status may say "unarchived" while the project tree is gone and the archive sits
         # on S3 (see Project#archive_restore_expected_or_on_s3!); fix that before deciding.
         project.reload if project.reconcile_archive_status_with_filesystem!

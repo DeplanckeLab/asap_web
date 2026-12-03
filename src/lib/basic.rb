@@ -5113,6 +5113,9 @@ module Basic
         s3 = connect_s3(s3b, h_s3_settings)
 
         p.update_archive_metadata!(archive_status_id: 4)
+        # Only a directory this call creates may be removed on failure; never touch one that
+        # was already there.
+        project_dir_preexisting = File.exist?(project_dir)
         user_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')) + p.user_id.to_s
         FileUtils.mkdir_p(user_dir) unless File.exist?(user_dir)
 
@@ -5137,12 +5140,14 @@ module Basic
         end
 
         progress_callback.call('unpacking') if progress_callback
-        cmd = "cd #{Shellwords.escape(user_dir.to_s)} && pigz -p 32 -dc #{Shellwords.escape(project_archive)} | tar -xv"
+        cmd = "cd #{Shellwords.escape(user_dir.to_s)} && pigz -p 32 -dc #{Shellwords.escape(project_archive)} | tar -x"
         puts "CMD: #{cmd}"
-        `#{cmd}`
+        # pipefail: a truncated/corrupt download must fail the extraction, not leave a partial tree.
+        `bash -o pipefail -c #{Shellwords.escape(cmd)}`
         extraction_ok = $?.success? && File.exist?(project_dir) && `du -s #{Shellwords.escape(project_dir.to_s)}`.to_i > 10
 
         unless extraction_ok
+          discard_failed_unarchive!(p, project_dir: project_dir, archive_path: filepath, project_dir_preexisting: project_dir_preexisting)
           p.update_archive_metadata!(archive_status_id: 3)
           return false
         end
@@ -5152,9 +5157,26 @@ module Basic
         true
       rescue => e
         Rails.logger.error("[Basic.unarchive] #{e.class}: #{e.message}")
+        if p && defined?(project_dir_preexisting) && !project_dir_preexisting.nil?
+          discard_failed_unarchive!(p, project_dir: project_dir, archive_path: filepath, project_dir_preexisting: project_dir_preexisting)
+        end
         p.update_archive_metadata!(archive_status_id: 3) if p
         false
       end
+    end
+
+    # After a failed unarchive: remove the partially extracted project tree (only when this
+    # unarchive created it) and the downloaded .tgz. Otherwise the partial tree counts as
+    # "project data present", the project is flipped to unarchived, and the nightly archive
+    # job re-archives the incomplete tree over the complete S3 archive. S3 stays the source.
+    def discard_failed_unarchive!(project, project_dir:, archive_path:, project_dir_preexisting:)
+      if !project_dir_preexisting && project_dir && File.exist?(project_dir)
+        Rails.logger.warn("[Basic.unarchive] removing partial extraction #{project_dir} for #{project.key}")
+        FileUtils.rm_rf(project_dir)
+      end
+      File.delete(archive_path) if archive_path && File.exist?(archive_path)
+    rescue StandardError => e
+      Rails.logger.error("[Basic.unarchive] cleanup failed for #{project.key}: #{e.class} #{e.message}")
     end
     
     def relative_path project, path

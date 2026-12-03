@@ -225,6 +225,20 @@ class Project < ApplicationRecord
     name.to_s.sub(/( cloned)+(?:\s*\[\d+\])?\s*$/i, '').sub(/( Clone)+(?:\s*\[\d+\])?\s*$/i, '').strip
   end
 
+  ASAP_OLD_BASE_URL = 'https://asap-old.epfl.ch'
+  LEGACY_ASAP_OLD_MAX_VERSION_ID = 3
+
+  # Projects from ASAP v1 (version_id <= 3). Their data lives on asap-old in the v1 layout
+  # (parsing/output.tab, no loom/h5ad); this instance only holds the project record, so the
+  # UI redirects to asap-old and archive code must not treat them as missing data.
+  def legacy_asap_old?
+    version_id.present? && version_id.to_i <= LEGACY_ASAP_OLD_MAX_VERSION_ID
+  end
+
+  def asap_old_url
+    "#{ASAP_OLD_BASE_URL}/projects/#{key}"
+  end
+
   def older_than_latest_active_version?
     latest = Version.latest_active
     return false unless latest && version_id.present?
@@ -736,6 +750,7 @@ class Project < ApplicationRecord
     with_lock do
       reload
       return false if [2, 4].include?(archive_status_id)
+      return false if legacy_asap_old? # no data on this instance by design (see #legacy_asap_old?)
 
       data_present = filesystem_project_data_present?
       effective_unarchived = archive_status_id.nil? || archive_status_id == 1

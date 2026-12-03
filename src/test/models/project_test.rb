@@ -393,4 +393,22 @@ class ProjectTest < TestBaseWithoutFixtures
     end
     assert_equal 1, project.reload.archive_status_id
   end
+
+  test "legacy_asap_old? covers ASAP v1 versions only" do
+    assert create_test_project!(version_id: 3).legacy_asap_old?
+    assert_not create_test_project!(version_id: 4).legacy_asap_old?
+    assert_not Project.new(version_id: nil).legacy_asap_old?
+  end
+
+  test "reconcile leaves ASAP v1 projects alone and never asks S3" do
+    project = create_test_project!(name: "Legacy", key: "leg#{SecureRandom.hex(3)}", version_id: 3)
+    project.update_archive_metadata!(archive_status_id: 1, disk_size_archived: nil)
+    project.define_singleton_method(:filesystem_project_data_present?) { false }
+
+    with_remote_archive_size(12_345) do |calls|
+      assert_not project.reconcile_archive_status_with_filesystem!
+      assert_empty calls
+    end
+    assert_equal 1, project.reload.archive_status_id
+  end
 end

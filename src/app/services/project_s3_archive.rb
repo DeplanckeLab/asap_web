@@ -42,6 +42,11 @@ class ProjectS3Archive
         return :exempt
       end
 
+      if project.legacy_asap_old?
+        Rails.logger.info("[archive] skip ASAP v1 project id=#{project.id} key=#{project.key} (data on asap-old)")
+        return :legacy_asap_old
+      end
+
       base_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')) + project.user_id.to_s
       project_dir = base_dir + project.key
       local_ready = File.directory?(project_dir) && directory_non_empty?(project_dir)
@@ -71,26 +76,21 @@ class ProjectS3Archive
       broadcast_archive_status(project, 'archiving')
       include_project_fus(project, project_dir)
 
-      cmd = "tar -cf - -C #{Shellwords.escape(base_dir.to_s)} #{Shellwords.escape(project.key)} | pigz -9 -p 32 > #{Shellwords.escape(archive_file.to_s)}"
-      `#{cmd}`
-      raise "Archive command failed for #{project.key}" unless $?.success?
-      raise "Archive file missing for #{project.key}" unless File.exist?(archive_file) && File.size(archive_file).to_i > 0
+      # pipefail: without it the pipeline reports only pigz's status, so a failing tar
+      # (unreadable file, vanished dir, full disk) produced a tiny empty .tgz that passed.
+      tar_cmd = "tar -cf - -C #{Shellwords.escape(base_dir.to_s)} #{Shellwords.escape(project.key)} | " \
+                "pigz -9 -p 32 > #{Shellwords.escape(archive_file.to_s)}"
+      tar_out = `bash -o pipefail -c #{Shellwords.escape(tar_cmd)} 2>&1`
+      raise "Archive command failed for #{project.key}: #{tar_out.to_s.strip}" unless $?.success?
+
+      # Verify the local archive BEFORE uploading: the upload replaces the only S3 copy
+      # (bucket versioning is off), so a bad archive must never reach S3.
+      verify_local_archive!(project, archive_file)
 
       local_md5 = file_md5_hex(archive_file)
 
       s3_obj = Basic.write_file_on_s3(s3b, archive_file.to_s, { key: project.key, md5: local_md5 })
       raise "S3 upload failed for #{project.key}" unless s3_obj
-
-      gzip_test_cmd = "gzip -t #{Shellwords.escape(archive_file.to_s)}"
-      `#{gzip_test_cmd} 2>&1`
-      gzip_ok = $?.success?
-
-      list_cmd = "gunzip -c #{Shellwords.escape(archive_file.to_s)} | tar -t >/dev/null"
-      `#{list_cmd} 2>&1`
-      list_ok = $?.success?
-
-      archive_valid = gzip_ok && list_ok
-      raise "Archive integrity check failed for #{project.key}" unless archive_valid
 
       h_s3_settings = Basic.get_s3_settings
       s3_client = Basic.connect_s3(s3b, h_s3_settings)
@@ -109,11 +109,41 @@ class ProjectS3Archive
       :archived
     rescue StandardError => e
       Rails.logger.error("[archive] project=#{project.id} key=#{project.key} error=#{e.class} #{e.message}")
+      # A leftover .tgz next to the project dir is read as "archive in progress / restorable".
+      File.delete(archive_file) if defined?(archive_file) && archive_file && File.exist?(archive_file)
       if project.archive_status_id == 2
         project.update_archive_metadata!(archive_status_id: 1)
         broadcast_archive_status(project, 'failed')
       end
       :failed
+    end
+
+    # Raises unless +archive_file+ is a readable gzip'd tar of at least MIN_ARCHIVE_BYTES whose
+    # entries live under "<project.key>/" and include at least one regular file.
+    def verify_local_archive!(project, archive_file)
+      path = archive_file.to_s
+      size = File.exist?(path) ? File.size(path).to_i : 0
+      if size < MIN_ARCHIVE_BYTES
+        raise "Archive file for #{project.key} is #{size} bytes (minimum #{MIN_ARCHIVE_BYTES}); not uploading"
+      end
+
+      `gzip -t #{Shellwords.escape(path)} 2>&1`
+      raise "Archive gzip check failed for #{project.key}" unless $?.success?
+
+      listing = `bash -o pipefail -c #{Shellwords.escape("gunzip -c #{Shellwords.escape(path)} | tar -tvf -")} 2>/dev/null`
+      raise "Archive listing failed for #{project.key}" unless $?.success?
+
+      entries = listing.lines
+      prefix = "#{project.key}/"
+      names = entries.map { |l| l.split(/\s+/, 6)[5].to_s.strip }
+      unless names.any? && names.all? { |n| n == project.key || n.start_with?(prefix) }
+        raise "Archive for #{project.key} has unexpected entries (#{names.first(3).inspect})"
+      end
+      unless entries.any? { |l| l.start_with?('-') }
+        raise "Archive for #{project.key} contains no files"
+      end
+
+      true
     end
 
     def include_project_fus(project, project_dir)
@@ -296,9 +326,9 @@ class ProjectS3Archive
       File.delete(archive_file) if File.exist?(archive_file)
 
       cmd = "tar -cf - -C #{Shellwords.escape(restored_project_dir.dirname.to_s)} #{Shellwords.escape(project.key)} | pigz -9 -p 16 > #{Shellwords.escape(archive_file.to_s)}"
-      `#{cmd}`
-      raise "Archive rebuild command failed for #{project.key}" unless $?.success?
-      raise "Archive rebuild missing for #{project.key}" unless File.exist?(archive_file) && File.size(archive_file).to_i.positive?
+      out = `bash -o pipefail -c #{Shellwords.escape(cmd)} 2>&1`
+      raise "Archive rebuild command failed for #{project.key}: #{out.to_s.strip}" unless $?.success?
+      verify_local_archive!(project, archive_file)
 
       local_md5 = file_md5_hex(archive_file)
       s3_obj = Basic.write_file_on_s3(s3b, archive_file.to_s, { key: project.key, md5: local_md5 })

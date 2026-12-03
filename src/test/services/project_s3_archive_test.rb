@@ -123,4 +123,138 @@ class ProjectS3ArchiveTest < ActiveSupport::TestCase
     FileUtils.rm_rf(tmp_pack) if defined?(tmp_pack) && tmp_pack
     FileUtils.rm_rf(dest.dirname) if defined?(dest) && dest
   end
+
+  # Temporarily replace singleton methods on +mod+; restores the originals afterwards.
+  def with_singleton_stubs(mod, stubs)
+    originals = stubs.keys.to_h { |name| [name, mod.method(name)] }
+    stubs.each { |name, impl| mod.define_singleton_method(name, impl) }
+    yield
+  ensure
+    originals&.each { |name, m| mod.define_singleton_method(name, m) }
+  end
+
+  def with_user_data_dir(dir)
+    previous = ENV['USER_DATA_DIR']
+    ENV['USER_DATA_DIR'] = dir.to_s
+    yield
+  ensure
+    ENV['USER_DATA_DIR'] = previous
+  end
+
+  def build_tgz(src_root, entry, dest)
+    out = `bash -o pipefail -c #{Shellwords.escape("tar -cf - -C #{Shellwords.escape(src_root.to_s)} #{Shellwords.escape(entry)} | pigz -9 > #{Shellwords.escape(dest.to_s)}")} 2>&1`
+    [$?.success?, out]
+  end
+
+  test 'verify_local_archive! accepts a real project archive and rejects empty or foreign ones' do
+    project = Struct.new(:key).new("va#{SecureRandom.hex(3)}")
+    root = Pathname.new(Dir.mktmpdir('asap_verify_archive'))
+    FileUtils.mkdir_p(root.join(project.key, 'parsing'))
+    File.binwrite(root.join(project.key, 'parsing', 'output.loom'), SecureRandom.random_bytes(4096))
+
+    good = root.join('good.tgz')
+    assert build_tgz(root, project.key, good).first
+    assert ProjectS3Archive.verify_local_archive!(project, good)
+
+    empty = root.join('empty.tgz')
+    `printf '' | pigz -9 > #{Shellwords.escape(empty.to_s)}`
+    err = assert_raises(RuntimeError) { ProjectS3Archive.verify_local_archive!(project, empty) }
+    assert_match(/minimum/, err.message)
+
+    FileUtils.mkdir_p(root.join('other', 'x'))
+    File.binwrite(root.join('other', 'x', 'f'), SecureRandom.random_bytes(4096))
+    foreign = root.join('foreign.tgz')
+    assert build_tgz(root, 'other', foreign).first
+    err = assert_raises(RuntimeError) { ProjectS3Archive.verify_local_archive!(project, foreign) }
+    assert_match(/unexpected entries/, err.message)
+
+    FileUtils.mkdir_p(root.join('dirsonly', project.key, *Array.new(60) { |i| "d#{i}" }))
+    dirs_only = root.join('dirs_only.tgz')
+    assert build_tgz(root.join('dirsonly'), project.key, dirs_only).first
+    err = assert_raises(RuntimeError) { ProjectS3Archive.verify_local_archive!(project, dirs_only) }
+    assert_match(/no files|minimum/, err.message)
+  ensure
+    FileUtils.rm_rf(root) if defined?(root) && root
+  end
+
+  test 'archive! does not upload or delete the project when tar fails' do
+    skip 'needs a non-root user so chmod 000 blocks reads' if Process.uid.zero?
+
+    user = register_for_test_cleanup(
+      User.create!(email: "s3fail_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+    )
+    project = create_test_project!(user_id: user.id, key: "af#{SecureRandom.hex(3)}", archive_status_id: 1)
+    data_root = Pathname.new(Dir.mktmpdir('asap_archive_fail'))
+    project_dir = data_root.join(user.id.to_s, project.key)
+    FileUtils.mkdir_p(project_dir.join('parsing'))
+    File.binwrite(project_dir.join('parsing', 'output.loom'), SecureRandom.random_bytes(8192))
+    unreadable = project_dir.join('parsing', 'locked.json')
+    File.write(unreadable, '{}')
+    File.chmod(0o000, unreadable)
+
+    uploads = []
+    with_user_data_dir(data_root) do
+      with_singleton_stubs(Basic, write_file_on_s3: ->(*args) { uploads << args; true }) do
+        with_singleton_stubs(ProjectS3Archive, include_project_fus: ->(*) { nil },
+                                               broadcast_archive_status: ->(*) { nil }) do
+          assert_equal :failed, ProjectS3Archive.archive!(project, dry_run: false)
+        end
+      end
+    end
+
+    assert_empty uploads, 'nothing may be uploaded when tar fails'
+    assert File.exist?(project_dir.join('parsing', 'output.loom')), 'project data must be kept'
+    refute File.exist?("#{project_dir}.tgz"), 'failed archive must not be left next to the project'
+    assert_equal 1, project.reload.archive_status_id
+  ensure
+    File.chmod(0o644, unreadable) if defined?(unreadable) && unreadable && File.exist?(unreadable)
+    FileUtils.rm_rf(data_root) if defined?(data_root) && data_root
+  end
+
+  test 'unarchive removes a partial extraction and the downloaded archive when extraction fails' do
+    user = register_for_test_cleanup(
+      User.create!(email: "s3unar_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+    )
+    project = create_test_project!(user_id: user.id, key: "ua#{SecureRandom.hex(3)}")
+    project.update_archive_metadata!(archive_status_id: 3, disk_size_archived: 1)
+
+    pack = Pathname.new(Dir.mktmpdir('asap_unarchive_pack'))
+    FileUtils.mkdir_p(pack.join(project.key, 'parsing'))
+    # Incompressible data so truncation lands mid-stream after the first members.
+    File.binwrite(pack.join(project.key, 'parsing', 'a.bin'), SecureRandom.random_bytes(200_000))
+    File.binwrite(pack.join(project.key, 'parsing', 'b.bin'), SecureRandom.random_bytes(200_000))
+    full = pack.join('full.tgz')
+    assert build_tgz(pack, project.key, full).first
+    truncated = pack.join('truncated.tgz')
+    File.binwrite(truncated, File.binread(full)[0, File.size(full) * 3 / 4])
+
+    data_root = Pathname.new(Dir.mktmpdir('asap_unarchive_data'))
+    project_dir = data_root.join(user.id.to_s, project.key)
+    downloaded = data_root.join(user.id.to_s, "#{project.key}.tgz")
+
+    with_user_data_dir(data_root) do
+      with_singleton_stubs(Basic,
+                           get_s3_settings: -> { {} },
+                           connect_s3: ->(*) { Object.new },
+                           write_file_from_s3: ->(_s3, _bucket, _p, filepath) { FileUtils.cp(truncated, filepath); true }) do
+        assert_equal false, Basic.unarchive(project.key)
+      end
+    end
+
+    refute File.exist?(project_dir), 'partial extraction must be removed'
+    refute File.exist?(downloaded), 'possibly corrupt download must be removed'
+    assert_equal 3, project.reload.archive_status_id
+  ensure
+    FileUtils.rm_rf(pack) if defined?(pack) && pack
+    FileUtils.rm_rf(data_root) if defined?(data_root) && data_root
+  end
+
+  test 'archive! skips ASAP v1 projects (their data is on asap-old)' do
+    project = create_test_project!(key: "lv#{SecureRandom.hex(3)}", version_id: 3)
+    uploads = []
+    with_singleton_stubs(Basic, write_file_on_s3: ->(*args) { uploads << args; true }) do
+      assert_equal :legacy_asap_old, ProjectS3Archive.archive!(project)
+    end
+    assert_empty uploads
+  end
 end

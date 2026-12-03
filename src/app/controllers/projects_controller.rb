@@ -133,14 +133,17 @@ class ProjectsController < ApplicationController
       end
     end
 
+    # ASAP v1 projects live on asap-old; redirect before any archive handling, which would
+    # otherwise act on a record that has no data here.
+    if @project.legacy_asap_old?
+      track_project_view!
+      redirect_to @project.asap_old_url, allow_other_host: true
+      return
+    end
+
     queue_unarchive_if_project_files_missing
     track_project_view!
     set_sandbox_self_destruct_at!
-
-    if @project.version_id < 4
-       redirect_to "https://asap-old.epfl.ch/projects/#{@project.key}", allow_other_host: true
-       return
-    end
 
     # Bare project URLs should open the curated landing checkpoint when set
     # (legacy landing_page_json behavior). Explicit ?view=... keeps normal navigation.
@@ -6186,6 +6189,17 @@ class ProjectsController < ApplicationController
   # GET /projects/:id/project_data_files
   # GET /api/projects/:id/project_data_files
   def project_data_files
+    if @project.legacy_asap_old?
+      render json: {
+        data_files: [],
+        legacy_asap_old: true,
+        asap_old_url: @project.asap_old_url,
+        message: 'ASAP v1 project: its data is on asap-old in the v1 format (no loom/h5ad), ' \
+                 'so no data file can be downloaded or validated.'
+      }
+      return
+    end
+
     data_files = Annot.light.where(project_id: @project.id)
                       .where.not(filepath: [nil, ''])
                       .distinct

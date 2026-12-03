@@ -146,9 +146,10 @@ def upload_project_archive_from_snapshot!(project, restored_project_dir:, s3b:)
   File.delete(archive_file) if File.exist?(archive_file)
 
   cmd = "tar -cf - -C #{Shellwords.escape(restored_project_dir.dirname.to_s)} #{Shellwords.escape(project.key)} | pigz -9 -p 16 > #{Shellwords.escape(archive_file.to_s)}"
-  `#{cmd}`
-  raise "Archive rebuild command failed for #{project.key}" unless $?.success?
-  raise "Archive rebuild missing for #{project.key}" unless File.exist?(archive_file) && File.size(archive_file).to_i.positive?
+  out = `bash -o pipefail -c #{Shellwords.escape(cmd)} 2>&1`
+  raise "Archive rebuild command failed for #{project.key}: #{out.to_s.strip}" unless $?.success?
+  # Check before upload: the upload replaces the only S3 copy (no bucket versioning).
+  ProjectS3Archive.verify_local_archive!(project, archive_file)
 
   local_md5 = file_md5_hex(archive_file)
   s3_obj = Basic.write_file_on_s3(s3b, archive_file.to_s, { key: project.key, md5: local_md5 })
@@ -501,6 +502,8 @@ namespace :projects do
                 Project.where(key: project_key).where(sandbox: false)
               else
                 Project.where(archive_status_id: 1).where(sandbox: false)
+                       # ASAP v1 projects have no data here (it is on asap-old): nothing to archive.
+                       .where('version_id IS NULL OR version_id > ?', Project::LEGACY_ASAP_OLD_MAX_VERSION_ID)
               end
       candidates = if project_key
                      scope
@@ -519,7 +522,7 @@ namespace :projects do
         end
       end
 
-      puts "[archive_inactive] done enqueued=#{counts[:enqueued]} archived=#{counts[:archived]} failed=#{counts[:failed]} missing_local_dir=#{counts[:missing_local_dir]} empty_local_dir=#{counts[:empty_local_dir]} dry_run=#{counts[:dry_run]} exempt=#{counts[:exempt]} development_skipped=#{counts[:development_skipped]}"
+      puts "[archive_inactive] done enqueued=#{counts[:enqueued]} archived=#{counts[:archived]} failed=#{counts[:failed]} missing_local_dir=#{counts[:missing_local_dir]} empty_local_dir=#{counts[:empty_local_dir]} dry_run=#{counts[:dry_run]} exempt=#{counts[:exempt]} legacy_asap_old=#{counts[:legacy_asap_old]} development_skipped=#{counts[:development_skipped]}"
       f.flock(File::LOCK_UN)
     end
   end
@@ -786,6 +789,10 @@ namespace :projects do
       unarchived = unarchived.where(key: key)
       archived_no_size = archived_no_size.where(key: key)
     end
+
+    legacy = Project.where('version_id <= ?', Project::LEGACY_ASAP_OLD_MAX_VERSION_ID)
+    unarchived = unarchived.where.not(id: legacy.select(:id))
+    archived_no_size = archived_no_size.where.not(id: legacy.select(:id))
 
     unarchived.find_each do |project|
       next if project.being_cloned

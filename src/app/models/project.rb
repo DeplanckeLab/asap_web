@@ -619,6 +619,21 @@ class Project < ApplicationRecord
     disk_size_archived.present? || (archive_file_path.exist? && archive_file_path.size.to_i.positive?)
   end
 
+  # Like archive_restore_expected?, but when disk_size_archived is missing (projects archived
+  # before archive! recorded it, or marked archived by restore/rescue paths that did not set it)
+  # asks S3 whether the archive exists, and records its size so later checks stay local.
+  # Without this, a missing size made archived projects look "never archived" and they were
+  # downgraded to unarchived with no local files (see queue_unarchive_if_project_files_missing).
+  def archive_restore_expected_or_on_s3!
+    return true if archive_restore_expected?
+
+    size = ProjectS3Archive.remote_archive_size(self)
+    return false unless size
+
+    update_archive_metadata!(disk_size_archived: size)
+    true
+  end
+
   def integration_in_progress?
     return false unless Basic.integration_project?(parsing_attrs_json)
 
@@ -731,7 +746,7 @@ class Project < ApplicationRecord
         )
         update_archive_metadata!(archive_status_id: 1, disk_size_archived: nil)
         true
-      elsif !data_present && effective_unarchived && archive_restore_expected?
+      elsif !data_present && effective_unarchived && archive_restore_expected_or_on_s3!
         Rails.logger.info(
           "[Project#reconcile_archive_status_with_filesystem!] Project #{id} (#{key}): project data missing or empty but status was unarchived; setting archived"
         )

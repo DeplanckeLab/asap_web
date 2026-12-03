@@ -11057,7 +11057,9 @@ class ProjectsController < ApplicationController
       return if skip_project_unarchive_for_crawler?
       return if metadata_only_view_request?
 
-      if @project.archived_on_s3? && !@project.archive_restore_expected?
+      # Only drop the archived flag when S3 really has no archive: a missing
+      # disk_size_archived alone (older archives) is not evidence of that.
+      if @project.archived_on_s3? && !@project.archive_restore_expected_or_on_s3!
         @project.update_archive_metadata!(archive_status_id: 1)
         @project_files_missing = @project.filesystem_project_data_missing?
         return

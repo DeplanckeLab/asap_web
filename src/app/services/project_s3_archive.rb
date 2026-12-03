@@ -17,6 +17,24 @@ class ProjectS3Archive
       }
     end
 
+    # Objects smaller than this cannot hold a project (an empty gzip stream is ~29 bytes).
+    MIN_ARCHIVE_BYTES = 1024
+
+    # Size in bytes of the project's archive object on S3, or nil when there is none, it is
+    # too small to be a real archive, or S3 cannot be reached. One HEAD request; no download.
+    def remote_archive_size(project, s3b: bucket_config)
+      s3_client = Basic.connect_s3(s3b, Basic.get_s3_settings)
+      size = s3_client.head_object(bucket: s3b[:key], key: project.key).content_length.to_i
+      if size < MIN_ARCHIVE_BYTES
+        Rails.logger.warn("[archive] ignoring S3 object of #{size} bytes for project=#{project.id} key=#{project.key}")
+        return nil
+      end
+      size
+    rescue StandardError => e
+      Rails.logger.info("[archive] no S3 archive for project=#{project.id} key=#{project.key}: #{e.class} #{e.message}")
+      nil
+    end
+
     def archive!(project, s3b: bucket_config, dry_run: false)
       demo_id = guided_tour_demo_project_id
       if demo_id.present? && project.id == demo_id
@@ -244,18 +262,27 @@ class ProjectS3Archive
           raise "S3 archive download failed for project key=#{project.key}"
         end
 
+        # The subshell's stdout goes to dest; `2>&1` outside it captures pigz/tar stderr.
+        # (A trailing `> dest 2>&1` would send the error text into dest, which is then deleted.)
         cmd = [
-          'pigz -p 8 -dc',
+          '( pigz -p 8 -dc',
           Shellwords.escape(archive_path.to_s),
           '| tar -x -O',
           Shellwords.escape(member),
           '>',
-          Shellwords.escape(dest.to_s)
+          Shellwords.escape(dest.to_s),
+          ') 2>&1'
         ].join(' ')
-        stderr = `#{cmd} 2>&1`
+        stderr = `#{cmd}`
         unless $?.success? && File.exist?(dest) && File.size(dest).to_i.positive?
           FileUtils.rm_f(dest)
-          raise "Failed to extract #{member} from S3 archive for #{project.key}: #{stderr.to_s.strip}"
+          detail = stderr.to_s.strip
+          if detail.include?('Not found in archive')
+            detail = "#{rel} is not in the project archive (#{detail.lines.first.to_s.strip})"
+          elsif detail.empty?
+            detail = $?.success? ? 'extracted file is empty' : "exit status #{$?.exitstatus}"
+          end
+          raise "Failed to extract #{member} from S3 archive for #{project.key}: #{detail}"
         end
 
         dest.to_s

@@ -242,7 +242,9 @@ class ClaLegacyGeneIdMigrator
     File.delete(tgz.to_s) if File.exist?(tgz.to_s)
     project.update_archive_metadata!(
       archive_status_id: 3,
-      disk_size_archived: disk_size_archived
+      # Older archives have no recorded size; keep one so the project is not later taken
+      # for "never archived" (Project#archive_restore_expected?).
+      disk_size_archived: disk_size_archived || ProjectS3Archive.remote_archive_size(project)
     )
     clear_autocomplete_cache_for_project!(project.id)
     true

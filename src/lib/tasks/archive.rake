@@ -701,7 +701,10 @@ namespace :projects do
           if dry_run
             puts "[rescue_archive_states][dry-run] would set archive_status_id=3 for key=#{project.key} (S3 exists, local missing)"
           else
-            project.update_archive_metadata!(archive_status_id: 3)
+            project.update_archive_metadata!(
+              archive_status_id: 3,
+              disk_size_archived: project.disk_size_archived || ProjectS3Archive.remote_archive_size(project, s3b: s3b)
+            )
           end
           counts[:marked_archived_s3_only] += 1
           FileUtils.rm_r(tmp_dir) if File.exist?(tmp_dir)
@@ -767,5 +770,53 @@ namespace :projects do
     end
 
     puts "[rescue_archive_states] done manual_review_newer_smaller=#{counts[:manual_review_newer_smaller]} marked_archived_s3_only=#{counts[:marked_archived_s3_only]} marked_unarchived_local_only=#{counts[:marked_unarchived_local_only]} replaced_with_s3=#{counts[:replaced_with_s3]} kept_local=#{counts[:kept_local]} missing_both=#{counts[:missing_both]} missing_both_reset_from_unarchiving=#{counts[:missing_both_reset_from_unarchiving]} status_reset=#{counts[:status_reset]} rearchive_archived=#{counts[:rearchive_archived]} rearchive_exempt=#{counts[:rearchive_exempt]} rearchive_failed=#{counts[:rearchive_failed]} rearchive_missing_local_dir=#{counts[:rearchive_missing_local_dir]} rearchive_empty_local_dir=#{counts[:rearchive_empty_local_dir]} rearchive_dry_run=#{counts[:rearchive_dry_run]} rearchive_not_due=#{counts[:rearchive_not_due]} rearchive_skipped=#{counts[:rearchive_skipped]} failed=#{counts[:failed]}"
+  end
+
+  desc 'Repair archive status from S3: unarchived projects with no local data but an S3 archive -> archived; ' \
+       'archived projects with no disk_size_archived -> size from S3. Dry run unless APPLY=1.'
+  task :repair_archive_status_from_s3, [:project_key] => :environment do |_t, args|
+    apply = ENV['APPLY'] == '1'
+    s3b = archive_s3_bucket_config
+    key = args[:project_key].to_s.strip.presence
+    counts = Hash.new(0)
+
+    unarchived = Project.where(archive_status_id: [nil, 1])
+    archived_no_size = Project.where(archive_status_id: 3, disk_size_archived: nil)
+    if key
+      unarchived = unarchived.where(key: key)
+      archived_no_size = archived_no_size.where(key: key)
+    end
+
+    unarchived.find_each do |project|
+      next if project.being_cloned
+      next if project.filesystem_project_data_present?
+      next if project.archive_file_path.exist? # local .tgz: unarchive/archive in flight, leave it
+
+      size = project.disk_size_archived || ProjectS3Archive.remote_archive_size(project, s3b: s3b)
+      if size
+        puts "[repair_archive_status] #{apply ? 'set' : 'would set'} archived key=#{project.key} id=#{project.id} disk_size_archived=#{size}"
+        project.update_archive_metadata!(archive_status_id: 3, disk_size_archived: size) if apply
+        counts[:marked_archived] += 1
+      else
+        puts "[repair_archive_status] NO DATA key=#{project.key} id=#{project.id}: no local files and no S3 archive (left unchanged)"
+        counts[:missing_everywhere] += 1
+      end
+    end
+
+    archived_no_size.find_each do |project|
+      size = ProjectS3Archive.remote_archive_size(project, s3b: s3b)
+      if size
+        puts "[repair_archive_status] #{apply ? 'set' : 'would set'} disk_size_archived=#{size} key=#{project.key} id=#{project.id}"
+        project.update_archive_metadata!(disk_size_archived: size) if apply
+        counts[:size_backfilled] += 1
+      else
+        puts "[repair_archive_status] NO S3 ARCHIVE key=#{project.key} id=#{project.id}: archived but nothing on S3 (left unchanged)"
+        counts[:archived_without_s3] += 1
+      end
+    end
+
+    puts "[repair_archive_status] done apply=#{apply} marked_archived=#{counts[:marked_archived]} " \
+         "size_backfilled=#{counts[:size_backfilled]} missing_everywhere=#{counts[:missing_everywhere]} " \
+         "archived_without_s3=#{counts[:archived_without_s3]}"
   end
 end

@@ -78,6 +78,9 @@ class LocalAsapGetFileCopyService
       end
 
       unless File.exist?(filepath)
+        # Status may say "unarchived" while the project tree is gone and the archive sits
+        # on S3 (see Project#archive_restore_expected_or_on_s3!); fix that before deciding.
+        project.reload if project.reconcile_archive_status_with_filesystem!
         if project.archived_on_s3? && filepath.to_s.match?(/\.(loom|h5ad)\z/i)
           rel = Pathname.new(filepath.to_s).expand_path.relative_path_from(
             Pathname.new(project_dir.to_s).expand_path

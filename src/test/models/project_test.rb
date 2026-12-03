@@ -333,4 +333,64 @@ class ProjectTest < TestBaseWithoutFixtures
 
     assert_equal 'spat', project.inferred_project_type_tag_from_assay
   end
+
+  def with_remote_archive_size(size)
+    original = ProjectS3Archive.method(:remote_archive_size)
+    calls = []
+    ProjectS3Archive.define_singleton_method(:remote_archive_size) do |project, **_opts|
+      calls << project.key
+      size
+    end
+    yield calls
+  ensure
+    ProjectS3Archive.define_singleton_method(:remote_archive_size, original)
+  end
+
+  test "archive_restore_expected_or_on_s3! records the S3 size when disk_size_archived is missing" do
+    project = create_test_project!(name: "S3 size", key: "s3s#{SecureRandom.hex(3)}")
+    project.update_archive_metadata!(archive_status_id: 3, disk_size_archived: nil)
+
+    with_remote_archive_size(4242) do |calls|
+      assert project.archive_restore_expected_or_on_s3!
+      assert_equal [project.key], calls
+      assert_equal 4242, project.reload.disk_size_archived
+      # Size now recorded: no second S3 call.
+      assert project.archive_restore_expected_or_on_s3!
+      assert_equal 1, calls.size
+    end
+  end
+
+  test "archive_restore_expected_or_on_s3! is false when S3 has no archive" do
+    project = create_test_project!(name: "No S3", key: "ns3#{SecureRandom.hex(3)}")
+    project.update_archive_metadata!(archive_status_id: 3, disk_size_archived: nil)
+
+    with_remote_archive_size(nil) do
+      assert_not project.archive_restore_expected_or_on_s3!
+      assert_nil project.reload.disk_size_archived
+    end
+  end
+
+  test "reconcile marks an unarchived project archived when its files are gone and S3 has the archive" do
+    project = create_test_project!(name: "Drifted", key: "dri#{SecureRandom.hex(3)}")
+    project.update_archive_metadata!(archive_status_id: 1, disk_size_archived: nil)
+    project.define_singleton_method(:filesystem_project_data_present?) { false }
+
+    with_remote_archive_size(9999) do
+      assert project.reconcile_archive_status_with_filesystem!
+    end
+    project.reload
+    assert_equal 3, project.archive_status_id
+    assert_equal 9999, project.disk_size_archived
+  end
+
+  test "reconcile leaves an unarchived project alone when its files are gone and S3 has nothing" do
+    project = create_test_project!(name: "Lost", key: "los#{SecureRandom.hex(3)}")
+    project.update_archive_metadata!(archive_status_id: 1, disk_size_archived: nil)
+    project.define_singleton_method(:filesystem_project_data_present?) { false }
+
+    with_remote_archive_size(nil) do
+      assert_not project.reconcile_archive_status_with_filesystem!
+    end
+    assert_equal 1, project.reload.archive_status_id
+  end
 end

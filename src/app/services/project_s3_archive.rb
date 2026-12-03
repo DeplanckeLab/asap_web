@@ -8,6 +8,9 @@ require 'find'
 require 'securerandom'
 
 class ProjectS3Archive
+  # Objects smaller than this cannot hold a project (an empty gzip stream is ~29 bytes).
+  MIN_ARCHIVE_BYTES = 1024
+
   class << self
     def bucket_config
       {
@@ -16,9 +19,6 @@ class ProjectS3Archive
         region: 'us-west-2'
       }
     end
-
-    # Objects smaller than this cannot hold a project (an empty gzip stream is ~29 bytes).
-    MIN_ARCHIVE_BYTES = 1024
 
     # Size in bytes of the project's archive object on S3, or nil when there is none, it is
     # too small to be a real archive, or S3 cannot be reached. One HEAD request; no download.

@@ -91,3 +91,6 @@ __pycache__/
 
 # Test-only Solid Cache/Cable databases (see config/database.yml test section)
 src/solid/*_test.sqlite3
+# Local backup copies (e.g. docker-compose.prod.yml.bak-YYYYMMDD-HHMMSS)
+*.bak
+*.bak-*

@@ -2,9 +2,9 @@
 
 module Scfair
   # scFAIR tissue_ontology_term_id rules depend on obs/tissue_type:
-  # - tissue / organoid: UBERON (or taxon anatomy prefixes)
+  # - tissue / organoid: UBERON (or taxon anatomy prefixes; PO for Viridiplantae)
   # - cell line: Cellosaurus CVCL_*
-  # - primary cell culture: CL (or taxon cell-type prefixes)
+  # - primary cell culture: CL (or taxon cell-type prefixes; PO for Viridiplantae)
   module TissueOntologyValidation
     FIELD = 'tissue_ontology_term_id'
 
@@ -39,12 +39,12 @@ module Scfair
       end
     end
 
-    def semantic_rules(tissue_type:)
+    def semantic_rules(tissue_type:, organism: nil)
       cfg = Rules.organism_specific_validation_config
       if tissue_type.to_s == cfg[:primary_cell_culture_tissue_type]
-        OntologySemanticRules.rules_for('cell_type_ontology_term_id')
+        OntologySemanticRules.rules_for('cell_type_ontology_term_id', organism: organism)
       else
-        OntologySemanticRules.rules_for(FIELD)
+        OntologySemanticRules.rules_for(FIELD, organism: organism)
       end
     end
 

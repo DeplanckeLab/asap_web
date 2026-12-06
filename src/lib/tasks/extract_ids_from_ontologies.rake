@@ -101,6 +101,17 @@ task extract_ids_from_ontologies: :environment do
 
     co.cell_ontology_terms.each do |cot|
       h_cot = Basic.safe_parse_json(cot.content_json, {})
+      # A term can be stored several times: once in its own ontology (original) and as copies in
+      # other files. Copies in multi-species merges (Uberon collected-metazoan) carry most
+      # cross-ontology links (e.g. CTENO:0000024 is_a UBERON:0000069, CL:0000000 xref XAO:0003012):
+      # attach their links to the canonical (original) term, whose lineage the validators read.
+      # Copies imported by other files (e.g. EFO's PO terms) stay attached to the copy (unused).
+      canonical = h_terms[cot.identifier]
+      node_id = if canonical && (canonical.id == cot.id || AsapData::OntologyLineageBridges.merged_product_tag?(co.tag))
+                  canonical.id
+                else
+                  cot.id
+                end
       tmp_list = []
       h_cot.each_key do |k|
         if h_cot[k].is_a?(Array)
@@ -131,9 +142,13 @@ task extract_ids_from_ontologies: :environment do
       parent_ids |= is_a_terms.map { |e| h_terms[e]&.id }.compact
       parent_ids |= part_of_terms.map { |e| h_terms[e]&.id }.compact
       parent_ids |= bridge_terms.map { |e| h_terms[e]&.id }.compact
+      parent_ids -= [node_id]
+      parent_ids.select! do |parent_id|
+        AsapData::OntologyLineageBridges.lineage_link_allowed?(cot.identifier, h_terms2[parent_id]&.identifier)
+      end
 
-      h_parents_by_id[cot.id] ||= []
-      h_parents_by_id[cot.id] |= parent_ids
+      h_parents_by_id[node_id] ||= []
+      h_parents_by_id[node_id] |= parent_ids
 
       is_a_terms.each do |e|
         next unless h_terms[e] && h_terms[cot.identifier]
@@ -155,10 +170,12 @@ task extract_ids_from_ontologies: :environment do
       reverse_targets.each do |target_identifier|
         target = h_terms[target_identifier]
         next unless target
+        next if target.id == node_id
+        next unless AsapData::OntologyLineageBridges.lineage_link_allowed?(target_identifier, cot.identifier)
 
         h_parents_by_id[target.id] ||= []
-        h_parents_by_id[target.id] |= [cot.id]
-        record_child!(h_children, cot.id, target.id)
+        h_parents_by_id[target.id] |= [node_id]
+        record_child!(h_children, node_id, target.id)
       end
 
       h_node_gene_ids[cot.id] = tmp_list.map { |e| h_genes[e] ? h_genes[e].id : nil }.compact

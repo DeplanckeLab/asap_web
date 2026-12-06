@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 module Scfair
-  # feature_reference allowance for var metadata: Metazoa, Vertebrata (Ensembl), and Ensembl COVID-19.
+  # feature_reference allowance for var metadata: any Ensembl species (lineage roots and Ensembl
+  # division subdomains from constants.feature_reference_policy) and Ensembl COVID-19.
   class FeatureReferenceTaxonPolicy
     def self.allowed?(reference, biotype:)
       new.allowed?(reference, biotype:)
@@ -69,7 +70,7 @@ module Scfair
       return false unless organism
 
       subdomain = @remote_lookup.ensembl_subdomain_for_organism(organism).to_s
-      %w[vertebrates metazoa viruses].include?(subdomain)
+      @config[:ensembl_subdomains].include?(subdomain)
     rescue StandardError
       false
     end

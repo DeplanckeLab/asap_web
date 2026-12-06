@@ -122,7 +122,7 @@ class ScfairFixFormFieldSourcesAuditTest < TestBaseWithoutFixtures
 
     assert prefix_divergence.present?
     assert_equal %w[CL], prefix_divergence[:ott_value]
-    assert_equal %w[CL FBbt WBbt ZFA], prefix_divergence[:rules_value]
+    assert_equal %w[CEPH CL CTENO FBbt PO PORO WBbt XAO ZFA], prefix_divergence[:rules_value]
   end
 
   test 'format_report includes classification summary and result footer' do

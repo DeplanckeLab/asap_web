@@ -4,8 +4,8 @@ module Scfair
   module OntologySemanticRules
     module_function
 
-    def rules_for(field_name)
-      Rules.semantic_rules_for(field_name)
+    def rules_for(field_name, organism: nil)
+      Rules.semantic_rules_for(field_name, organism: organism)
     end
 
     def label_field_name(term_field_name)

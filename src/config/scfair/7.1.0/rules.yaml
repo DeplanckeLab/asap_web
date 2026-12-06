@@ -201,7 +201,6 @@ required:
     - schema_version
     - schema_reference
     - ensembl_release
-    - ensembl_database
     - ensembl_assembly
   var:
     - feature_is_filtered
@@ -211,6 +210,13 @@ required:
     - feature_reference
     - feature_type
     - feature_chromosome
+
+# Fields recognised by the validators but not required by the schema.
+# ensembl_database was removed from scFAIR schema.md (uns); it is still accepted
+# (and value-checked when present) for files produced before that change.
+optional:
+  uns:
+    - ensembl_database
 
 # Per-field metadata for auto-generated presence check entries.
 # Only fields that need custom summary or extra checks_performed lines beyond the
@@ -246,9 +252,9 @@ presence_field_metadata:
       extra_checks:
       - Must be a positive integer Ensembl release number
     ensembl_database:
-      summary: Ensembl database source used for gene annotation (Ensembl, EnsemblMetazoa, or EnsemblCOVID-19).
+      summary: Optional Ensembl database source used for gene annotation (Ensembl, EnsemblMetazoa, EnsemblPlants, or EnsemblCOVID-19); no longer required by scFAIR.
       extra_checks:
-      - Must be one of the schema Ensembl database enum values
+      - Optional; when present must be one of the Ensembl database enum values
     ensembl_assembly:
       summary: Genome assembly name for the Ensembl annotation (e.g. GRCh38.p14).
       extra_checks:
@@ -272,9 +278,9 @@ presence_field_metadata:
       - 'Spike-in: "{ERCC-ID} (spike-in control)" matching var index'
       - 'Gene: gene_name from the reference for var index, or var index when gene_name is absent'
     feature_reference:
-      summary: NCBITaxon term for the reference organism of the feature (Metazoa, Vertebrata, or Ensembl COVID-19).
+      summary: NCBITaxon term for the reference organism of the feature (any Ensembl species, SARS-CoV-2, or ERCC spike-ins).
       extra_checks:
-      - Gene rows must use an allowed NCBITaxon lineage per feature_reference_policy (Metazoa, Vertebrata, or Ensembl COVID-19)
+      - Gene rows must use an allowed NCBITaxon lineage per feature_reference_policy (Metazoa, Viridiplantae, or Ensembl COVID-19)
     feature_type:
       summary: Feature type label such as protein_coding or synthetic (non-empty string).
       extra_checks:
@@ -337,6 +343,7 @@ enum_fields:
     values:
       - chemical
       - diet
+      - environmental
       - genetic
       - protein
       - temperature
@@ -459,7 +466,9 @@ ontology_fields:
     special_values: []
     format_example: EFO:0009899
   cell_type_ontology_term_id:
-    prefixes: [CL, WBbt, ZFA, FBbt]
+    # Appendix B: CL core + clade-specific anatomy ontologies (PO for Viridiplantae).
+    # Which prefix is allowed for which organism: cross_field.organism_cell_type_prefixes.
+    prefixes: [CL, WBbt, ZFA, FBbt, XAO, CEPH, CTENO, PORO, PO]
     special_values: [unknown, na]
     format_example: CL:0000540
     banned_terms:
@@ -468,11 +477,13 @@ ontology_fields:
       - CL:0000257
       - CL:0000548
   development_stage_ontology_term_id:
-    prefixes: [HsapDv, MmusDv, WBls, ZFS, FBdv, UBERON]
+    # Which prefix is allowed for which organism: cross_field.organism_dev_stage_mapping.
+    prefixes: [HsapDv, MmusDv, WBls, ZFS, FBdv, XAO, CTENO, PO, UBERON]
     special_values: [unknown, na]
     format_example: HsapDv:0000095
   disease_ontology_term_id:
-    prefixes: [MONDO, PATO]
+    # PSO (plant stress) replaces MONDO for Viridiplantae (semantic_rules organism_overrides).
+    prefixes: [MONDO, PATO, PSO]
     special_values: []
     format_example: MONDO:0000001
   sex_ontology_term_id:
@@ -487,7 +498,8 @@ ontology_fields:
       PATO:0000384: male
       PATO:0001340: hermaphrodite
   tissue_ontology_term_id:
-    prefixes: [UBERON, CVCL, WBbt, ZFA, FBbt]
+    # Which prefix is allowed for which organism: cross_field.organism_tissue_prefixes.
+    prefixes: [UBERON, CVCL, WBbt, ZFA, FBbt, XAO, CEPH, CTENO, PORO, HAO, PO]
     special_values: []
     format_example: UBERON:0002048
   self_reported_ethnicity_ontology_term_id:
@@ -502,7 +514,7 @@ ontology_fields:
 
 # Shared reference data for validators (not keyed as "column X allowed values").
 # visium_assay_terms / slide_seq_assay: spatial assay detection (SpatialAssayHelper).
-# ensembl_database_values: allowed uns/ensembl_database strings.
+# ensembl_database_values: allowed uns/ensembl_database strings (optional legacy key, checked only when present).
 # feature_reference_policy: allowed NCBITaxon lineages for var/feature_reference (gene biotype).
 # feature_reference_taxa: non-exhaustive examples for documentation and UI hints.
 constants:
@@ -517,6 +529,7 @@ constants:
   ensembl_database_values:
     - Ensembl
     - EnsemblMetazoa
+    - EnsemblPlants
     - EnsemblCOVID-19
   feature_reference_policy:
     spike_in_taxon: NCBITaxon:32630
@@ -524,7 +537,10 @@ constants:
     lineage_roots:
       vertebrata: 7742
       metazoa: 33208
-    requirement: 'NCBITaxon terms for Metazoa (EnsemblMetazoa), Vertebrata (Ensembl), or Ensembl COVID-19 (NCBITaxon:2697049); spike-ins use NCBITaxon:32630'
+      viridiplantae: 33090
+    # Ensembl division subdomains accepted for an organism not under lineage_roots.
+    ensembl_subdomains: [vertebrates, metazoa, plants, viruses]
+    requirement: 'NCBITaxon terms for any Ensembl species (Metazoa, Viridiplantae), or Ensembl COVID-19 (NCBITaxon:2697049); spike-ins use NCBITaxon:32630'
   feature_reference_taxa:
     NCBITaxon:6293: Caenorhabditis elegans
     NCBITaxon:9483: Callithrix jacchus
@@ -608,6 +624,12 @@ perturb_extension:
 
 # Per-field ontology semantic constraints (roots, forbidden branches, allowed_exact).
 # Drives ontology.semantics.* checks; complements ontology_fields prefixes/format.
+#
+# organism_overrides: keys are NCBITaxon clades matched like the cross_field organism maps
+# (cross_field.organism_taxon_match; most specific clade wins). The keys given there replace the
+# field's default keys for that organism, except extra_roots, which is appended to any_roots.
+# Used for the scFAIR Appendix B "standalone" ontologies (HAO, PO, PSO), which carry no Uberon/CL
+# cross-reference and are validated against their own root instead.
 semantic_rules:
   assay_ontology_term_id:
     any_roots: [EFO:0002772, EFO:0010183]
@@ -617,19 +639,45 @@ semantic_rules:
     forbidden_branches: [WBbt:0006803]
     allowed_special_values: [na, unknown]
     sorted_multi: true
+    organism_overrides:
+      # Viridiplantae: no CL fallback; descendant of PO:0009002 (plant cell).
+      NCBITaxon:33090:
+        any_roots: [PO:0009002]
+        forbidden_branches: []
   development_stage_ontology_term_id:
     any_roots: [UBERON:0000105]
     forbidden_branches: [UBERON:0000071]
     forbidden_exact: [ZFS:0000000]
     allowed_special_values: [na, unknown]
     sorted_multi: true
+    organism_overrides:
+      # Viridiplantae: PO replaces UBERON; descendant of PO:0009012 (plant structure development stage).
+      NCBITaxon:33090:
+        any_roots: [PO:0009012]
+        forbidden_branches: []
+        forbidden_exact: []
   tissue_ontology_term_id:
     any_roots: [UBERON:0001062]
     sorted_multi: true
+    organism_overrides:
+      # Viridiplantae: descendant of PO:0025131 (plant anatomical entity), excluding plant cells
+      # (PO:0009002, which belong in cell_type_ontology_term_id).
+      NCBITaxon:33090:
+        any_roots: [PO:0025131]
+        forbidden_branches: [PO:0009002]
+      # Hymenoptera: HAO is standalone (rooted in CARO), validated against HAO:0000000.
+      NCBITaxon:7399:
+        extra_roots: [HAO:0000000]
   disease_ontology_term_id:
     any_roots: [MONDO:0000001, MONDO:0021178]
     allowed_exact: [PATO:0000461]
     sorted_multi: true
+    organism_overrides:
+      # Viridiplantae: MONDO does not cover plant disease; PATO:0000461 (normal) or
+      # descendants of PSO:0000001 (plant stress). PSO outside Viridiplantae fails the MONDO roots.
+      NCBITaxon:33090:
+        any_roots: [PSO:0000001]
+        allowed_exact: [PATO:0000461]
   self_reported_ethnicity_ontology_term_id:
     any_roots: [HANCESTRO:0601, HANCESTRO:0602]
     sorted_multi: true
@@ -760,10 +808,10 @@ fix_form:
       term_field: disease_ontology_term_id
       label_field: disease
       label: Disease
-      description: Disease condition or PATO:0000461 for normal/healthy
+      description: Disease condition or PATO:0000461 for normal/healthy (plants use PSO plant stress terms)
       display_order: 6
       field_kind: ontology_pair
-      term_format_hint: 'MONDO:XXXXXXX or PATO:0000461 (normal)'
+      term_format_hint: 'MONDO:XXXXXXX (PSO:XXXXXXX for plants) or PATO:0000461 (normal)'
     - id: self_reported_ethnicity
       layer: obs
       term_field: self_reported_ethnicity_ontology_term_id
@@ -796,7 +844,7 @@ fix_form:
       term_field: experimental_condition_ontology_term_id
       label_field: experimental_condition
       label: Experimental Condition
-      description: 'Optional experimental condition IDs (CHEBI, EFO, uniprot, anti-uniprot) or "na"; multiple values use " || "'
+      description: 'Optional experimental condition IDs (CHEBI, EFO, uniprot, anti-uniprot; PECO for plants) or "na"; multiple values use " || "'
       display_order: 10
       field_kind: ontology_pair
       term_format_hint: 'CHEBI:16412 || EFO:0001702 or na'
@@ -994,24 +1042,51 @@ cross_field:
   #   exact              - the key must equal organism_ontology_term_id.
   # Keep consistent with cell_ontologies.tax_ids (same clade semantics, CellOntology#applies_to_tax_id?).
   organism_taxon_match: self_or_descendant
+  # Clade keys follow scFAIR schema.md Appendix B (B.1 Taxon-neutral core and clade-specific
+  # ontologies). Clade-specific prefixes MUST NOT be used outside their clade.
   # Organism -> development stage ontology prefix (ontology.organism_specific.development_stage).
   # FBdv covers Diptera (NCBITaxon:7147), e.g. Drosophila and Aedes, not only D. melanogaster.
+  # XAO (Xenopus) and CTENO (Ctenophora) carry their own stage terms; PO replaces UBERON for
+  # Viridiplantae. CEPH, PORO and HAO are anatomy-only (no stage terms).
   organism_dev_stage_mapping:
     NCBITaxon:9606: HsapDv
     NCBITaxon:10090: MmusDv
     NCBITaxon:6239: WBls
     NCBITaxon:7955: ZFS
     NCBITaxon:7147: FBdv
+    NCBITaxon:8353: XAO
+    NCBITaxon:10197: CTENO
+    NCBITaxon:33090: PO
   organism_cell_type_prefixes:
     NCBITaxon:6239: [CL, WBbt]
     NCBITaxon:7955: [CL, ZFA]
-    NCBITaxon:7227: [CL, FBbt]
+    NCBITaxon:7147: [CL, FBbt]
+    NCBITaxon:8353: [CL, XAO]
+    NCBITaxon:6605: [CL, CEPH]
+    NCBITaxon:10197: [CL, CTENO]
+    NCBITaxon:6040: [CL, PORO]
+    # Viridiplantae: CL has no plant cell terms, PO only.
+    NCBITaxon:33090: [PO]
   organism_cell_type_default_prefixes: [CL]
   organism_tissue_prefixes:
     NCBITaxon:6239: [UBERON, WBbt]
     NCBITaxon:7955: [UBERON, ZFA]
-    NCBITaxon:7227: [UBERON, FBbt]
+    NCBITaxon:7147: [UBERON, FBbt]
+    NCBITaxon:8353: [UBERON, XAO]
+    NCBITaxon:6605: [UBERON, CEPH]
+    NCBITaxon:10197: [UBERON, CTENO]
+    NCBITaxon:6040: [UBERON, PORO]
+    NCBITaxon:7399: [UBERON, HAO]
+    # Viridiplantae: Uberon does not cover plants, PO only.
+    NCBITaxon:33090: [PO]
   organism_tissue_default_prefixes: [UBERON]
+  # Viridiplantae-only ontologies for experimental_condition_ontology_term_id and disease
+  # (scFAIR Appendix B). PECO terms require a matching perturbation_types value
+  # (chemical, diet, temperature or environmental) and never "no perturbations".
+  organism_plant_clade: NCBITaxon:33090
+  organism_plant_experimental_condition_prefixes: [PECO]
+  organism_plant_experimental_condition_root: PECO:0007359
+  organism_plant_perturbation_types: [chemical, diet, temperature, environmental]
   organism_ethnicity_human: NCBITaxon:9606
   organism_ethnicity_prefixes: [HANCESTRO, AfPO]
   organism_ethnicity_special_values: [unknown, na, multiethnic]
@@ -1259,7 +1334,7 @@ organism_specific_display:
     applicable_cell_line_tissue: 'Applicable — cell line tissue must use Cellosaurus CVCL_* terms'
     applicable_human_ethnicity: 'Applicable — Homo sapiens ethnicity constraints'
     applicable_non_human_ethnicity: 'Applicable — non-human ethnicity must be "na"'
-    disease_not_applicable: 'Not applicable — disease_ontology_term_id uses the same MONDO and PATO:0000461 requirements for all organisms'
+    disease_not_applicable: 'Not applicable — disease_ontology_term_id uses MONDO or PATO:0000461 (PSO or PATO:0000461 for Viridiplantae, see ontology.semantics)'
     required_dev_stage_prefix_template: '%{prefix}:* (special values unknown and na are also allowed)'
     allowed_prefixes_template: '%{prefixes} (special values unknown and na are also allowed)'
     allowed_tissue_prefixes_primary_cell_suffix: ' (primary cell culture follows cell type rules)'
@@ -1359,7 +1434,7 @@ checks:
     label: Ensembl assembly metadata
   uns.ensembl:
     label: Ensembl gene annotation metadata
-    summary: Ensembl release, database, and assembly used for gene annotation.
+    summary: Ensembl release and assembly used for gene annotation (ensembl_database is optional).
     rollup:
     - Each Ensembl metadata field is validated individually
     - Open a specific field check for presence and value constraints
@@ -1373,6 +1448,8 @@ checks:
     - perturbation_types required when experimental_condition or genetic_perturbation_id
       is present
     - Multi-values must be unique and sorted lexically with " || " delimiter
+    - PECO terms only for Viridiplantae, under PECO:0007359, with a matching perturbation_types
+      value (chemical, diet, temperature or environmental; never "no perturbations")
   var.required:
     label: Gene (var) metadata fields
     summary: Required per-gene metadata columns in var / row_attrs.

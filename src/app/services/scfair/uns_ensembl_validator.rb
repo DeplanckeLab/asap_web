@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Validates required uns Ensembl metadata: ensembl_release (int), ensembl_database (enum),
+  # Validates uns Ensembl metadata: ensembl_release (int, required), ensembl_database (enum,
+  # optional since scFAIR removed it from schema.md; checked only when present),
   # and ensembl_assembly (non-empty string).
   #
   # Each attribute is reported once under uns.ensembl using stable check ids
@@ -67,7 +68,11 @@ module Scfair
       raw = first_value(field)
 
       if raw.blank?
-        record_presence_failure(errors, valid_checks, value_check:, metadata_path: field)
+        valid_checks << check_entry(
+          value_check:,
+          status: 'skipped',
+          message: 'ensembl_database not set (optional; no longer part of the scFAIR schema)'
+        )
         return
       end
 

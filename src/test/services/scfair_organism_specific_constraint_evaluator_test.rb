@@ -1,9 +1,27 @@
 # frozen_string_literal: true
 
 require_relative 'test_base_without_fixtures'
+require 'minitest/mock'
 
 class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
   CHECK = 'ontology.organism_specific'
+
+  # Clade keys of the organism maps (e.g. NCBITaxon:7147 Diptera) are matched through the NCBI
+  # lineage; stub it so no taxonomy table is needed.
+  LINEAGES = {
+    7227 => [7227, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1], # Drosophila melanogaster
+    3702 => [3702, 3701, 3700, 3398, 58024, 3193, 35493, 33090, 2759, 1] # Arabidopsis thaliana
+  }.freeze
+
+  LineageStub = Struct.new(:lineages) do
+    def self_and_ancestors(tax_id)
+      lineages.fetch(tax_id.to_i, [tax_id.to_i])
+    end
+  end
+
+  def with_lineage(&block)
+    NcbiTaxonomyLineageResolver.stub(:shared, LineageStub.new(LINEAGES), &block)
+  end
 
   test 'requires HsapDv development stage prefix for human' do
     result = Scfair::OrganismSpecificConstraintEvaluator.new(
@@ -34,30 +52,56 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
   end
 
   test 'requires CL or FBbt cell type prefixes for drosophila' do
-    result = Scfair::OrganismSpecificConstraintEvaluator.new(
-      field_values: {
-        'uns/organism_ontology_term_id' => ['NCBITaxon:7227'],
-        'obs/cell_type_ontology_term_id' => ['FBbt:00007002']
-      },
-      format: 'h5ad'
-    ).call
+    result = with_lineage do
+      Scfair::OrganismSpecificConstraintEvaluator.new(
+        field_values: {
+          'uns/organism_ontology_term_id' => ['NCBITaxon:7227'],
+          'obs/cell_type_ontology_term_id' => ['FBbt:00007002']
+        },
+        format: 'h5ad'
+      ).call
+    end
 
     cell = result[:valid_checks].find { |check| check[:field] == "#{CHECK}.cell_type" }
     assert_equal 'passed', cell[:status]
   end
 
   test 'requires UBERON or FBbt tissue prefixes for drosophila tissue' do
-    result = Scfair::OrganismSpecificConstraintEvaluator.new(
-      field_values: {
-        'uns/organism_ontology_term_id' => ['NCBITaxon:7227'],
-        'obs/tissue_type' => ['tissue'],
-        'obs/tissue_ontology_term_id' => ['FBbt:10000000']
-      },
-      format: 'h5ad'
-    ).call
+    result = with_lineage do
+      Scfair::OrganismSpecificConstraintEvaluator.new(
+        field_values: {
+          'uns/organism_ontology_term_id' => ['NCBITaxon:7227'],
+          'obs/tissue_type' => ['tissue'],
+          'obs/tissue_ontology_term_id' => ['FBbt:10000000']
+        },
+        format: 'h5ad'
+      ).call
+    end
 
     tissue = result[:valid_checks].find { |check| check[:field] == "#{CHECK}.tissue" }
     assert_equal 'passed', tissue[:status]
+  end
+
+  test 'requires PO prefixes for plant tissue, cell type and development stage' do
+    result = with_lineage do
+      Scfair::OrganismSpecificConstraintEvaluator.new(
+        field_values: {
+          'uns/organism_ontology_term_id' => ['NCBITaxon:3702'],
+          'obs/tissue_type' => ['tissue'],
+          'obs/tissue_ontology_term_id' => ['PO:0025034 || UBERON:0002048'],
+          'obs/cell_type_ontology_term_id' => ['PO:0000282'],
+          'obs/development_stage_ontology_term_id' => ['PO:0007094']
+        },
+        format: 'h5ad'
+      ).call
+    end
+
+    by_rule = result[:valid_checks].index_by { |check| check[:field] }
+    assert_equal 'failed', by_rule["#{CHECK}.tissue"][:status]
+    assert_equal 'passed', by_rule["#{CHECK}.cell_type"][:status]
+    assert_equal 'passed', by_rule["#{CHECK}.development_stage"][:status]
+    tissue_error = result[:errors].find { |entry| entry[:field] == "#{CHECK}.tissue" }
+    assert_includes tissue_error[:message], 'UBERON:0002048'
   end
 
   test 'requires ethnicity na for non-human organism' do

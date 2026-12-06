@@ -52,6 +52,7 @@ module Scfair
       if id_present
         validate_id_values(errors, valid_checks, id_values)
         validate_label_values(errors, valid_checks, label_present:) if label_present
+        validate_plant_condition_terms(errors, valid_checks, id_values, perturb_present:)
       end
 
       if perturb_present
@@ -162,6 +163,63 @@ module Scfair
           field: check_field,
           status: 'passed',
           message: "#{@rules[:label_field]} matches \"#{@na_value}\" where required"
+        }
+      end
+    end
+
+    # scFAIR Appendix B: PECO (plant experimental conditions) is Viridiplantae-only. A PECO term
+    # must be a descendant of the PECO root and its observation must carry a matching
+    # perturbation type (chemical, diet, temperature or environmental), never "no perturbations".
+    def validate_plant_condition_terms(errors, valid_checks, id_values, perturb_present:)
+      check_field = "#{CHECK_PREFIX}.plant_condition_terms"
+      prefixes = Rules.organism_plant_experimental_condition_prefixes
+      rows = id_values.each_with_index.filter_map do |value, idx|
+        terms = split_multi(value).select { |term| Rules.ontology_term_matches_prefixes?(term, prefixes) }
+        [idx, terms] if terms.any?
+      end
+
+      if rows.empty?
+        valid_checks << skip_check(check_field, "No #{prefixes.join('/')} terms in #{@rules[:id_field]}")
+        return
+      end
+
+      peco_terms = rows.flat_map(&:last).uniq
+      organism = TissueOntologyValidation.organism_from(@field_values, @format)
+      issues = []
+
+      unless Rules.plant_organism?(organism)
+        issues << "#{prefixes.join('/')} terms are only allowed for Viridiplantae (#{Rules.organism_plant_clade}) " \
+                  "and its descendants; organism is #{organism.presence || 'not set'} (found: #{peco_terms.first(3).join(', ')})"
+      end
+
+      root = Rules.organism_plant_experimental_condition_root
+      if root
+        resolver = OntologyLineageResolver.new
+        outside = peco_terms.select { |term| resolver.exists?(term) && !resolver.descendant_of?(term, root) }
+        issues << "#{outside.first(3).join(', ')}: must be under #{root}" if outside.any?
+      end
+
+      if perturb_present
+        perturb_values = values_for_obs(@rules[:perturbation_types_field])
+        plant_types = Rules.organism_plant_perturbation_types
+        bad = rows.filter_map do |idx, _terms|
+          types = split_multi(perturb_values[idx].to_s)
+          perturb_values[idx].to_s if types.empty? || types.include?(@no_perturbations) || !types.intersect?(plant_types)
+        end.uniq
+        if bad.any?
+          issues << "#{@rules[:perturbation_types_field]} MUST include one of #{plant_types.join(', ')} (never " \
+                    "\"#{@no_perturbations}\") when #{@rules[:id_field]} contains a #{prefixes.join('/')} term " \
+                    "(found: #{bad.first(3).map(&:inspect).join(', ')})"
+        end
+      end
+
+      if issues.any?
+        record_failure(errors, valid_checks, check_field:, message: issues.join('; '))
+      else
+        valid_checks << {
+          field: check_field,
+          status: 'passed',
+          message: "#{prefixes.join('/')} experimental condition terms are valid for this plant dataset"
         }
       end
     end

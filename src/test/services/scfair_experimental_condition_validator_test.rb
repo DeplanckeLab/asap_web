@@ -71,4 +71,58 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
 
     assert result[:errors].any? { |entry| entry[:message].include?('perturbation_types is required') }
   end
+
+  PLANT_COLUMNS = %w[experimental_condition_ontology_term_id experimental_condition perturbation_types].freeze
+
+  def plant_condition_check(organism:, ids:, types:)
+    result = Scfair::ExperimentalConditionValidator.new(
+      field_values: {
+        'metadata/obs/columns' => PLANT_COLUMNS,
+        'uns/organism_ontology_term_id' => [organism],
+        'obs/experimental_condition_ontology_term_id' => ids,
+        'obs/experimental_condition' => ids.map { |id| id == 'na' ? 'na' : 'label' },
+        'obs/perturbation_types' => types
+      },
+      format: 'h5ad'
+    ).call
+    [result, result[:valid_checks].find { |entry| entry[:field] == 'obs.experimental_condition.plant_condition_terms' }]
+  end
+
+  test 'accepts PECO terms with a matching perturbation type for Viridiplantae' do
+    result, check = plant_condition_check(
+      organism: 'NCBITaxon:33090',
+      ids: ['PECO:0007183', 'na'],
+      types: ['environmental', 'no perturbations']
+    )
+
+    assert_equal 'passed', check[:status]
+    assert_empty result[:errors]
+  end
+
+  test 'rejects PECO terms outside Viridiplantae' do
+    result, check = plant_condition_check(organism: 'NCBITaxon:9606', ids: ['PECO:0007183'], types: ['environmental'])
+
+    assert_equal 'failed', check[:status]
+    assert result[:errors].any? { |entry| entry[:message].include?('only allowed for Viridiplantae') }
+  end
+
+  test 'rejects no perturbations for an observation carrying a PECO term' do
+    result, check = plant_condition_check(organism: 'NCBITaxon:33090', ids: ['PECO:0007183'], types: ['no perturbations'])
+
+    assert_equal 'failed', check[:status]
+    assert result[:errors].any? { |entry| entry[:message].include?('MUST include one of chemical, diet, temperature, environmental') }
+  end
+
+  test 'accepts environmental as a perturbation type' do
+    result, = plant_condition_check(organism: 'NCBITaxon:33090', ids: ['PECO:0007183'], types: ['chemical || environmental'])
+
+    type_check = result[:valid_checks].find { |entry| entry[:field] == 'obs.experimental_condition.perturbation_type_values' }
+    assert_equal 'passed', type_check[:status]
+  end
+
+  test 'skips the plant condition check without PECO terms' do
+    _result, check = plant_condition_check(organism: 'NCBITaxon:9606', ids: ['CHEBI:16412'], types: ['chemical'])
+
+    assert_equal 'skipped', check[:status]
+  end
 end

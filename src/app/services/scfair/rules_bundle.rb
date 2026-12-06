@@ -374,6 +374,7 @@ module Scfair
         covid_taxon: covid_taxon,
         covid_tax_id: covid_match ? covid_match[1].to_i : nil,
         lineage_root_tax_ids: lineage_roots.values.map { |value| value.to_i }.select(&:positive?).uniq.freeze,
+        ensembl_subdomains: Array(raw[:ensembl_subdomains] || %w[vertebrates metazoa viruses]).map(&:to_s).freeze,
         requirement: raw[:requirement].to_s
       }.freeze
     end
@@ -777,6 +778,27 @@ module Scfair
       Array(data.dig(:cross_field, :organism_celegans_sex_terms) || %w[PATO:0000384 PATO:0001340]).map(&:to_s).freeze
     end
 
+    def organism_plant_clade
+      (data.dig(:cross_field, :organism_plant_clade) || 'NCBITaxon:33090').to_s
+    end
+
+    # True when organism is Viridiplantae or a descendant (clade matching as organism_taxon_match).
+    def plant_organism?(organism)
+      !organism_mapping_key_for({ organism_plant_clade => true }, organism).nil?
+    end
+
+    def organism_plant_experimental_condition_prefixes
+      Array(data.dig(:cross_field, :organism_plant_experimental_condition_prefixes) || %w[PECO]).map(&:to_s).freeze
+    end
+
+    def organism_plant_experimental_condition_root
+      data.dig(:cross_field, :organism_plant_experimental_condition_root).to_s.presence
+    end
+
+    def organism_plant_perturbation_types
+      Array(data.dig(:cross_field, :organism_plant_perturbation_types) || %w[chemical diet temperature environmental]).map(&:to_s).freeze
+    end
+
     def organism_specific_mappings_yaml_path(*parts)
       ['cross_field', *parts.map(&:to_s)].join('.')
     end
@@ -850,10 +872,15 @@ module Scfair
       }.freeze
     end
 
-    def semantic_rules_for(field_name)
+    # Semantic rules for field_name. With organism (e.g. "NCBITaxon:4530"), the most specific
+    # semantic_rules.<field>.organism_overrides clade applying to it is merged in (keys replace the
+    # defaults; extra_roots is appended to any_roots). organism_overrides is never returned.
+    def semantic_rules_for(field_name, organism: nil)
       field_cfg = ontology_field(field_name)
       raw = (data[:semantic_rules] || {})[field_name.to_sym]
       resolved = raw ? raw.deep_dup : {}
+      overrides = resolved.delete(:organism_overrides)
+      apply_semantic_organism_override!(resolved, overrides, organism)
       apply_ontology_field_semantic_defaults!(resolved, field_cfg)
       return nil if resolved.blank?
 
@@ -863,6 +890,12 @@ module Scfair
       resolved[:any_roots] = Array(resolved[:any_roots]).map(&:to_s) if resolved[:any_roots]
       resolved[:forbidden_branches] = Array(resolved[:forbidden_branches]).map(&:to_s) if resolved[:forbidden_branches]
       resolved
+    end
+
+    # Clade keys (NCBITaxon:<id>) of semantic_rules.<field>.organism_overrides.
+    def semantic_organism_overrides_for(field_name)
+      raw = (data[:semantic_rules] || {}).dig(field_name.to_sym, :organism_overrides) || {}
+      raw.each_with_object({}) { |(org, cfg), h| h[org.to_s] = cfg.deep_dup }.freeze
     end
 
     def semantic_field_names
@@ -1369,6 +1402,8 @@ module Scfair
 
     def field_summary_text(layer, field_name)
       summary = field_check_entry(layer, field_name)&.dig(:summary).to_s
+      # Optional fields (e.g. uns/ensembl_database) get no presence check entry; use their metadata.
+      summary = data.dig(:presence_field_metadata, layer.to_sym, field_name.to_sym, :summary).to_s if summary.blank?
       return nil if summary.blank?
 
       summary.include?('%{') ? format(summary, schema_version: schema_version) : summary
@@ -1739,6 +1774,19 @@ module Scfair
       else
         Array(value)
       end
+    end
+
+    def apply_semantic_organism_override!(resolved, overrides, organism)
+      return if overrides.blank? || organism.blank?
+
+      by_clade = overrides.each_with_object({}) { |(org, cfg), h| h[org.to_s] = cfg }
+      key = organism_mapping_key_for(by_clade, organism)
+      return unless key
+
+      override = (by_clade[key] || {}).deep_dup
+      extra_roots = Array(override.delete(:extra_roots)).map(&:to_s)
+      override.each { |rule_key, value| resolved[rule_key] = value }
+      resolved[:any_roots] = (Array(resolved[:any_roots]).map(&:to_s) + extra_roots).uniq if extra_roots.any?
     end
 
     def apply_ontology_field_semantic_defaults!(resolved, field_cfg)

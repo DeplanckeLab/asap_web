@@ -14,6 +14,7 @@ module Scfair
     def call
       checks = []
       @tissue_type = TissueOntologyValidation.tissue_type_from(@field_values, @format)
+      @organism = TissueOntologyValidation.organism_from(@field_values, @format)
       field_names.each do |field_name|
         rules = semantic_rules_for(field_name)
         next if rules.blank?
@@ -179,10 +180,10 @@ module Scfair
 
     def semantic_rules_for(field_name)
       if TissueOntologyValidation.field?(field_name)
-        return TissueOntologyValidation.semantic_rules(tissue_type: @tissue_type)
+        return TissueOntologyValidation.semantic_rules(tissue_type: @tissue_type, organism: @organism)
       end
 
-      OntologySemanticRules.rules_for(field_name)
+      OntologySemanticRules.rules_for(field_name, organism: @organism)
     end
 
     def path_for(field_name)

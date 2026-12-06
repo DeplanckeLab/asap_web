@@ -145,4 +145,20 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     assert_empty result[:errors]
     assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.database' }[:status]
   end
+
+  test 'ensembl_database is optional (removed from the scFAIR schema)' do
+    result = Scfair::UnsEnsemblValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['115'],
+        'uns/ensembl_assembly' => ['GRCh38.p14']
+      },
+      format: 'h5ad'
+    ).call
+
+    assert_empty result[:errors]
+    database = result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.database' }
+    assert_equal 'skipped', database[:status]
+    refute_includes Scfair::Rules.required_uns_fields, 'ensembl_database'
+    assert_includes Scfair::Rules.optional_uns_fields, 'ensembl_database'
+  end
 end

@@ -5,7 +5,32 @@ module AsapData
   # Collected Uberon (and similar) often map species stage roots via xref on the
   # Uberon side (UBERON:0000105 xref ZFS:0100000) rather than is_a on the species term.
   module OntologyLineageBridges
+    # Ontologies whose files are multi-species merges of other ontologies (Uberon collected-metazoan).
+    # Links found on their copies of other ontologies' terms (e.g. CTENO:0000024 is_a UBERON:0000069,
+    # CL:0000000 xref XAO:0003012) are attached to the canonical term. Copies imported by other files
+    # (e.g. EFO's copies of PO terms) are not: they reflect that file's own hierarchy.
+    MERGED_PRODUCT_TAGS = %w[UBERON].freeze
+
+    # Prefix groups kept apart from every other ontology when building lineages: no parent link
+    # between a term of the group and a term outside it. scFAIR Appendix B: the Planteome ontologies
+    # are standalone (no Uberon/CL cross-reference) and validated against their own roots.
+    ISOLATED_PREFIX_GROUPS = [%w[PO PSO PECO TO]].freeze
+
     module_function
+
+    def merged_product_tag?(tag)
+      MERGED_PRODUCT_TAGS.include?(tag.to_s)
+    end
+
+    def isolated_group_of(identifier)
+      prefix = prefix_of(identifier)
+      ISOLATED_PREFIX_GROUPS.index { |group| group.any? { |member| member.upcase == prefix } }
+    end
+
+    # False when exactly one side (or two different sides) belong to an isolated prefix group.
+    def lineage_link_allowed?(child_identifier, parent_identifier)
+      isolated_group_of(child_identifier) == isolated_group_of(parent_identifier)
+    end
 
     def normalize_identifier(raw)
       return nil if raw.nil?

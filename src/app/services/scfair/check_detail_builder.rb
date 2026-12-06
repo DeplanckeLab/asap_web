@@ -456,7 +456,7 @@ module Scfair
         append_ontology_field_special_rows(rows, ontology_cfg, field_name: field_name)
       end
 
-      semantic = Rules.semantic_rules_for(field_name)
+      semantic = Rules.semantic_rules_for(field_name, organism: organism_from_field_values[:term_id])
       if semantic.present?
         append_root_rows(rows, semantic, field_name: field_name)
         banned_rule = semantic_rule_suffix(@field).in?(%w[banned_terms forbidden])
@@ -507,7 +507,7 @@ module Scfair
     end
 
     def semantic_subcheck_constraints(field_name, suffix)
-      semantic = Rules.semantic_rules_for(field_name)
+      semantic = Rules.semantic_rules_for(field_name, organism: organism_from_field_values[:term_id])
       return [] if semantic.blank?
 
       rows = []
@@ -686,7 +686,7 @@ module Scfair
     end
 
     def semantic_checks_performed(field_name, suffix)
-      semantic = Rules.semantic_rules_for(field_name) || {}
+      semantic = Rules.semantic_rules_for(field_name, organism: organism_from_field_values[:term_id]) || {}
 
       case suffix
       when 'allowed_terms', 'existence'

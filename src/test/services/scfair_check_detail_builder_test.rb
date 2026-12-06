@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'test_base_without_fixtures'
+require 'minitest/mock'
 
 class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
   def check_text(check)
@@ -451,16 +452,20 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
   end
 
   test 'shows organism-specific tissue context in semantic popup' do
-    detail = Scfair::CheckDetailBuilder.call(
-      field: 'ontology.semantics.tissue_ontology_term_id.descendants',
-      message: 'Descendant/root restriction checks passed',
-      format: 'h5ad',
-      field_values: {
-        'uns/organism_ontology_term_id' => ['NCBITaxon:7227'],
-        'obs/tissue_type' => ['tissue'],
-        'obs/tissue_ontology_term_id' => ['FBbt:10000000']
-      }
-    )
+    # FBbt is keyed on the Diptera clade (NCBITaxon:7147): stub the NCBI lineage.
+    drosophila = Struct.new(:ids) { def self_and_ancestors(_tax_id) = ids }.new([7227, 7215, 7147, 33208, 1])
+    detail = NcbiTaxonomyLineageResolver.stub(:shared, drosophila) do
+      Scfair::CheckDetailBuilder.call(
+        field: 'ontology.semantics.tissue_ontology_term_id.descendants',
+        message: 'Descendant/root restriction checks passed',
+        format: 'h5ad',
+        field_values: {
+          'uns/organism_ontology_term_id' => ['NCBITaxon:7227'],
+          'obs/tissue_type' => ['tissue'],
+          'obs/tissue_ontology_term_id' => ['FBbt:10000000']
+        }
+      )
+    end
 
     prefixes = detail[:constraints].find { |row| row[:label] == 'Allowed tissue prefixes' }
     assert_includes prefixes[:value], 'UBERON:*'

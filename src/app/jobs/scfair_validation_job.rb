@@ -199,6 +199,9 @@ class ScfairValidationJob < ApplicationJob
       if result.respond_to?(:check_groups) && result.check_groups.present?
         data[:check_groups] = result.check_groups
       end
+      if result.respond_to?(:facet_metadata) && result.facet_metadata.present?
+        data[:facet_metadata] = result.facet_metadata
+      end
       if result.respond_to?(:format) && result.format.present?
         data[:format] = result.format
       end

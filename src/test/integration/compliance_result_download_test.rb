@@ -304,7 +304,8 @@ class ComplianceResultDownloadTest < ActionDispatch::IntegrationTest
     body = JSON.parse(response.body)
     assert_equal true, body['metadata_available']
     refute body.key?('metadata')
-    refute body['result'].key?('facet_metadata')
+    # The cell counts are part of the output JSON even without include=metadata.
+    assert_equal facet_metadata, body['result']['facet_metadata']
 
     get '/api/compliance/checks', params: { source_url: url, include: 'metadata' }
     assert_response :success

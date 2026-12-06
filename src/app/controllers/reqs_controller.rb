@@ -185,6 +185,7 @@ class ReqsController < ApplicationController
         h_run_attrs = JSON.parse(run[0].attrs_json)
         Basic.flatten_de_group_pairs!(h_run_attrs)
         Basic.normalize_de_group_comp_complementary!(h_run_attrs)
+        Basic.resolve_de_empty_groups!(h_run_attrs, de_group_annot_finder) if @step.name == 'de'
         list_of_runs[run_i][0].attrs_json = h_run_attrs.to_json
         list_of_runs[run_i][1] = h_run_attrs
       end
@@ -537,6 +538,11 @@ class ReqsController < ApplicationController
     if @step&.name == 'ge'
       constraint_errors.concat(validate_ge_gene_set_constraints(tmp_attrs || {}))
     end
+    if @step&.name == 'de' && tmp_attrs
+      # Empty/too-small DE groups fail in de.v8.py after queueing; catch them here, and turn an empty
+      # "Not selected" category of a saved selection into the complementary (vs all other cells) mode.
+      constraint_errors.concat(Basic.resolve_de_empty_groups!(tmp_attrs, de_group_annot_finder))
+    end
     if constraint_errors.any?
       respond_to do |format|
         format.json { render json: { status: 'failed', errors: constraint_errors.join('; ') }, status: :unprocessable_entity }
@@ -608,6 +614,11 @@ class ReqsController < ApplicationController
   end
 
   private
+
+    def de_group_annot_finder
+      project_id = @project.id
+      ->(annot_id) { Annot.find_by(id: annot_id, project_id: project_id) }
+    end
 
     def find_duplicate_existing_run(attrs_json, h_existing_hashes, existing_runs, step)
       if h_existing_hashes[attrs_json]

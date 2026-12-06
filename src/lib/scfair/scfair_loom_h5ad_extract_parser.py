@@ -40,11 +40,26 @@ LABEL_PAIRS_OBS = {
 # uns. FacetMetadataBuilder uses this obs pair only when uns has no organism.
 FACET_ONLY_OBS_PAIRS = {
     "organism_ontology_term_id": "organism",
+    # Optional schema pairs, outside LABEL_PAIRS_OBS: counted per {id, label} for facets.
+    "experimental_condition_ontology_term_id": "experimental_condition",
+    "strain_or_genetic_background_term_id": "strain_or_genetic_background",
 }
 
-# Plain obs columns (no ontology ID) that downstream catalogs facet on. Besides the capped
-# distinct_values, they get uncapped value_counts: [{"value": ..., "n_cells": ...}].
-COUNTED_OBS_FIELDS = {"suspension_type"}
+# Plain categorical obs columns (no ontology ID). Besides the capped distinct_values, they get
+# uncapped value_counts: [{"value": ..., "n_cells": ...}] (whole cell value, so a multi-value
+# entry such as "chemical || diet" is one value). Spatial coordinates (array_row, array_col)
+# are not categorical and are not counted.
+COUNTED_OBS_FIELDS = {
+    "tissue_type",
+    "suspension_type",
+    "donor_id",
+    "is_primary_data",
+    "perturbation_types",
+    "strain_or_genetic_background",
+    "genetic_perturbation_id",
+    "genetic_perturbation_strategy",
+    "in_tissue",
+}
 
 SCHEMA_OBS_FIELDS = [
     "assay_ontology_term_id",
@@ -905,6 +920,26 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         cols["suspension_type"].get("value_counts") == [{"value": "cell", "n_cells": 2}],
         "suspension_type gets value_counts",
     )
+    plain = {
+        "tissue_type": ["tissue", "tissue", "organoid"],
+        "donor_id": ["d1", "d2", "d1"],
+        "is_primary_data": ["True", "True", "False"],
+        "array_row": ["1", "2", "3"],
+    }
+    cols = build_obs_columns(plain, list(plain), {})
+    assert_true(
+        cols["tissue_type"].get("value_counts") == [{"value": "tissue", "n_cells": 2}, {"value": "organoid", "n_cells": 1}],
+        "tissue_type gets value_counts",
+    )
+    assert_true(
+        cols["donor_id"].get("value_counts") == [{"value": "d1", "n_cells": 2}, {"value": "d2", "n_cells": 1}],
+        "donor_id gets value_counts",
+    )
+    assert_true(
+        cols["is_primary_data"].get("value_counts") == [{"value": "True", "n_cells": 2}, {"value": "False", "n_cells": 1}],
+        "is_primary_data gets value_counts",
+    )
+    assert_true("value_counts" not in cols["array_row"], "spatial coordinates are not counted")
     obs = {
         "cell_type_ontology_term_id": ["CL:0000236", "CL:0000236", "CL:0000084", None],
         "cell_type": ["B cell", "", None, "T cell"],
@@ -934,6 +969,18 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
     assert_true(
         fp["uns"]["organism_ontology_term_id"]["pairs"] == [{"id": "NCBITaxon:9606", "label": None}],
         "facet_pairs keep uns organism ID without a label",
+    )
+    cond = {
+        "experimental_condition_ontology_term_id": ["CHEBI:16412", "CHEBI:16412", "na"],
+        "experimental_condition": ["lipopolysaccharide", "lipopolysaccharide", "na"],
+    }
+    cond_fp = build_facet_pairs(cond, list(cond), {}, {})
+    assert_true(
+        cond_fp["obs"]["experimental_condition_ontology_term_id"]["pairs"] == [
+            {"id": "CHEBI:16412", "label": "lipopolysaccharide", "n_cells": 2},
+            {"id": "na", "label": "na", "n_cells": 1},
+        ],
+        "facet_pairs count experimental_condition",
     )
     no_label_col = build_facet_pairs({"tissue_ontology_term_id": ["UBERON:0002048"] * 2}, ["tissue_ontology_term_id"], {}, {})
     assert_true(

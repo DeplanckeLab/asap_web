@@ -138,4 +138,41 @@ class ScfairFacetMetadataBuilderTest < TestBaseWithoutFixtures
     assert_nil meta['n_obs']
     assert_equal({}, meta['facets'])
   end
+
+  test 'counts cells for every plain categorical field and the optional pairs' do
+    extract = {
+      'file_inventory' => { 'matrix' => { 'n_obs' => 3 } },
+      'obs' => {
+        'columns' => {
+          'tissue_type' => { 'distinct_values' => %w[tissue organoid],
+                             'value_counts' => [{ 'value' => 'tissue', 'n_cells' => 2 }, { 'value' => 'organoid', 'n_cells' => 1 }] },
+          'donor_id' => { 'distinct_values' => %w[d1 d2],
+                          'value_counts' => [{ 'value' => 'd2', 'n_cells' => 1 }, { 'value' => 'd1', 'n_cells' => 2 }] },
+          'is_primary_data' => { 'distinct_values' => ['True'], 'value_counts' => [{ 'value' => 'True', 'n_cells' => 3 }] },
+          'array_row' => { 'distinct_values' => %w[1 2 3] }
+        }
+      },
+      'facet_pairs' => {
+        'obs' => {
+          'experimental_condition_ontology_term_id' => {
+            'label_field' => 'experimental_condition',
+            'pairs' => [{ 'id' => 'CHEBI:16412', 'label' => 'lipopolysaccharide', 'n_cells' => 2 },
+                        { 'id' => 'na', 'label' => 'na', 'n_cells' => 1 }]
+          }
+        }
+      }
+    }
+
+    facets = Scfair::FacetMetadataBuilder.call(extract)['facets']
+
+    assert_equal [{ 'id' => nil, 'label' => 'tissue', 'n_cells' => 2 }, { 'id' => nil, 'label' => 'organoid', 'n_cells' => 1 }],
+                 facets['tissue_type']
+    assert_equal [{ 'id' => nil, 'label' => 'd1', 'n_cells' => 2 }, { 'id' => nil, 'label' => 'd2', 'n_cells' => 1 }],
+                 facets['donor_id']
+    assert_equal [{ 'id' => nil, 'label' => 'True', 'n_cells' => 3 }], facets['is_primary_data']
+    assert_equal [{ 'id' => 'CHEBI:16412', 'label' => 'lipopolysaccharide', 'n_cells' => 2 },
+                  { 'id' => 'na', 'label' => 'na', 'n_cells' => 1 }],
+                 facets['experimental_condition']
+    refute facets.key?('array_row')
+  end
 end

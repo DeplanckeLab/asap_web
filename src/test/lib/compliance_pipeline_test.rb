@@ -39,7 +39,8 @@ class CompliancePipelineTest < TestBaseWithoutFixtures
       validated_at: '2026-01-01T00:00:00Z',
       field_values: { '/attrs/title' => ['x'] },
       check_groups: [{ id: 'uns.required_presence', label: 'Presence', items: [] }],
-      format: 'loom'
+      format: 'loom',
+      facet_metadata: { 'n_obs' => 2, 'facets' => { 'donor_id' => [{ 'id' => nil, 'label' => 'd1', 'n_cells' => 2 }] } }
     }
 
     result = CompliancePipeline.wrap_file_check_result(core)
@@ -48,6 +49,8 @@ class CompliancePipelineTest < TestBaseWithoutFixtures
     assert_equal 'loom', result.format
     assert_equal 1, result.check_groups.size
     assert_equal ['x'], result.field_values[:'/attrs/title']
+    # Cell counts per metadata value keep their string keys for the output JSON.
+    assert_equal 2, result.facet_metadata.dig('facets', 'donor_id', 0, 'n_cells')
   end
 
   test 'validate_project_loom delegates to file-check service' do

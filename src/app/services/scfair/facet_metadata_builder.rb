@@ -14,18 +14,23 @@ module Scfair
   #   }
   #
   # Facets are named after the label column (cell_type, tissue, assay, disease, sex,
-  # development_stage, self_reported_ethnicity, organism) and sorted by n_cells desc.
+  # development_stage, self_reported_ethnicity, organism, experimental_condition, ...) or the
+  # plain column name (tissue_type, donor_id, is_primary_data, ...) and sorted by n_cells desc.
   # Values are never capped.
   #
   # Sources: paired_fields (what validation uses) plus facet_pairs (facet-only: rows with an
   # ID but no label, organism per cell in older files). Entries without a label carry
   # "label" => nil so catalogs can resolve it from their ontology tables.
   # organism comes from uns (current schema); the per-cell obs pair is the fallback.
-  # suspension_type has no ontology ID, so it is read from obs.columns with "id" => nil.
+  # Plain columns (PLAIN_OBS_FACETS) have no ontology ID: read from obs.columns with "id" => nil.
   class FacetMetadataBuilder
     VERSION = 1
-    # Plain obs columns (no ontology ID) exposed as facets.
-    PLAIN_OBS_FACETS = %w[suspension_type].freeze
+    # Plain categorical obs columns (no ontology ID) exposed as facets, from the parser's
+    # obs.columns value_counts (COUNTED_OBS_FIELDS in scfair_loom_h5ad_extract_parser.py).
+    PLAIN_OBS_FACETS = %w[
+      tissue_type suspension_type donor_id is_primary_data perturbation_types
+      strain_or_genetic_background genetic_perturbation_id genetic_perturbation_strategy in_tissue
+    ].freeze
 
     def self.call(extract)
       new(extract).call

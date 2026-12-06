@@ -138,7 +138,7 @@ class ComplianceFileChecksController < ApplicationController
       checked_at: check.checked_at,
       admin_run: check.admin_run,
       metadata_available: check.metadata_json.present?,
-      result: check.result_json
+      result: result_with_facet_metadata(check)
     }
     payload[:metadata] = check.metadata_json if include_metadata?
 
@@ -150,6 +150,15 @@ class ComplianceFileChecksController < ApplicationController
     else
       render json: payload
     end
+  end
+
+  # The stored result_json leaves out the per-value cell counts (kept in metadata_json); put them
+  # back as result.facet_metadata so the output JSON matches the project result JSON.
+  def result_with_facet_metadata(check)
+    result = check.result_json
+    return result if check.metadata_json.blank? || !result.is_a?(Hash)
+
+    result.merge('facet_metadata' => check.metadata_json)
   end
 
   # ?include=metadata (comma-separated list, e.g. include=metadata,foo).

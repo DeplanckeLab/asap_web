@@ -4,6 +4,7 @@ import { queryDeSecondMetadataHidden } from "visualization/de_second_metadata_at
 import {
   DE_COMPLEMENTARY_GROUP_LABEL,
   DE_COMPLEMENTARY_GROUP_VALUE,
+  DE_MIN_GROUP_CELLS,
   isDeComplementaryGroupValue
 } from "visualization/de_group_complementary"
 
@@ -1217,22 +1218,35 @@ export default class extends Controller {
       select.appendChild(complementaryOption)
     }
 
+    // de.v8.py rejects groups with fewer than DE_MIN_GROUP_CELLS cells (e.g. the empty
+    // "Not selected" category of a selection drawn under a filter): show them, but not selectable.
+    const usableNames = []
     categoryNames.forEach((name) => {
-      const count = categories ? categories[name] : null
+      const raw = categories ? categories[name] : null
+      const hasCount = raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw))
+      const tooSmall = hasCount && Number(raw) < DE_MIN_GROUP_CELLS
       const option = document.createElement("option")
       option.value = name
-      option.textContent = Number.isFinite(Number(count))
-        ? `${name} (${count})`
-        : name
+      option.textContent = hasCount ? `${name} (${raw})` : name
+      if (tooSmall) {
+        option.disabled = true
+        option.textContent += " - too few cells"
+      } else {
+        usableNames.push(name)
+      }
       select.appendChild(option)
     })
 
     if (includeComplementary && isDeComplementaryGroupValue(keepValue)) {
       select.value = DE_COMPLEMENTARY_GROUP_VALUE
-    } else if (keepValue && categoryNames.includes(keepValue)) {
+    } else if (keepValue && usableNames.includes(keepValue)) {
       select.value = keepValue
+    } else if (usableNames.length > 0) {
+      select.value = usableNames[0]
+    } else if (includeComplementary) {
+      select.value = DE_COMPLEMENTARY_GROUP_VALUE
     } else {
-      select.value = categoryNames[0]
+      select.value = ""
     }
   }
 

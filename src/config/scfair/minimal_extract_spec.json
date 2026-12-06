@@ -121,7 +121,7 @@
     },
 
     "facet_pairs": {
-      "description": "Facet-only ID/label pairs that paired_fields leaves out; not read by validation. obs: rows with an ontology ID but no label (or no label column), label null; plus organism_ontology_term_id/organism per cell (schemas < 5.0), every row with an ID. uns: organism_ontology_term_id when uns has no organism label.",
+      "description": "Facet-only ID/label pairs that paired_fields leaves out; not read by validation. obs: rows with an ontology ID but no label (or no label column), label null; plus organism_ontology_term_id/organism per cell (schemas < 5.0), experimental_condition_ontology_term_id/experimental_condition and strain_or_genetic_background_term_id/strain_or_genetic_background, every row with an ID. uns: organism_ontology_term_id when uns has no organism label.",
       "shape": {
         "obs|uns": {
           "id_field_name": {
@@ -144,7 +144,7 @@
         "columns": {
           "field_name": {
             "distinct_values": "string[] — unique non-empty values across all cells (first 200)",
-            "value_counts": "[{\"value\": string, \"n_cells\": integer}] — uncapped; only for suspension_type. Facets only, not read by validation."
+            "value_counts": "[{\"value\": string, \"n_cells\": integer}] — uncapped; for the categorical fields without an ontology ID (tissue_type, suspension_type, donor_id, is_primary_data, perturbation_types, strain_or_genetic_background, genetic_perturbation_id, genetic_perturbation_strategy, in_tissue). Facets only, not read by validation."
           }
         }
       }

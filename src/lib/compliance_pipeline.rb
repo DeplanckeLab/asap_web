@@ -9,6 +9,8 @@ module CompliancePipeline
     :valid?, :errors, :warnings, :info, :valid_checks,
     :schema_version, :validated_at, :field_values,
     :check_groups, :format, :schema_id,
+    # Cells per metadata value: { "n_obs" =>, "facets" => { field => [{id, label, n_cells}] } }.
+    :facet_metadata,
     keyword_init: true
   )
 
@@ -118,6 +120,8 @@ module CompliancePipeline
   end
 
   def wrap_file_check_result(core)
+    # facet_metadata keeps its string keys (facet names, id/label/n_cells) as built.
+    facet_metadata = core[:facet_metadata] || core['facet_metadata']
     hash = core.deep_symbolize_keys
     Result.new(
       valid?: hash[:valid] == true,
@@ -130,7 +134,8 @@ module CompliancePipeline
       field_values: hash[:field_values] || {},
       check_groups: Array(hash[:check_groups]),
       format: hash[:format] || 'loom',
-      schema_id: hash[:schema_id] || DEFAULT_SCHEMA_ID
+      schema_id: hash[:schema_id] || DEFAULT_SCHEMA_ID,
+      facet_metadata: facet_metadata
     )
   end
 

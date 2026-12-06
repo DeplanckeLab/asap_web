@@ -7,3 +7,6 @@ export function isDeComplementaryGroupValue(value) {
   const v = String(value == null ? "" : value).trim()
   return v === DE_COMPLEMENTARY_GROUP_VALUE || v === ""
 }
+
+// de.v8.py refuses DE groups with fewer cells than this (mirrors Basic::DE_MIN_GROUP_CELLS).
+export const DE_MIN_GROUP_CELLS = 3

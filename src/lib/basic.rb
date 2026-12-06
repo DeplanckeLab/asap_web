@@ -26,6 +26,8 @@ module Basic
   DE_LARGE_DATASET_MIN_CELLS = LARGE_DATASET_MIN_CELLS_DEFAULT
   # Compared-group UI sentinel for one group vs rest; mapped to blank before CLI (null group-2).
   DE_COMPLEMENTARY_GROUP_VALUE = '__asap_complementary__'
+  # de.v8.py refuses DE groups with fewer than this many cells.
+  DE_MIN_GROUP_CELLS = 3
   DE_CELL_UNIVERSE_RESTRICT_ATTR = 'restrict_cell_universe'
   DE_CELL_UNIVERSE_METADATA_ATTR = 'universe_groups'
   DE_CELL_UNIVERSE_CATEGORIES_ATTR = 'universe_groups_sel'
@@ -3147,6 +3149,83 @@ module Basic
         h['group_comp'] = ''
       end
       h
+    end
+
+    # annot_id of a DE groups attr: [{annot_id, run_id}], {annot_id, ...} or its JSON string.
+    def de_groups_annot_id(raw)
+      raw = safe_parse_json(raw, nil) if raw.is_a?(String)
+      raw = raw.first if raw.is_a?(Array)
+      raw = raw.to_unsafe_h if raw.respond_to?(:to_unsafe_h)
+      return nil unless raw.is_a?(Hash)
+
+      id = (raw['annot_id'] || raw[:annot_id]).to_i
+      id.positive? ? id : nil
+    end
+
+    # { "label" => cell_count } from Annot#categories_json, or nil when unknown.
+    def de_annot_category_counts(annot)
+      return nil unless annot
+
+      h = safe_parse_json(annot.categories_json, nil)
+      return nil unless h.is_a?(Hash) && h.any?
+
+      h.each_with_object({}) { |(k, v), acc| acc[k.to_s] = v.to_i }
+    end
+
+    # Saved viz selections are binary annots: 1 = selected, 0 = not selected,
+    # -1 = outside the viz filter when the selection was saved.
+    def de_binary_selection_counts?(counts)
+      counts.is_a?(Hash) && counts.any? && (counts.keys - %w[-1 0 1]).empty?
+    end
+
+    # Checks DE group_ref / group_comp against the stored category counts before any run is created.
+    # A saved selection whose "Not selected" (0) category is empty (selection drawn under a filter that
+    # covered every visible cell) is rewritten to the complementary mode (group 1 vs all other cells),
+    # which is what the DE preview shows. Returns a list of user-facing error messages (empty when OK).
+    # find_annot: ->(annot_id) { Annot or nil }.
+    def resolve_de_empty_groups!(h, find_annot)
+      errors = []
+      return errors unless h.respond_to?(:[]) && h.respond_to?(:[]=)
+
+      ref = h['group_ref'].to_s.strip
+      return errors if ref.empty? # all-vs-rest (FindAllMarkers) or combinatorial pairs
+
+      id1 = de_groups_annot_id(h['groups'])
+      return errors unless id1
+
+      annot1 = find_annot.call(id1)
+      counts1 = de_annot_category_counts(annot1)
+      return errors unless counts1
+
+      name1 = annot1.respond_to?(:name) ? annot1.name.to_s : id1.to_s
+      if counts1.key?(ref) && counts1[ref] < DE_MIN_GROUP_CELLS
+        errors << "Reference group '#{ref}' has #{counts1[ref]} cell(s) in #{name1} (minimum #{DE_MIN_GROUP_CELLS})."
+      end
+
+      comp = h['group_comp'].to_s.strip
+      return errors if de_group_comp_is_complementary?(comp)
+
+      id2 = de_groups_annot_id(h['groups2']) || id1
+      same_annot = (id2 == id1)
+      annot2 = same_annot ? annot1 : find_annot.call(id2)
+      counts2 = same_annot ? counts1 : de_annot_category_counts(annot2)
+      return errors unless counts2
+
+      name2 = annot2.respond_to?(:name) ? annot2.name.to_s : id2.to_s
+      binary_not_selected = same_annot && comp == '0' && ref != '0' && de_binary_selection_counts?(counts1)
+
+      if binary_not_selected && counts1['0'].to_i.zero?
+        others = counts1.values.sum - counts1[ref].to_i
+        if others < DE_MIN_GROUP_CELLS
+          errors << "The complement of the selection in #{name1} has #{others} cell(s) (minimum #{DE_MIN_GROUP_CELLS})."
+        else
+          h['group_comp'] = ''
+        end
+      elsif counts2.key?(comp) && counts2[comp] < DE_MIN_GROUP_CELLS
+        errors << "Compared group '#{comp}' has #{counts2[comp]} cell(s) in #{name2} (minimum #{DE_MIN_GROUP_CELLS})."
+      end
+
+      errors
     end
 
     # After combinatorial expansion, attrs["group_pairs"] is one pair [ref, comp].

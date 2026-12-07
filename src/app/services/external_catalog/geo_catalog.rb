@@ -334,12 +334,14 @@ module ExternalCatalog
 
       hrefs = response.body.to_s.scan(/href="([^"?]+)"/i).flatten
       hrefs.filter_map do |href|
-        name = CGI.unescape(href)
+        # Path decoding, not form decoding: CGI.unescape turns a literal '+' (GSE94296_ROR1+_gene_counts.csv.gz)
+        # into a space, giving a URL GEO answers with 400. Keep the href as served for the URL.
+        name = URI.decode_uri_component(href)
         next if name.end_with?('/')
         next if name == '../' || name == './'
 
         base = url.end_with?('/') ? url : "#{url}/"
-        { name: File.basename(name), url: "#{base}#{name}", filesize: 0 }
+        { name: File.basename(name), url: "#{base}#{href}", filesize: 0 }
       end
     end
 

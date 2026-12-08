@@ -10,10 +10,10 @@ class ProjectTypesAdminTest < ActionDispatch::IntegrationTest
     @admin_email = "ptype_admin_#{SecureRandom.hex(4)}@example.com"
     ENV['ADMIN_EMAILS'] = @admin_email
     @admin = register_for_test_cleanup(
-      User.create!(email: @admin_email, password: 'password123')
+      User.create!(email: @admin_email, password: 'password1234')
     )
     @user = register_for_test_cleanup(
-      User.create!(email: "ptype_user_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ptype_user_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @ptype = register_for_test_cleanup(
       ProjectType.create!(

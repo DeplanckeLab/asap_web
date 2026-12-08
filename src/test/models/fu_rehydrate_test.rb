@@ -15,7 +15,7 @@ class FuRehydrateTest < TestBaseWithoutFixtures
   end
 
   test "resolve_for_project rehydrates missing fu row from project fus directory" do
-    user = register_for_test_cleanup(User.create!(email: "rehydrate_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "rehydrate_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     fu_id = 900_000 + SecureRandom.random_number(99_999)
     project = create_test_project!(
       name: "Rehydrate project",

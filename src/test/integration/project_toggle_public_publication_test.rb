@@ -15,7 +15,7 @@ class ProjectTogglePublicPublicationTest < ActionDispatch::IntegrationTest
 
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "togpub_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "togpub_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(user_id: @user.id, input_filename: 'input_file.loom', public: false)
     sign_in @user

@@ -5,7 +5,7 @@ require_relative 'test_base_without_fixtures'
 class StandaloneComplianceCheckRecorderTest < TestBaseWithoutFixtures
   test 'record_completed! stores outcome metadata and omits heavy result keys' do
     user = register_for_test_cleanup(
-      User.create!(email: "scc_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "scc_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     validated_at = Time.zone.parse('2026-08-05T12:00:00Z')
     result = {

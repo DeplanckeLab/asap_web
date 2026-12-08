@@ -8,7 +8,7 @@ class ProjectsGetCommandsTest < ActionDispatch::IntegrationTest
 
   setup do
     @owner = register_for_test_cleanup(
-      User.create!(email: "getcmd_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "getcmd_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @version = Version.activated.where('id > 3').order(id: :desc).first || Version.order(id: :desc).first
     @std_method = StdMethod.joins(:step).where(steps: { version_id: @version&.id }).where.not(steps: { name: 'parsing' })

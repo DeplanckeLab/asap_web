@@ -10,7 +10,7 @@ class ConsensusAnnotationPreviewServiceTest < TestBaseWithoutFixtures
     ENV['USER_DATA_DIR'] = File.join(@tmp_root, 'projects')
     FileUtils.mkdir_p(ENV['USER_DATA_DIR'])
 
-    @user = register_for_test_cleanup(User.create!(email: "prev_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    @user = register_for_test_cleanup(User.create!(email: "prev_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     @project = create_test_project!(name: 'Preview project', key: "prv#{SecureRandom.hex(3)}", user_id: @user.id)
     @project_b = create_test_project!(
       name: 'Preview clone',

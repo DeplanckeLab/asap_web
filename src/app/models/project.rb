@@ -205,11 +205,33 @@ class Project < ApplicationRecord
     public_projects.order(:id).first || order(:id).first
   end
 
+  KEY_ALPHABET = [*'0'..'9', *'a'..'z'].freeze
+  KEY_LENGTH = 6
+
+  # Random key in the project key format, from a cryptographically secure generator.
+  def self.random_key
+    Array.new(KEY_LENGTH) { KEY_ALPHABET[SecureRandom.random_number(KEY_ALPHABET.size)] }.join
+  end
+
   # Generate a project key that is unique across all projects (filesystem paths and URLs rely on this).
   def self.generate_unique_key
     loop do
-      key = Array.new(6) { [*"0".."9", *"a".."z"].sample }.join
+      key = random_key
       return key unless exists?(key: key)
+    end
+  end
+
+  # Key for a new guest session (session[:sandbox]). A guest owns whatever carries their key: the
+  # sandbox project of that key (ProjectAuthorization#owner?), uploads (Fu#project_key) and catalog
+  # imports. A key already used by any of them would hand that data to the new guest, so it is skipped.
+  def self.generate_unique_sandbox_key
+    loop do
+      key = random_key
+      next if exists?(key: key)
+      next if Fu.exists?(project_key: key)
+      next if ExternalCatalogCandidate.ongoing_import_for_sandbox(key)
+
+      return key
     end
   end
 

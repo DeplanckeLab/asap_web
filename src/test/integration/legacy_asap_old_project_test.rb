@@ -8,7 +8,7 @@ class LegacyAsapOldProjectTest < ActionDispatch::IntegrationTest
 
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "legacy_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "legacy_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(user_id: @user.id, version_id: 3, public: true)
     @project.update_archive_metadata!(archive_status_id: 3, disk_size_archived: nil)

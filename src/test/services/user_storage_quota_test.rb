@@ -5,7 +5,7 @@ require_relative 'test_base_without_fixtures'
 class UserStorageQuotaTest < TestBaseWithoutFixtures
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "quota_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "quota_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
   end
 

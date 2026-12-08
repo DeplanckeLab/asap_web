@@ -12,7 +12,7 @@ class ExternalCatalogProjectTypeTest < ActiveSupport::TestCase
     skip 'Missing sc/bulk ProjectType' unless @sc && @bulk
 
     @user = register_for_test_cleanup(
-      User.create!(email: "ecpt_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecpt_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @importer = ExternalCatalog::ProjectImporter.new(
       user: @user,

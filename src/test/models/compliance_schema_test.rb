@@ -42,7 +42,7 @@ class ComplianceSchemaTest < ActiveSupport::TestCase
   test 'spat atac and multi projects resolve the scFAIR schema' do
     @schema.update!(project_type_tags: 'sc,spat,atac,multi')
     user = register_for_test_cleanup(
-      User.create!(email: "cschema_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "cschema_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
 
     %w[spat atac multi].each do |tag|

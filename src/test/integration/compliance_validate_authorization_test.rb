@@ -14,7 +14,7 @@ class ComplianceValidateAuthorizationTest < ActionDispatch::IntegrationTest
   setup do
     clear_enqueued_jobs
     @owner = register_for_test_cleanup(
-      User.create!(email: "cv_owner_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "cv_owner_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(user_id: @owner.id, public: false)
   end

@@ -5,10 +5,10 @@ require 'test_helper'
 class ExternalCatalogCandidateMatrixChoiceTest < ActiveSupport::TestCase
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "ecc_mc_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecc_mc_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @other = register_for_test_cleanup(
-      User.create!(email: "ecc_mc_o_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecc_mc_o_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     external_id = "mc-#{SecureRandom.hex(4)}"
     @candidate = register_for_test_cleanup(

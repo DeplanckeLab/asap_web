@@ -7,10 +7,10 @@ class AnalysisAndIntegrateAuthorizationTest < ActionDispatch::IntegrationTest
 
   setup do
     @owner = register_for_test_cleanup(
-      User.create!(email: "authz_owner_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "authz_owner_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @attacker = register_for_test_cleanup(
-      User.create!(email: "authz_attacker_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "authz_attacker_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @private_a = create_test_project!(user_id: @owner.id, public: false)
     @private_b = create_test_project!(user_id: @owner.id, public: false)

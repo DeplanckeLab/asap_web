@@ -6,7 +6,7 @@ require 'shellwords'
 class ProjectS3ArchiveTest < ActiveSupport::TestCase
   test 'broadcast_archive_status publishes to the project ActionCable stream' do
     user = register_for_test_cleanup(
-      User.create!(email: "s3bcast_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "s3bcast_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom')
     payloads = []
@@ -45,7 +45,7 @@ class ProjectS3ArchiveTest < ActiveSupport::TestCase
 
   test 'archive returns missing_local_dir when the project directory is absent and S3 has no object' do
     user = register_for_test_cleanup(
-      User.create!(email: "s3arch_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "s3arch_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(
       user_id: user.id,
@@ -70,7 +70,7 @@ class ProjectS3ArchiveTest < ActiveSupport::TestCase
 
   test 'extract_member_to! pulls one archive member then deletes the temp tgz' do
     user = register_for_test_cleanup(
-      User.create!(email: "s3mem_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "s3mem_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, key: "sm#{SecureRandom.hex(3)}")
 
@@ -181,7 +181,7 @@ class ProjectS3ArchiveTest < ActiveSupport::TestCase
     skip 'needs a non-root user so chmod 000 blocks reads' if Process.uid.zero?
 
     user = register_for_test_cleanup(
-      User.create!(email: "s3fail_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "s3fail_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, key: "af#{SecureRandom.hex(3)}", archive_status_id: 1)
     data_root = Pathname.new(Dir.mktmpdir('asap_archive_fail'))
@@ -213,7 +213,7 @@ class ProjectS3ArchiveTest < ActiveSupport::TestCase
 
   test 'unarchive removes a partial extraction and the downloaded archive when extraction fails' do
     user = register_for_test_cleanup(
-      User.create!(email: "s3unar_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "s3unar_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, key: "ua#{SecureRandom.hex(3)}")
     project.update_archive_metadata!(archive_status_id: 3, disk_size_archived: 1)

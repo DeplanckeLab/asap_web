@@ -10,7 +10,7 @@ class UserDestroyTest < ActiveSupport::TestCase
     skip 'success status missing' unless Status.exists?(id: 3)
 
     user = register_for_test_cleanup(
-      User.create!(email: "udestroy_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "udestroy_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id)
     run = Run.create!(

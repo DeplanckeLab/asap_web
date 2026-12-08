@@ -8,7 +8,7 @@ class AnnotsControllerTest < ActionDispatch::IntegrationTest
 
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "annot_dl_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "annot_dl_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Annot download policy',

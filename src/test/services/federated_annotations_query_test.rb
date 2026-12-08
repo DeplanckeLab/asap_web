@@ -4,7 +4,7 @@ require_relative 'test_base_without_fixtures'
 
 class FederatedAnnotationsQueryTest < TestBaseWithoutFixtures
   setup do
-    @user = register_for_test_cleanup(User.create!(email: "fed_ann_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    @user = register_for_test_cleanup(User.create!(email: "fed_ann_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     @project = create_test_project!(name: 'Fed project', key: "fed#{SecureRandom.hex(3)}", user_id: @user.id)
     @pcs = register_for_test_cleanup(ProjectCellSet.create!(key: "pcs#{SecureRandom.hex(4)}"))
     @cell_set = register_for_test_cleanup(CellSet.create!(project_cell_set_id: @pcs.id, key: SecureRandom.hex(8), nber_cells: 10))

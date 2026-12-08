@@ -17,7 +17,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "clone keeps shared fu_id and copies fus directory under new project key" do
-    user = register_for_test_cleanup(User.create!(email: "clone_fu_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "clone_fu_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     source = create_test_project!(
       name: "Source project",
       key: "src#{SecureRandom.hex(3)}",
@@ -53,7 +53,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "clone assigns a unique key even when source and clone share an owner" do
-    user = register_for_test_cleanup(User.create!(email: "clone_key_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "clone_key_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     source = create_test_project!(
       name: "Source project",
       key: "src#{SecureRandom.hex(3)}",
@@ -73,7 +73,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "upload_dir_for_project uses clone path when fu row points at source project" do
-    user = register_for_test_cleanup(User.create!(email: "fu_scope_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "fu_scope_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     source = create_test_project!(name: "Scope source", key: "scp#{SecureRandom.hex(3)}", user_id: user.id)
     fu = register_for_test_cleanup(Fu.create!(
       project_id: source.id,
@@ -99,7 +99,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
     spat = ProjectType.find_by(tag: "spat") || ProjectType.ensure_for_tag!("spat")
     spat.update!(admin_report_only: true)
     user = register_for_test_cleanup(
-      User.create!(email: "clone_deny_#{SecureRandom.hex(4)}@example.com", password: "password123")
+      User.create!(email: "clone_deny_#{SecureRandom.hex(4)}@example.com", password: "password1234")
     )
     source = create_test_project!(
       name: "Restricted clone source",
@@ -147,7 +147,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
     spat.update!(admin_report_only: true)
     email = "clone_ok_#{SecureRandom.hex(4)}@example.com"
     user = register_for_test_cleanup(
-      User.create!(email: email, password: "password123")
+      User.create!(email: email, password: "password1234")
     )
     source = create_test_project!(
       name: "Restricted clone allowed",
@@ -173,7 +173,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "complete! overwrites project_steps created concurrently during clone" do
-    user = register_for_test_cleanup(User.create!(email: "clone_ps_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "clone_ps_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     source = create_test_project!(
       name: "Source project steps",
       key: "sps#{SecureRandom.hex(3)}",
@@ -217,7 +217,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   test "clone rewrites export_h5ad absolute loom and h5ad paths without run_id" do
     # Do not register the user for teardown: destroying export runs inserts del_runs
     # rows that still FK to users, and user.delete then fails the FK check.
-    user = User.create!(email: "clone_h5ad_#{SecureRandom.hex(4)}@example.com", password: "password123")
+    user = User.create!(email: "clone_h5ad_#{SecureRandom.hex(4)}@example.com", password: "password1234")
     source = create_test_project!(
       name: "H5AD export source",
       key: "h5s#{SecureRandom.hex(3)}",
@@ -268,8 +268,8 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "replace_path_references rewrites user id for export_h5ad abs paths" do
-    source_owner = User.create!(email: "clone_uid_src_#{SecureRandom.hex(4)}@example.com", password: "password123")
-    clone_owner = User.create!(email: "clone_uid_dst_#{SecureRandom.hex(4)}@example.com", password: "password123")
+    source_owner = User.create!(email: "clone_uid_src_#{SecureRandom.hex(4)}@example.com", password: "password1234")
+    clone_owner = User.create!(email: "clone_uid_dst_#{SecureRandom.hex(4)}@example.com", password: "password1234")
     source = create_test_project!(
       name: "UID rewrite source",
       key: "uid#{SecureRandom.hex(3)}",
@@ -293,7 +293,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "ensure_project_steps does nothing while being_cloned" do
-    user = register_for_test_cleanup(User.create!(email: "clone_ens_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "clone_ens_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     project = create_test_project!(
       name: "Being cloned",
       key: "bcl#{SecureRandom.hex(3)}",
@@ -308,7 +308,7 @@ class ProjectCloneServiceTest < TestBaseWithoutFixtures
   end
 
   test "clone copies visualization and heatmap checkpoints with remapped ids" do
-    user = register_for_test_cleanup(User.create!(email: "clone_ckpt_#{SecureRandom.hex(4)}@example.com", password: "password123"))
+    user = register_for_test_cleanup(User.create!(email: "clone_ckpt_#{SecureRandom.hex(4)}@example.com", password: "password1234"))
     source = create_test_project!(
       name: "Checkpoint source",
       key: "cks#{SecureRandom.hex(3)}",

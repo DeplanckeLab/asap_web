@@ -9,7 +9,7 @@ class BasicAddClasMatchOnlyTest < TestBaseWithoutFixtures
     ensure_cla_source!(Basic::ASAP_AUTO_CLA_SOURCE_ID, "asap_auto_#{suffix}")
 
     @user = register_for_test_cleanup(
-      User.create!(email: "addclas_#{suffix}@example.com", password: 'password123')
+      User.create!(email: "addclas_#{suffix}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: "Add clas #{suffix}",

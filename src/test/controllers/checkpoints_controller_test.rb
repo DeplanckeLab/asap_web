@@ -7,7 +7,7 @@ class CheckpointsControllerTest < ActionDispatch::IntegrationTest
 
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "ckpt_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ckpt_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Checkpoint current',
@@ -66,7 +66,7 @@ class CheckpointsControllerTest < ActionDispatch::IntegrationTest
 
   test 'owner can update another users uncommented checkpoint state' do
     colleague = register_for_test_cleanup(
-      User.create!(email: "ckpt_col_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ckpt_col_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     checkpoint = register_for_test_cleanup(
       Checkpoint.create!(
@@ -154,7 +154,7 @@ class CheckpointsControllerTest < ActionDispatch::IntegrationTest
     commenter = register_for_test_cleanup(
       User.create!(
         email: "ckpt_orcid_#{SecureRandom.hex(4)}@example.com",
-        password: 'password123',
+        password: 'password1234',
         orcid_user: orcid
       )
     )
@@ -188,7 +188,7 @@ class CheckpointsControllerTest < ActionDispatch::IntegrationTest
     commenter = register_for_test_cleanup(
       User.create!(
         email: "ckpt_orcid_create_#{SecureRandom.hex(4)}@example.com",
-        password: 'password123',
+        password: 'password1234',
         orcid_user: orcid
       )
     )
@@ -205,7 +205,7 @@ class CheckpointsControllerTest < ActionDispatch::IntegrationTest
   test 'logged in user without orcid cannot comment on public project checkpoint' do
     @project.update!(public: true)
     guest_user = register_for_test_cleanup(
-      User.create!(email: "ckpt_no_orcid_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ckpt_no_orcid_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     checkpoint = register_for_test_cleanup(
       Checkpoint.create!(
@@ -233,7 +233,7 @@ class CheckpointsControllerTest < ActionDispatch::IntegrationTest
     commenter = register_for_test_cleanup(
       User.create!(
         email: "ckpt_orcid_private_#{SecureRandom.hex(4)}@example.com",
-        password: 'password123',
+        password: 'password1234',
         orcid_user: orcid
       )
     )

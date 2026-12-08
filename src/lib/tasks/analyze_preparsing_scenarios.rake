@@ -58,7 +58,7 @@ namespace :preparsing do
       
       begin
         # Create a temporary Fu record for analysis
-        user = User.first || User.create!(email: 'analyzer@example.com', password: 'password123')
+        user = User.first || User.create!(email: 'analyzer@example.com', password: 'password1234')
         organism = Organism.first || Organism.create!(name: 'Test Organism')
         
         fu = Fu.create!(

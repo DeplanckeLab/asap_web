@@ -9,7 +9,7 @@ class BasicSyncRunAnnotsFromOutputJsonTest < TestBaseWithoutFixtures
   setup do
     suffix = SecureRandom.hex(4)
     @user = register_for_test_cleanup(
-      User.create!(email: "sync_dims_#{suffix}@example.com", password: 'password123')
+      User.create!(email: "sync_dims_#{suffix}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: "Sync dims #{suffix}",

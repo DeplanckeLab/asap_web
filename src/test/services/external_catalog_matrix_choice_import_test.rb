@@ -14,7 +14,7 @@ class ExternalCatalogMatrixChoiceImportTest < ActiveSupport::TestCase
     skip 'No bulk ProjectType' unless ProjectType.find_by(tag: 'bulk') || ProjectType.find_by('name ILIKE ?', '%bulk%')
 
     @user = register_for_test_cleanup(
-      User.create!(email: "mchoice_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "mchoice_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @dir = Pathname.new(Dir.mktmpdir('matrix_choice'))
     File.write(

@@ -217,7 +217,7 @@ class ApplicationController < ActionController::Base
 
   # Generate a random key for sandbox sessions
   def create_sandbox_key
-    Array.new(6) { [*'0'..'9', *'a'..'z'].sample }.join
+    Project.generate_unique_sandbox_key
   end
 
   # Catalog import (running or waiting for a matrix choice) that will become this guest's sandbox project.

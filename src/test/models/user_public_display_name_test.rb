@@ -16,8 +16,8 @@ class UserPublicDisplayNameTest < ActiveSupport::TestCase
     user = User.new(
       email: 'someone@example.com',
       displayed_name: 'Someone',
-      password: 'password123',
-      password_confirmation: 'password123'
+      password: 'password1234',
+      password_confirmation: 'password1234'
     )
     user.id = User::GUEST_SANDBOX_USER_ID + 100
 

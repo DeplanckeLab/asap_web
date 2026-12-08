@@ -88,7 +88,7 @@ class ExternalCatalogCandidatesControllerTest < ActionDispatch::IntegrationTest
       p.name = 'CELLxGENE'
     end
     owner = register_for_test_cleanup(
-      User.create!(email: "ecc_own_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecc_own_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     external_id = "own-#{SecureRandom.hex(4)}"
     candidate = register_for_test_cleanup(
@@ -166,7 +166,7 @@ class ExternalCatalogCandidatesControllerTest < ActionDispatch::IntegrationTest
   end
 
   def new_user(prefix)
-    register_for_test_cleanup(User.create!(email: "#{prefix}_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    register_for_test_cleanup(User.create!(email: "#{prefix}_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
   end
 
   test 'import_status sends only the user who started the import to the project form' do
@@ -349,8 +349,8 @@ class ExternalCatalogCandidatesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'show re-opens the import progress for the user who started it, not for others' do
-    owner = register_for_test_cleanup(User.create!(email: "ecc_io_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
-    other = register_for_test_cleanup(User.create!(email: "ecc_ix_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    owner = register_for_test_cleanup(User.create!(email: "ecc_io_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
+    other = register_for_test_cleanup(User.create!(email: "ecc_ix_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     candidate = importing_candidate!(owner)
 
     sign_in owner
@@ -366,7 +366,7 @@ class ExternalCatalogCandidatesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'a web import whose job is gone is reported as failed instead of importing forever' do
-    owner = register_for_test_cleanup(User.create!(email: "ecc_id_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    owner = register_for_test_cleanup(User.create!(email: "ecc_id_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     candidate = importing_candidate!(owner)
     candidate.update_column(:updated_at, 10.minutes.ago)
 
@@ -383,7 +383,7 @@ class ExternalCatalogCandidatesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'a recent or rake-driven import is not released for lack of a job' do
-    owner = register_for_test_cleanup(User.create!(email: "ecc_ir_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    owner = register_for_test_cleanup(User.create!(email: "ecc_ir_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     fresh = importing_candidate!(owner)
     rake = importing_candidate!(owner, resume: nil)
     rake.update_column(:updated_at, 10.minutes.ago)
@@ -437,7 +437,7 @@ class ExternalCatalogCandidatesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'a row left importing by a rake or old run does not re-open the progress overlay' do
-    owner = register_for_test_cleanup(User.create!(email: "ecc_il_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    owner = register_for_test_cleanup(User.create!(email: "ecc_il_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     candidate = importing_candidate!(owner, resume: nil)
 
     sign_in owner

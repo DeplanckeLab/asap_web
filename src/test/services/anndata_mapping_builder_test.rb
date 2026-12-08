@@ -4,7 +4,7 @@ require 'test_helper'
 
 class AnndataMappingBuilderTest < ActiveSupport::TestCase
   setup do
-    @user = register_for_test_cleanup(User.create!(email: "amb_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    @user = register_for_test_cleanup(User.create!(email: "amb_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     @project = create_test_project!(user_id: @user.id, input_filename: 'input_file.h5ad')
     @loom = 'parsing/output.loom'
     @int_matrix = DataClass.find_by!(name: 'int_matrix')

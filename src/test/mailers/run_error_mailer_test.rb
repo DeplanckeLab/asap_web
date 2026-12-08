@@ -14,7 +14,7 @@ class RunErrorMailerTest < ActionMailer::TestCase
     @user = register_for_test_cleanup(
       User.create!(
         email: "errmail_#{SecureRandom.hex(4)}@example.com",
-        password: 'password123',
+        password: 'password1234',
         displayed_name: 'Error Reporter'
       )
     )

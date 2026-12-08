@@ -21,7 +21,7 @@ class ResetParsingFlowTest < ActionDispatch::IntegrationTest
 
     # reset_parsing needs edit access: run it as the project owner.
     @owner = register_for_test_cleanup(
-      User.create!(email: "reset_parsing_#{SecureRandom.hex(4)}@example.com", password: "password123")
+      User.create!(email: "reset_parsing_#{SecureRandom.hex(4)}@example.com", password: "password1234")
     )
     @project = create_test_project!(
       name: "Reset parsing integration project",

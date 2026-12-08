@@ -3,7 +3,7 @@ require 'test_helper'
 class AnnotCategoricalNumericCoercibleTest < ActiveSupport::TestCase
   setup do
     @user = register_for_test_cleanup(
-      User.create!(email: "annot_coercible_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "annot_coercible_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Coercible annot',

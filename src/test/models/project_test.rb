@@ -11,7 +11,7 @@ class ProjectTest < TestBaseWithoutFixtures
 
     begin
       user = register_for_test_cleanup(
-        User.create!(email: "proj_destroy_fs_#{SecureRandom.hex(4)}@example.com", password: "password123")
+        User.create!(email: "proj_destroy_fs_#{SecureRandom.hex(4)}@example.com", password: "password1234")
       )
       project = create_test_project!(
         name: "Destroy filesystem",
@@ -41,7 +41,7 @@ class ProjectTest < TestBaseWithoutFixtures
 
   test "destroy kills active runs before cascade delete" do
     user = register_for_test_cleanup(
-      User.create!(email: "proj_destroy_kill_#{SecureRandom.hex(4)}@example.com", password: "password123")
+      User.create!(email: "proj_destroy_kill_#{SecureRandom.hex(4)}@example.com", password: "password1234")
     )
     project = create_test_project!(
       name: "Destroy kills runs",

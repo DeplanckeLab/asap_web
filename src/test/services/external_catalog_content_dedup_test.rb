@@ -11,7 +11,7 @@ class ExternalCatalogContentDedupTest < ActiveSupport::TestCase
     skip 'No single-cell ProjectType' unless @sc_type
 
     @user = register_for_test_cleanup(
-      User.create!(email: "dedup_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "dedup_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
   end
 

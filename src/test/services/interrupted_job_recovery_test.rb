@@ -24,7 +24,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
 
   test 're-enqueues unarchive and archive jobs from status flags' do
     user = register_for_test_cleanup(
-      User.create!(email: "recov_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recov_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     unarchiving = create_test_project!(
       user_id: user.id,
@@ -46,7 +46,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
 
   test 're-enqueues publication continue for being_published projects' do
     user = register_for_test_cleanup(
-      User.create!(email: "recovp_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recovp_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom', public: false)
     project.start_publishing!
@@ -58,7 +58,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
 
   test 're-enqueues fu download and preparsing from fu status' do
     user = register_for_test_cleanup(
-      User.create!(email: "recovfu_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recovfu_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     version = Version.order(id: :desc).first
     skip 'no Version row' if version.nil?
@@ -97,7 +97,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
 
   test 'does not re-enqueue download when curl pid is still running' do
     user = register_for_test_cleanup(
-      User.create!(email: "recovfu_pid_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recovfu_pid_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     version = Version.order(id: :desc).first
     skip 'no Version row' if version.nil?
@@ -125,7 +125,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
 
   test 'does not re-enqueue catalog import from importing status' do
     user = register_for_test_cleanup(
-      User.create!(email: "recovcat_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recovcat_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     candidate = register_for_test_cleanup(
       ExternalCatalogCandidate.create!(
@@ -179,7 +179,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
 
   test 're-enqueues clone, validation, and module score from durable flags' do
     user = register_for_test_cleanup(
-      User.create!(email: "recovmore_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recovmore_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     source = create_test_project!(user_id: user.id, input_filename: 'input_file.loom')
     dest = create_test_project!(
@@ -215,7 +215,7 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
     skip 'imported gene set collection type missing' if type.nil?
 
     user = register_for_test_cleanup(
-      User.create!(email: "recovgs_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "recovgs_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom')
     import_id = SecureRandom.uuid

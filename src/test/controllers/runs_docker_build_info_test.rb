@@ -8,7 +8,7 @@ class RunsDockerBuildInfoTest < ActionDispatch::IntegrationTest
 
   test 'the run panel shows the Docker build of the run' do
     owner = register_for_test_cleanup(
-      User.create!(email: "run_build_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "run_build_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     image = register_for_test_cleanup(
       DockerImage.create!(name: 'test/asap_run_panel', tag: 'v8', full_name: 'test/asap_run_panel:v8', runtime_tag: 'v8.8')

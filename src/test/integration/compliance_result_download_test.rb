@@ -20,7 +20,7 @@ class ComplianceResultDownloadTest < ActionDispatch::IntegrationTest
     FileUtils.mkdir_p(ENV['UPLOAD_DATA_DIR'])
 
     @user = register_for_test_cleanup(
-      User.create!(email: "crd_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "crd_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
   end
 

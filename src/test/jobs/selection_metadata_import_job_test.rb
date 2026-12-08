@@ -26,7 +26,7 @@ class SelectionMetadataImportJobTest < ActiveSupport::TestCase
     skip 'No cell_selection step' unless @step
 
     @user = register_for_test_cleanup(
-      User.create!(email: "seljob_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "seljob_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Selection import',

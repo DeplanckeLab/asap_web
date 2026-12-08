@@ -9,7 +9,7 @@ class BasicH5adExportStatusTest < ActiveSupport::TestCase
     @prev_user_data_dir = ENV['USER_DATA_DIR']
     ENV['USER_DATA_DIR'] = @tmp_root
 
-    @user = register_for_test_cleanup(User.create!(email: "h5ad_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    @user = register_for_test_cleanup(User.create!(email: "h5ad_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     @project = create_test_project!(user_id: @user.id, input_filename: 'input_file.loom')
     @project_dir = Pathname.new(@tmp_root) + @user.id.to_s + @project.key
     FileUtils.mkdir_p(@project_dir + 'parsing')

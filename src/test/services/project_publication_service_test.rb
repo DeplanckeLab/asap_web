@@ -10,7 +10,7 @@ class ProjectPublicationServiceTest < ActiveSupport::TestCase
     ENV['USER_DATA_DIR'] = @tmp_root
 
     @user = register_for_test_cleanup(
-      User.create!(email: "pub_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "pub_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(user_id: @user.id, input_filename: 'input_file.loom', public: false)
     @project_dir = Pathname.new(@tmp_root) + @user.id.to_s + @project.key

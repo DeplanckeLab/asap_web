@@ -13,7 +13,7 @@ class FinalizeProjectPublicationJobTest < ActiveSupport::TestCase
 
   test 'perform no-ops when project is not being_published' do
     user = register_for_test_cleanup(
-      User.create!(email: "finpub_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "finpub_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom', public: false)
 
@@ -30,7 +30,7 @@ class FinalizeProjectPublicationJobTest < ActiveSupport::TestCase
 
   test 'perform continues publication when being_published' do
     user = register_for_test_cleanup(
-      User.create!(email: "finpub2_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "finpub2_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom', public: false)
     project.start_publishing!

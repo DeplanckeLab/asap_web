@@ -275,7 +275,7 @@ class ExternalCatalogStandaloneScfairBatchValidatorTest < TestBaseWithoutFixture
 
     sc = ProjectType.ensure_for_tag!('sc')
     user = register_for_test_cleanup(
-      User.create!(email: "asap-batch-#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "asap-batch-#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     public_id = (Project.maximum(:public_id) || 0) + 1
     project = create_test_project!(
@@ -331,7 +331,7 @@ class ExternalCatalogStandaloneScfairBatchValidatorTest < TestBaseWithoutFixture
 
     sc = ProjectType.ensure_for_tag!('sc')
     user = register_for_test_cleanup(
-      User.create!(email: "asap-miss-#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "asap-miss-#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     public_id = (Project.maximum(:public_id) || 0) + 1
     project = create_test_project!(
@@ -373,7 +373,7 @@ class ExternalCatalogStandaloneScfairBatchValidatorTest < TestBaseWithoutFixture
 
     sc = ProjectType.ensure_for_tag!('sc')
     user = register_for_test_cleanup(
-      User.create!(email: "asap-arch-#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "asap-arch-#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     public_id = (Project.maximum(:public_id) || 0) + 1
     project = create_test_project!(

@@ -10,7 +10,7 @@ class ExternalCatalogImportCandidateJobMatrixTest < ActiveSupport::TestCase
     skip 'No Version available for importer tests' unless @version
 
     @owner = register_for_test_cleanup(
-      User.create!(email: "ecj_mx_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecj_mx_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @external_id = "mxjob-#{SecureRandom.hex(4)}"
     @candidate = register_for_test_cleanup(

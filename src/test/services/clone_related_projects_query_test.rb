@@ -4,8 +4,8 @@ require_relative 'test_base_without_fixtures'
 
 class CloneRelatedProjectsQueryTest < TestBaseWithoutFixtures
   setup do
-    @user = register_for_test_cleanup(User.create!(email: "clone_rel_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
-    @other = register_for_test_cleanup(User.create!(email: "clone_rel_o_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    @user = register_for_test_cleanup(User.create!(email: "clone_rel_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
+    @other = register_for_test_cleanup(User.create!(email: "clone_rel_o_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     @root = create_test_project!(name: 'Root', key: "root#{SecureRandom.hex(3)}", user_id: @user.id)
     @child_mine = create_test_project!(
       name: 'My child',

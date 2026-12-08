@@ -10,7 +10,7 @@ class ConsensusAnnotationMetadataBackupServiceTest < TestBaseWithoutFixtures
     ENV['USER_DATA_DIR'] = File.join(@tmp_root, 'projects')
     FileUtils.mkdir_p(ENV['USER_DATA_DIR'])
 
-    @user = register_for_test_cleanup(User.create!(email: "bkp_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    @user = register_for_test_cleanup(User.create!(email: "bkp_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     @project = create_test_project!(name: 'Backup project', key: "bkp#{SecureRandom.hex(3)}", user_id: @user.id)
     project_dir = Pathname.new(ENV['USER_DATA_DIR']) + @user.id.to_s + @project.key
     FileUtils.mkdir_p(project_dir)

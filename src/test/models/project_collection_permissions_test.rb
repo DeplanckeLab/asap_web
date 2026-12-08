@@ -5,10 +5,10 @@ require 'test_helper'
 class ProjectCollectionPermissionsTest < ActiveSupport::TestCase
   test 'owner can only claim ownership of manual collections they create' do
     owner = register_for_test_cleanup(
-      User.create!(email: "owner_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "owner_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     other = register_for_test_cleanup(
-      User.create!(email: "other_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "other_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
 
     own = register_for_test_cleanup(

@@ -190,7 +190,7 @@ class ExternalCatalogCandidateProjectTest < ActiveSupport::TestCase
     assert_includes candidate.asap_projects_accessible_to(nil).pluck(:id), private_project.id
 
     owner = register_for_test_cleanup(
-      User.create!(email: "ecc_acc_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecc_acc_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     owned = create_test_project!(
       name: 'Owned private',
@@ -201,7 +201,7 @@ class ExternalCatalogCandidateProjectTest < ActiveSupport::TestCase
     owned.provider_projects << pp unless owned.provider_projects.exists?(id: pp.id)
     assert_includes candidate.asap_projects_accessible_to(owner).pluck(:id), owned.id
     stranger = register_for_test_cleanup(
-      User.create!(email: "ecc_str_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ecc_str_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     refute_includes candidate.asap_projects_accessible_to(stranger).pluck(:id), owned.id
   end

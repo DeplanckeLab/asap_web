@@ -58,7 +58,7 @@ class SlurmJobMonitorKilledRunTest < ActiveSupport::TestCase
     skip 'running status missing' unless Status.exists?(id: 2)
 
     user = register_for_test_cleanup(
-      User.create!(email: "killed_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "killed_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id)
     run = register_for_test_cleanup(

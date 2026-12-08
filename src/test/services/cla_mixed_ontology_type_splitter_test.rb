@@ -9,7 +9,7 @@ class ClaMixedOntologyTypeSplitterTest < TestBaseWithoutFixtures
     ensure_cla_source!(Basic::MANUAL_CLA_SOURCE_ID, "manual_#{suffix}")
 
     @user = register_for_test_cleanup(
-      User.create!(email: "split_#{suffix}@example.com", password: 'password123')
+      User.create!(email: "split_#{suffix}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: "Split #{suffix}",

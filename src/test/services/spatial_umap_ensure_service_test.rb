@@ -12,7 +12,7 @@ class SpatialUmapEnsureServiceTest < ActiveSupport::TestCase
     skip 'No spat ProjectType' unless @spat
 
     @user = register_for_test_cleanup(
-      User.create!(email: "spat_umap_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "spat_umap_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Spatial umap ensure',

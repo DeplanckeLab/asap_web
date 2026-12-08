@@ -14,7 +14,7 @@ class ExternalCatalogLandingEmbeddingTest < ActiveSupport::TestCase
     skip 'No bulk ProjectType' unless @bulk_type
 
     @user = register_for_test_cleanup(
-      User.create!(email: "landing_emb_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "landing_emb_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Landing embedding project',

@@ -13,7 +13,7 @@ class ExternalCatalogOrganismChoiceTest < ActiveSupport::TestCase
     skip 'No Organism available for importer tests' unless @organism
 
     @user = register_for_test_cleanup(
-      User.create!(email: "orgch_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "orgch_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @version_organisms = [{ 'id' => @organism.id, 'tax_id' => 123_456, 'short_name' => 'beast' }]
   end

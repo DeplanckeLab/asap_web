@@ -11,13 +11,13 @@ class ProjectOwnershipTransferServiceTest < TestBaseWithoutFixtures
     FileUtils.mkdir_p(ENV['USER_DATA_DIR'])
 
     @owner = register_for_test_cleanup(
-      User.create!(email: "own_xfer_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "own_xfer_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @new_owner = register_for_test_cleanup(
-      User.create!(email: "new_xfer_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "new_xfer_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @other = register_for_test_cleanup(
-      User.create!(email: "oth_xfer_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "oth_xfer_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'Ownership transfer',

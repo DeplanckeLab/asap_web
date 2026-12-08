@@ -9,7 +9,7 @@ class BasicLayersXNormalizationSimStepTest < ActiveSupport::TestCase
     skip 'No ASAP docker for version' unless Basic.get_asap_docker(@version)
 
     @user = register_for_test_cleanup(
-      User.create!(email: "layers_x_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "layers_x_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(
       name: 'layers X sim step',

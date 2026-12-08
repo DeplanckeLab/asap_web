@@ -3,10 +3,10 @@ require "test_helper"
 class ProjectChannelTest < ActionCable::Channel::TestCase
   setup do
     @owner = register_for_test_cleanup(
-      User.create!(email: "chan_owner_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "chan_owner_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @other = register_for_test_cleanup(
-      User.create!(email: "chan_other_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "chan_other_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @private_project = create_test_project!(user_id: @owner.id, public: false)
   end

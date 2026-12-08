@@ -8,7 +8,7 @@ class GeneSetItemModuleScoreJobTest < ActiveSupport::TestCase
 
   test 'perform writes scores and marks request completed' do
     user = register_for_test_cleanup(
-      User.create!(email: "msjob_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "msjob_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom')
     request = register_for_test_cleanup(
@@ -41,7 +41,7 @@ class GeneSetItemModuleScoreJobTest < ActiveSupport::TestCase
 
   test 'perform skips canceled requests' do
     user = register_for_test_cleanup(
-      User.create!(email: "mscancel_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "mscancel_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom')
     request = register_for_test_cleanup(

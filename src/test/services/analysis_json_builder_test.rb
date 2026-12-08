@@ -4,7 +4,7 @@ require 'test_helper'
 
 class AnalysisJsonBuilderTest < ActiveSupport::TestCase
   test 'builds scFAIR analysis_json document from successful loom runs' do
-    user = register_for_test_cleanup(User.create!(email: "ajb_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    user = register_for_test_cleanup(User.create!(email: "ajb_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.h5ad')
     success = Status.find_by(name: 'success')
     assert success, 'statuses.success fixture/row is required'
@@ -121,7 +121,7 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
   end
 
   test 'adds integration source looms as parsing inputs' do
-    user = register_for_test_cleanup(User.create!(email: "ajb4_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    user = register_for_test_cleanup(User.create!(email: "ajb4_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     source_a = create_test_project!(user_id: user.id, key: "sa#{SecureRandom.hex(3)}")
     source_b = create_test_project!(user_id: user.id, key: "sb#{SecureRandom.hex(3)}")
     project = create_test_project!(user_id: user.id)
@@ -204,14 +204,14 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
   end
 
   test 'returns empty steps when loom has no annot-linked runs' do
-    user = register_for_test_cleanup(User.create!(email: "ajb2_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    user = register_for_test_cleanup(User.create!(email: "ajb2_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     project = create_test_project!(user_id: user.id)
     doc = AnalysisJsonBuilder.call(project: project, loom_filepath: 'parsing/output.loom')
     assert_equal [], doc['steps']
   end
 
   test 'relativizes absolute paths from another data root to project-relative paths' do
-    user = register_for_test_cleanup(User.create!(email: "ajb3_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    user = register_for_test_cleanup(User.create!(email: "ajb3_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     project = create_test_project!(user_id: user.id)
     success = Status.find_by(name: 'success')
     assert success
@@ -290,7 +290,7 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
   end
 
   test 'converts legacy kilobyte max_ram values to memory_gb' do
-    user = register_for_test_cleanup(User.create!(email: "ajb5_#{SecureRandom.hex(4)}@example.com", password: 'password123'))
+    user = register_for_test_cleanup(User.create!(email: "ajb5_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     project = create_test_project!(user_id: user.id)
     success = Status.find_by(name: 'success')
     assert success

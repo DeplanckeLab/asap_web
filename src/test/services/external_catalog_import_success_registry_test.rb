@@ -6,7 +6,7 @@ class ExternalCatalogImportSuccessRegistryTest < ActiveSupport::TestCase
   setup do
     @path = Rails.root.join("tmp/external_catalog_import_success_#{SecureRandom.hex(6)}.tsv").to_s
     @user = register_for_test_cleanup(
-      User.create!(email: "import_reg_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "import_reg_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @version = Version.activated.where('id > 3').order(id: :desc).first || Version.order(id: :desc).first
     skip 'No Version available' unless @version

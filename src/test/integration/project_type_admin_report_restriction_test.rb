@@ -28,7 +28,7 @@ class ProjectTypeAdminReportRestrictionTest < ActionDispatch::IntegrationTest
 
   test 'new project form hides spat atac multi for signed-in users not in ADMIN_REPORT_EMAILS' do
     user = register_for_test_cleanup(
-      User.create!(email: "ptype_user_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ptype_user_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     ENV['ADMIN_REPORT_EMAILS'] = 'admin-report@example.com'
     sign_in user
@@ -42,7 +42,7 @@ class ProjectTypeAdminReportRestrictionTest < ActionDispatch::IntegrationTest
   test 'new project form shows spat atac multi for ADMIN_REPORT_EMAILS users' do
     email = "ptype_admin_#{SecureRandom.hex(4)}@example.com"
     user = register_for_test_cleanup(
-      User.create!(email: email, password: 'password123')
+      User.create!(email: email, password: 'password1234')
     )
     ENV['ADMIN_REPORT_EMAILS'] = email
     sign_in user
@@ -55,7 +55,7 @@ class ProjectTypeAdminReportRestrictionTest < ActionDispatch::IntegrationTest
 
   test 'create rejects restricted project type for users not in ADMIN_REPORT_EMAILS' do
     user = register_for_test_cleanup(
-      User.create!(email: "ptype_create_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "ptype_create_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     ENV['ADMIN_REPORT_EMAILS'] = 'admin-report@example.com'
     sign_in user
@@ -71,10 +71,10 @@ class ProjectTypeAdminReportRestrictionTest < ActionDispatch::IntegrationTest
 
   test 'clone of admin_report_only project is rejected for other users' do
     owner = register_for_test_cleanup(
-      User.create!(email: "clone_owner_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "clone_owner_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     user = register_for_test_cleanup(
-      User.create!(email: "clone_user_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "clone_user_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     ENV['ADMIN_REPORT_EMAILS'] = 'admin-report@example.com'
     project = create_test_project!(
@@ -97,7 +97,7 @@ class ProjectTypeAdminReportRestrictionTest < ActionDispatch::IntegrationTest
   test 'clone of admin_report_only project is not permission-denied for ADMIN_REPORT_EMAILS users' do
     email = "clone_admin_#{SecureRandom.hex(4)}@example.com"
     user = register_for_test_cleanup(
-      User.create!(email: email, password: 'password123')
+      User.create!(email: email, password: 'password1234')
     )
     ENV['ADMIN_REPORT_EMAILS'] = email
     version = Version.where('id >= 4').order(:id).first

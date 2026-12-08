@@ -61,7 +61,7 @@ class StorageUsageReportTest < TestBaseWithoutFixtures
 
   test 'enrich_user_dirs_with_email attaches email from user id label' do
     user = register_for_test_cleanup(
-      User.create!(email: "storage-report_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "storage-report_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     report = StorageUsageReport.new
     rows = [

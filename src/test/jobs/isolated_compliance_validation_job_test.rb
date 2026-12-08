@@ -29,7 +29,7 @@ class IsolatedComplianceValidationJobTest < TestBaseWithoutFixtures
     skip 'compliance_file_check upload type missing' if upload_type_id.blank?
 
     user = register_for_test_cleanup(
-      User.create!(email: "job_scc_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "job_scc_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     fu = Fu.create!(
       name: 'demo.loom',

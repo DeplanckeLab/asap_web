@@ -7,13 +7,13 @@ class ProjectTransferOwnershipTest < ActionDispatch::IntegrationTest
 
   setup do
     @owner = register_for_test_cleanup(
-      User.create!(email: "xfer_int_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "xfer_int_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @new_owner = register_for_test_cleanup(
-      User.create!(email: "xfer_new_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "xfer_new_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @other = register_for_test_cleanup(
-      User.create!(email: "xfer_oth_#{SecureRandom.hex(4)}@example.com", password: 'password123')
+      User.create!(email: "xfer_oth_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     @project = create_test_project!(user_id: @owner.id, name: 'Transfer integration')
     sign_in @owner

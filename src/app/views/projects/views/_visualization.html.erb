@@ -6221,13 +6221,15 @@ function searchGeneAutocomplete(query) {
 
   scored.sort(function(a, b) {
     if (a.rank !== b.rank) return a.rank - b.rank
+    if ((a.tieRank || 0) !== (b.tieRank || 0)) return (a.tieRank || 0) - (b.tieRank || 0)
     return String(a.label).localeCompare(String(b.label))
   })
 
+  // One suggestion per row: make.unique copies share an Ensembl ID, unknown genes all have "__unknown".
   var out = []
   var seen = {}
   for (var j = 0; j < scored.length; j++) {
-    var key = String(scored[j].ensemblId || '').toLowerCase()
+    var key = String(scored[j].stableId || '')
     if (!key || seen[key]) continue
     seen[key] = true
     out.push(scored[j])
@@ -6245,17 +6247,20 @@ function renderNewGeneSuggestions(kind, matches) {
     return
   }
   var html = ''
+  var geneMgr = getGeneManager()
   matches.forEach(function(gene) {
     var safeLabel = escapeHtml(gene.label)
     var safeEns = escapeHtml(gene.ensemblId)
     var safeStable = escapeHtml(gene.stableId)
+    var copyLabel = geneMgr && typeof geneMgr.geneCopyLabel === 'function' ? geneMgr.geneCopyLabel(gene) : ''
+    var copyNote = copyLabel ? ' <span style="font-weight:400;color:#6b7280;">(' + escapeHtml(copyLabel) + ')</span>' : ''
     var aliasNote = ''
-    if (gene.matchedAlias) {
+    if (gene.matchedAlias && gene.matchedAlias !== copyLabel) {
       aliasNote = '<div style="font-size:11px;color:#9ca3af;">matched via ' +
         escapeHtml(gene.matchSource || 'alias') + ': ' + escapeHtml(gene.matchedAlias) + '</div>'
     }
     html += '<div data-kind="' + kind + '" data-label="' + safeLabel + '" data-ensembl="' + safeEns + '" data-stable="' + safeStable + '" style="padding:8px 10px;cursor:pointer;border-bottom:1px solid #f3f4f6;">'
-    html += '<div style="font-size:12px;color:#111827;font-weight:500;">' + safeLabel + '</div>'
+    html += '<div style="font-size:12px;color:#111827;font-weight:500;">' + safeLabel + copyNote + '</div>'
     html += '<div style="font-size:11px;color:#6b7280;">' + safeEns + ' | Stable ID: ' + safeStable + '</div>'
     html += aliasNote
     html += '</div>'

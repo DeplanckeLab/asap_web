@@ -2,8 +2,14 @@
 
 # Builds visualization gene autocomplete payloads from loom row attrs, enriched with
 # gene DB alt_names / obsolete_alt_names for ranked client-side search.
+#
+# Accession and Gene are not unique per row (R make.unique copies "Flg", "Flg.1"
+# share Flg's Gene and Accession; unknown genes all have Accession "__unknown"),
+# so rows are keyed by _StableID and the file's own name (Original_Gene) is kept
+# in "original_genes" to find and tell the copies apart.
 class GeneAutocompleteBuilder
-  SCHEMA_VERSION = 3
+  # 4: adds "original_genes". Older caches are rebuilt by get_autocomplete_genes.
+  SCHEMA_VERSION = 4
   BATCH_SIZE = 5_000
 
   class << self
@@ -12,10 +18,11 @@ class GeneAutocompleteBuilder
         payload['schema_version'].to_i >= SCHEMA_VERSION &&
         payload['search'].is_a?(Array) &&
         payload['aliases'].is_a?(Hash) &&
-        payload['feature_names'].is_a?(Hash)
+        payload['feature_names'].is_a?(Hash) &&
+        payload['original_genes'].is_a?(Hash)
     end
 
-    def build(gene_values:, accession_values:, stable_values:, feature_name_values: nil, ensembl_release: nil, organism_id:, db_version:)
+    def build(gene_values:, accession_values:, stable_values:, feature_name_values: nil, original_gene_values: nil, ensembl_release: nil, organism_id:, db_version:)
       size = [
         Array(gene_values).length,
         Array(accession_values).length,
@@ -24,11 +31,14 @@ class GeneAutocompleteBuilder
 
       feature_names_list = Array(feature_name_values)
       has_feature_names = feature_names_list.length >= size
+      original_genes_list = Array(original_gene_values)
+      has_original_genes = original_genes_list.length >= size
 
       autocomplete_list = []
       h_indexes = {}
       accessions = []
       feature_names = {}
+      original_genes = {}
 
       size.times do |i|
         gene = gene_values[i].to_s.strip
@@ -44,6 +54,14 @@ class GeneAutocompleteBuilder
           fname = feature_names_list[i].to_s.strip
           feature_names[stable] = fname if fname.present?
         end
+
+        if has_original_genes
+          # Only names that add something: equal to Gene or Accession they are searchable already.
+          original = original_genes_list[i].to_s.strip
+          if original.present? && !original.casecmp?(gene) && !original.casecmp?(accession)
+            original_genes[stable] = original
+          end
+        end
       end
 
       {
@@ -56,6 +74,7 @@ class GeneAutocompleteBuilder
           db_version: db_version
         ),
         'feature_names' => feature_names,
+        'original_genes' => original_genes,
         'ensembl_release' => ensembl_release.to_i.positive? ? ensembl_release.to_i : nil
       }
     end

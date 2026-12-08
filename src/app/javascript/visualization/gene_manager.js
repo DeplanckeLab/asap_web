@@ -23,6 +23,10 @@ export class GeneManager {
     this.autocompleteData = null
     this.aliasesByEnsembl = {}
     this.featureNamesByStable = {}
+    this.originalGenesByStable = {} // Name in the uploaded file when it differs from Gene and Accession
+    this._parsedAutocompleteSource = null
+    this._parsedAutocompleteEntries = []
+    this._symbolRowCounts = new Map()
     this.ensemblRelease = null
     this.currentMatches = []
     this.selectedGene = null
@@ -1328,27 +1332,28 @@ export class GeneManager {
   }
 
   async replaceGenesFromGeneSet(geneEntries, options = {}) {
-    const normalizedGenes = Array.isArray(geneEntries)
-      ? geneEntries
-        .map((entry) => {
-          const stableRaw = entry?.stable_id ?? entry?.stableId
-          const stableId = String(stableRaw || '').trim()
-          if (!stableId) return null
-          const resolved = this.resolveGeneIdentity({
-            stableId,
-            symbol: entry?.symbol || entry?.name || '',
-            ensemblId: entry?.ensembl_id ?? entry?.ensemblId ?? ''
-          })
-          return {
-            stableId,
-            symbol: resolved.symbol || `Gene ${stableId}`,
-            ensemblId: resolved.ensemblId || '',
-            featureName: this.featureNameForStable(stableId),
-            query: resolved.symbol || resolved.ensemblId || String(stableId)
-          }
-        })
-        .filter((gene) => !!gene)
-      : []
+    // One card per row: two entries can name the same row (a gene set listing both a symbol
+    // and its alias, or an entry repeated), and duplicate cards share one stable id.
+    const normalizedGenes = []
+    const seenStableIds = new Set()
+    for (const entry of Array.isArray(geneEntries) ? geneEntries : []) {
+      const stableRaw = entry?.stable_id ?? entry?.stableId
+      const stableId = String(stableRaw || '').trim()
+      if (!stableId || seenStableIds.has(stableId)) continue
+      seenStableIds.add(stableId)
+      const resolved = this.resolveGeneIdentity({
+        stableId,
+        symbol: entry?.symbol || entry?.name || '',
+        ensemblId: entry?.ensembl_id ?? entry?.ensemblId ?? ''
+      })
+      normalizedGenes.push({
+        stableId,
+        symbol: resolved.symbol || `Gene ${stableId}`,
+        ensemblId: resolved.ensemblId || '',
+        featureName: this.featureNameForStable(stableId),
+        query: resolved.symbol || resolved.ensemblId || String(stableId)
+      })
+    }
 
     const maxGenes = this.getMaxGenePanelGenes()
     if (normalizedGenes.length > maxGenes) {
@@ -1627,6 +1632,7 @@ export class GeneManager {
       const extractedEntries = this.extractAutocompleteEntries(data)
       this.aliasesByEnsembl = this.extractAliasesByEnsembl(data)
       this.featureNamesByStable = this.extractFeatureNamesByStable(data)
+      this.originalGenesByStable = this.extractOriginalGenesByStable(data)
       this.ensemblRelease = data?.ensembl_release != null && data.ensembl_release !== ''
         ? Number(data.ensembl_release)
         : null
@@ -1652,6 +1658,7 @@ export class GeneManager {
       this.autocompleteData = []
       this.aliasesByEnsembl = {}
       this.featureNamesByStable = {}
+      this.originalGenesByStable = {}
       this.ensemblRelease = null
       this.totalGeneCount = 0
       this.updateGeneCountBadge()
@@ -1683,6 +1690,74 @@ export class GeneManager {
     const key = String(stableId || '').trim()
     if (!key) return ''
     return this.featureNamesByStable[key] || ''
+  }
+
+  // Payloads before schema 4 have no original_genes: they stay usable, without file names.
+  extractOriginalGenesByStable(data) {
+    const raw = data && data.original_genes
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out = {}
+    Object.keys(raw).forEach((stableId) => {
+      const key = String(stableId || '').trim()
+      const value = String(raw[stableId] || '').trim()
+      if (key && value) out[key] = value
+    })
+    return out
+  }
+
+  originalGeneForStable(stableId) {
+    const key = String(stableId || '').trim()
+    if (!key) return ''
+    return (this.originalGenesByStable && this.originalGenesByStable[key]) || ''
+  }
+
+  // Accession shared by every gene missing from the DB: never a gene identity.
+  isUnknownAccession(value) {
+    const v = String(value || '').trim().toLowerCase()
+    return !v || v === '__unknown'
+  }
+
+  // Parsed search lines, rebuilt only when autocompleteData is replaced.
+  getParsedAutocompleteEntries() {
+    const source = this.autocompleteData
+    if (this._parsedAutocompleteSource === source) return this._parsedAutocompleteEntries
+    const parsedEntries = []
+    const symbolCounts = new Map()
+    if (Array.isArray(source)) {
+      for (const entry of source) {
+        const parsed = this.parseAutocompleteEntry(entry)
+        if (!parsed) continue
+        parsedEntries.push(parsed)
+        const symbolKey = String(parsed.symbol || '').toLowerCase()
+        if (symbolKey) symbolCounts.set(symbolKey, (symbolCounts.get(symbolKey) || 0) + 1)
+      }
+    }
+    this._parsedAutocompleteSource = source
+    this._parsedAutocompleteEntries = parsedEntries
+    this._symbolRowCounts = symbolCounts
+    return parsedEntries
+  }
+
+  escapeGeneText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+  }
+
+  // Name to show next to a symbol that several rows share (R make.unique copies "Flg", "Flg.1"),
+  // so the copies can be told apart. Empty when the symbol is unique or the file name adds nothing.
+  geneCopyLabel(gene = {}) {
+    const stableId = String(gene.stableId || gene.stable_id || '').trim()
+    const symbol = String(gene.symbol || '').trim()
+    if (!stableId || !symbol) return ''
+    this.getParsedAutocompleteEntries()
+    if ((this._symbolRowCounts.get(symbol.toLowerCase()) || 0) < 2) return ''
+    const original = this.originalGeneForStable(stableId)
+    if (!original || original.toLowerCase() === symbol.toLowerCase()) return ''
+    return original
   }
 
   extractAliasesByEnsembl(data) {
@@ -1775,8 +1850,11 @@ export class GeneManager {
     return { symbol, ensemblId, stableId }
   }
 
-  // Rank: latest name (0-2) < ensembl id (3-4) < alt (5-6) < obsolete (7-8).
-  // Within a source, exact < prefix < substring.
+  // Rank: latest name (0) < name in the uploaded file (1) < ensembl id (3) < alt (5) < obsolete (7);
+  // within a source, exact < case-insensitive (+0.25) < prefix (+0.5) < substring (+0.75).
+  // "__unknown" (every gene missing from the DB) is not matched as an Accession.
+  // tieRank puts first, among rows sharing a symbol, the row whose own file name is the
+  // query ("Flg" before its make.unique copies "Flg.1", "Flg.2").
   scoreGeneMatch(parsed, searchTerm, searchLower) {
     if (!parsed) return null
 
@@ -1784,6 +1862,8 @@ export class GeneManager {
     const ensemblId = String(parsed.ensemblId || '')
     const symbolLower = symbol.toLowerCase()
     const ensemblLower = ensemblId.toLowerCase()
+    const hasAccession = !this.isUnknownAccession(ensemblId)
+    const originalGene = this.originalGeneForStable(parsed.stableId)
 
     const scoreText = (text, textLower, base) => {
       if (!text) return null
@@ -1795,28 +1875,47 @@ export class GeneManager {
     }
 
     let best = scoreText(symbol, symbolLower, 0)
-    const ensemblHit = scoreText(ensemblId, ensemblLower, 3)
-    if (ensemblHit && (!best || ensemblHit.rank < best.rank)) {
-      best = { ...ensemblHit, matchedAlias: null }
+    const originalHit = scoreText(originalGene, originalGene.toLowerCase(), 1)
+    if (originalHit && (!best || originalHit.rank < best.rank)) {
+      best = { ...originalHit, matchSource: 'file name' }
     }
 
-    const aliases = this.aliasesForEnsembl(ensemblId)
-    for (const alt of aliases.alt) {
-      const hit = scoreText(alt, alt.toLowerCase(), 5)
-      if (hit && (!best || hit.rank < best.rank)) best = { ...hit, matchSource: 'alt' }
-    }
-    for (const obsolete of aliases.obsolete) {
-      const hit = scoreText(obsolete, obsolete.toLowerCase(), 7)
-      if (hit && (!best || hit.rank < best.rank)) best = { ...hit, matchSource: 'obsolete' }
+    if (hasAccession) {
+      const ensemblHit = scoreText(ensemblId, ensemblLower, 3)
+      if (ensemblHit && (!best || ensemblHit.rank < best.rank)) {
+        best = { ...ensemblHit, matchedAlias: null, accessionMatch: true }
+      }
+
+      const aliases = this.aliasesForEnsembl(ensemblId)
+      for (const alt of aliases.alt) {
+        const hit = scoreText(alt, alt.toLowerCase(), 5)
+        if (hit && (!best || hit.rank < best.rank)) best = { ...hit, matchSource: 'alt', accessionMatch: true }
+      }
+      for (const obsolete of aliases.obsolete) {
+        const hit = scoreText(obsolete, obsolete.toLowerCase(), 7)
+        if (hit && (!best || hit.rank < best.rank)) best = { ...hit, matchSource: 'obsolete', accessionMatch: true }
+      }
     }
 
     if (!best) return null
+    const fileName = originalGene || symbol
+    const tieRank = fileName === searchTerm ? 0 : (fileName.toLowerCase() === searchLower ? 0.5 : 1)
     return {
       ...parsed,
+      originalGene,
       rank: best.rank,
+      tieRank,
+      // Matched through the Accession or a DB alias of it: every row with that Accession is the same gene.
+      accessionMatch: !!best.accessionMatch,
       matchSource: best.matchSource || 'name',
       matchedAlias: best.matchedAlias && best.matchedAlias !== symbol ? best.matchedAlias : null
     }
+  }
+
+  compareGeneMatches(a, b) {
+    if (a.rank !== b.rank) return a.rank - b.rank
+    if ((a.tieRank || 0) !== (b.tieRank || 0)) return (a.tieRank || 0) - (b.tieRank || 0)
+    return String(a.symbol).localeCompare(String(b.symbol))
   }
 
   handleInput(query) {
@@ -1833,21 +1932,18 @@ export class GeneManager {
     const searchTerm = query.trim()
     const searchLower = searchTerm.toLowerCase()
     const scored = []
-    for (const entry of this.autocompleteData) {
-      const parsed = this.parseAutocompleteEntry(entry)
+    for (const parsed of this.getParsedAutocompleteEntries()) {
       const match = this.scoreGeneMatch(parsed, searchTerm, searchLower)
       if (match) scored.push(match)
     }
 
-    scored.sort((a, b) => {
-      if (a.rank !== b.rank) return a.rank - b.rank
-      return String(a.symbol).localeCompare(String(b.symbol))
-    })
+    scored.sort((a, b) => this.compareGeneMatches(a, b))
 
+    // One entry per row: rows sharing an Accession (make.unique copies) or "__unknown" are different genes here.
     const seen = new Set()
     this.currentMatches = []
     for (const item of scored) {
-      const key = String(item.ensemblId || '').toLowerCase()
+      const key = String(item.stableId || '')
       if (!key || seen.has(key)) continue
       seen.add(key)
       this.currentMatches.push(item)
@@ -1874,13 +1970,17 @@ export class GeneManager {
 
     this.currentMatches.forEach((parsed, index) => {
       const { symbol: geneSymbol, ensemblId, stableId, matchedAlias, matchSource } = parsed
-      const aliasLine = matchedAlias
+      const copyLabel = this.geneCopyLabel(parsed)
+      const copyHtml = copyLabel
+        ? ` <span style="font-weight: 400; color: #6b7280;">(${this.escapeGeneText(copyLabel)})</span>`
+        : ''
+      const aliasLine = matchedAlias && !(copyLabel && matchedAlias === copyLabel)
         ? `<div style="font-size: 11px; color: #9ca3af; margin-top: 2px;">matched via ${matchSource || 'alias'}: ${matchedAlias}</div>`
         : ''
       const item = document.createElement('div')
       item.style.cssText = 'padding: 10px 12px; cursor: pointer; border-bottom: 1px solid #f3f4f6; transition: background-color 0.15s;'
       item.innerHTML = `
-        <div style="font-weight: 500; color: #111827; font-size: 14px;">${geneSymbol}</div>
+        <div style="font-weight: 500; color: #111827; font-size: 14px;">${geneSymbol}${copyHtml}</div>
         <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">${ensemblId} | Stable ID: ${stableId}</div>
         ${aliasLine}
       `
@@ -2138,34 +2238,43 @@ export class GeneManager {
       return null
     }
 
-    const matched = this.findGeneInAutocomplete(query.trim())
-    if (matched) {
-      // Check if already in tags
-      const existingIndex = this.geneTags.findIndex(g => String(g.stableId) === String(matched.stableId))
-      if (existingIndex === -1) {
-        const maxGenes = this.getMaxGenePanelGenes()
-        if (this.geneTags.length >= maxGenes) {
-          return { found: false, limitReached: true, query: query.trim() }
-        }
+    // A gene can have several rows (make.unique copies share its Ensembl ID): add each of them once.
+    const matches = this.findAllGenesInAutocomplete(query.trim())
+    if (matches.length > 0) {
+      const toAdd = matches.filter((gene) => !this.geneTags.some((g) => String(g.stableId) === String(gene.stableId)))
+      if (toAdd.length === 0) {
+        return { found: true, gene: matches[0], genes: [], duplicate: true }
+      }
+      const maxGenes = this.getMaxGenePanelGenes()
+      if (this.geneTags.length >= maxGenes) {
+        return { found: false, limitReached: true, query: query.trim() }
+      }
 
-        this.beginGeneListHistoryBatch()
-        try {
-          this.geneTags.push(matched)
+      const added = []
+      let limitReached = false
+      this.beginGeneListHistoryBatch()
+      try {
+        // Only add the new genes instead of re-rendering all genes
+        // This preserves the state of existing genes (filter icons, expansion, etc.)
+        const resultsDiv = document.getElementById('gene-expression-results')
+        for (const gene of toAdd) {
+          if (this.geneTags.length >= maxGenes) {
+            limitReached = true
+            break
+          }
+          this.geneTags.push(gene)
+          added.push(gene)
           // Update badge when gene is added
           this.updateGeneCountBadge()
-          // Only add the new gene instead of re-rendering all genes
-          // This preserves the state of existing genes (filter icons, expansion, etc.)
-          const resultsDiv = document.getElementById('gene-expression-results')
           if (resultsDiv) {
-            this.displayBulkGene(matched, resultsDiv)
-            this.loadGeneExpressionData(matched, resultsDiv)
+            this.displayBulkGene(gene, resultsDiv)
+            this.loadGeneExpressionData(gene, resultsDiv)
           }
-        } finally {
-          this.endGeneListHistoryBatch()
         }
-        return { found: true, gene: matched }
+      } finally {
+        this.endGeneListHistoryBatch()
       }
-      return { found: true, gene: matched, duplicate: true }
+      return { found: true, gene: added[0], genes: added, limitReached }
     } else {
       // Gene not found
       if (trackNotFound && !this.notFoundQueries.includes(query.trim())) {
@@ -2217,6 +2326,11 @@ export class GeneManager {
               foundCount.duplicates++
             } else {
               foundCount.count++
+            }
+            // Only part of the gene's rows fitted in the panel.
+            if (result.limitReached) {
+              limitReached = true
+              break
             }
           } else if (result.limitReached) {
             limitReached = true
@@ -2795,33 +2909,94 @@ export class GeneManager {
     return [...new Set(genes)]
   }
 
+  // Best single row for a query. Among rows sharing a symbol, the row whose own file name is the
+  // query wins ("Flg" over its copies). Callers that add genes should use findAllGenesInAutocomplete.
   findGeneInAutocomplete(query) {
     if (!this.autocompleteData || this.autocompleteData.length === 0) {
       return null
     }
 
-    const searchTerm = query.trim()
+    const searchTerm = String(query || '').trim()
     if (!searchTerm) return null
     const searchLower = searchTerm.toLowerCase()
 
     let best = null
-    for (const entry of this.autocompleteData) {
-      const parsed = this.parseAutocompleteEntry(entry)
+    for (const parsed of this.getParsedAutocompleteEntries()) {
       const match = this.scoreGeneMatch(parsed, searchTerm, searchLower)
       if (!match) continue
-      if (!best || match.rank < best.rank) best = match
+      if (!best || this.compareGeneMatches(match, best) < 0) best = match
     }
 
     if (!best) return null
+    return this.geneFromAutocompleteMatch(best, query)
+  }
+
+  geneFromAutocompleteMatch(match, query) {
     return {
-      symbol: best.symbol,
-      ensemblId: best.ensemblId,
-      stableId: best.stableId,
-      featureName: this.featureNameForStable(best.stableId),
+      symbol: match.symbol,
+      ensemblId: match.ensemblId,
+      stableId: match.stableId,
+      featureName: this.featureNameForStable(match.stableId),
       originalQuery: query,
-      matchSource: best.matchSource,
-      matchedAlias: best.matchedAlias
+      matchSource: match.matchSource,
+      matchedAlias: match.matchedAlias
     }
+  }
+
+  // Every row a typed or pasted gene names, as gene sets resolve members: an Ensembl ID gives all
+  // rows with that Accession (make.unique copies share it), a name all rows whose Gene or file name
+  // equals it (case-insensitive). Otherwise the best partial or alias match, widened to the rows
+  // sharing its Accession when it matched through the Accession or a DB alias. "__unknown" is
+  // never an Accession key. Rows come in panel order: the one named exactly first, then loom order.
+  findAllGenesInAutocomplete(query) {
+    if (!this.autocompleteData || this.autocompleteData.length === 0) return []
+    const searchTerm = String(query || '').trim()
+    if (!searchTerm) return []
+    const searchLower = searchTerm.toLowerCase()
+    const entries = this.getParsedAutocompleteEntries()
+
+    const accessionKey = this.isEnsemblLikeId(searchTerm) ? searchLower.replace(/\.\d+$/, '') : searchLower
+    const rowsWithAccession = (key) => (this.isUnknownAccession(key)
+      ? []
+      : entries.filter((parsed) => String(parsed.ensemblId || '').toLowerCase() === key))
+
+    let rows = rowsWithAccession(accessionKey)
+    if (rows.length === 0) {
+      rows = entries.filter((parsed) => String(parsed.symbol || '').toLowerCase() === searchLower ||
+        this.originalGeneForStable(parsed.stableId).toLowerCase() === searchLower)
+    }
+    if (rows.length === 0) {
+      let best = null
+      for (const parsed of entries) {
+        const match = this.scoreGeneMatch(parsed, searchTerm, searchLower)
+        if (!match) continue
+        if (!best || this.compareGeneMatches(match, best) < 0) best = match
+      }
+      if (!best) return []
+      rows = best.accessionMatch ? rowsWithAccession(String(best.ensemblId || '').toLowerCase()) : []
+      if (rows.length === 0) rows = [best]
+    }
+
+    const seen = new Set()
+    const ordered = rows
+      .map((parsed, index) => ({ parsed, index, match: this.scoreGeneMatch(parsed, searchTerm, searchLower) }))
+      .sort((a, b) => {
+        const ta = a.match ? a.match.tieRank : 1
+        const tb = b.match ? b.match.tieRank : 1
+        if (ta !== tb) return ta - tb
+        const na = Number(a.parsed.stableId)
+        const nb = Number(b.parsed.stableId)
+        if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb
+        return a.index - b.index
+      })
+    const out = []
+    for (const { parsed, match } of ordered) {
+      const key = String(parsed.stableId || '')
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      out.push(this.geneFromAutocompleteMatch(match || parsed, query))
+    }
+    return out
   }
 
   async processBulkGenes() {
@@ -2866,10 +3041,16 @@ export class GeneManager {
     this.processedGenes = []
     this.notFoundGenes = []
     
+    const seenStableIds = new Set()
     for (const query of geneQueries) {
-      const matched = this.findGeneInAutocomplete(query)
-      if (matched) {
-        this.processedGenes.push(matched)
+      const matches = this.findAllGenesInAutocomplete(query)
+      if (matches.length > 0) {
+        matches.forEach((gene) => {
+          const key = String(gene.stableId)
+          if (seenStableIds.has(key)) return
+          seenStableIds.add(key)
+          this.processedGenes.push(gene)
+        })
       } else {
         this.notFoundGenes.push(query)
       }
@@ -2948,6 +3129,9 @@ export class GeneManager {
     
     // Build gene name display: symbol + Ensembl ID + (stable ID if admin)
     const stableIdDisplay = this.isAdmin ? ` (${gene.stableId})` : ''
+    // Copies sharing a symbol show their name in the uploaded file ("Flg (Flg.1)").
+    const copyLabel = this.geneCopyLabel(gene)
+    const copyLabelText = copyLabel ? ` (${this.escapeGeneText(copyLabel)})` : ''
     const geneIdStr = String(gene.stableId)
     const { baseKey: baseMetadataId, layerKey: layerMetadataId } = this.getGeneMetadataKeys(geneIdStr, this.currentMatrixAnnotId)
     const geneIdNum = parseInt(geneIdStr)
@@ -2978,8 +3162,8 @@ export class GeneManager {
         </div>
         <!-- Content -->
         <div style="flex: 1; min-width: 0; margin-right: 8px;">
-          <div style="font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${gene.symbol} ${gene.ensemblId}${stableIdDisplay}">
-            ${gene.symbol}
+          <div style="font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${gene.symbol}${copyLabelText} ${gene.ensemblId}${stableIdDisplay}">
+            ${gene.symbol}${copyLabelText ? `<span style="font-weight: 400; color: #6b7280;">${copyLabelText}</span>` : ''}
             <span style="font-size: 13px; font-weight: 400; color: #6b7280; margin-left: 8px; font-family: monospace;">${gene.ensemblId}</span>
             ${stableIdDisplay ? `<span style="font-size: 13px; font-weight: 400; color: #9ca3af; margin-left: 4px;">${stableIdDisplay}</span>` : ''}
           </div>

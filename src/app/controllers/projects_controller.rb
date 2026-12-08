@@ -5946,13 +5946,15 @@ class ProjectsController < ApplicationController
   # GET /projects/1/get_autocomplete_genes?loom_file=...
   # Payload:
   # {
-  #   "schema_version": 3,
+  #   "schema_version": 4,
   #   "search": ["Gene ENSID {stable}", ...],
   #   "h_indexes": { "stable" => idx, ... },
   #   "aliases": { "ENSID" => { "alt" => [...], "obsolete" => [...] }, ... },
   #   "feature_names": { "stable" => "release symbol", ... },
+  #   "original_genes": { "stable" => "name in the uploaded file", ... },
   #   "ensembl_release": 101
   # }
+  # Gene and ENSID repeat across rows (make.unique copies, "__unknown"); the stable id is the row key.
   def get_autocomplete_genes
     user_data_dir = ENV["USER_DATA_DIR"] || Rails.root.join('storage', 'user_data').to_s
     project_dir = Pathname.new(user_data_dir) + @project.user_id.to_s + @project.key
@@ -5969,6 +5971,7 @@ class ProjectsController < ApplicationController
       h_indexes: {},
       aliases: {},
       feature_names: {},
+      original_genes: {},
       ensembl_release: nil
     }
 
@@ -6000,12 +6003,13 @@ class ProjectsController < ApplicationController
     begin
       vectors = H5DataService.get_metadata_vectors(
         loom_path.to_s,
-        %w[/row_attrs/Gene /row_attrs/Accession /row_attrs/_StableID /row_attrs/feature_name]
+        %w[/row_attrs/Gene /row_attrs/Accession /row_attrs/_StableID /row_attrs/feature_name /row_attrs/Original_Gene]
       )
       gene_values = vectors['/row_attrs/Gene'] || []
       accession_values = vectors['/row_attrs/Accession'] || []
       stable_values = vectors['/row_attrs/_StableID'] || []
       feature_name_values = vectors['/row_attrs/feature_name']
+      original_gene_values = vectors['/row_attrs/Original_Gene']
     rescue => e
       Rails.logger.error("get_autocomplete_genes: failed to extract row attrs from #{loom_path}: #{e.message}")
       render json: empty_payload
@@ -6043,6 +6047,7 @@ class ProjectsController < ApplicationController
       accession_values: accession_values,
       stable_values: stable_values,
       feature_name_values: feature_name_values,
+      original_gene_values: original_gene_values,
       ensembl_release: ensembl_release,
       organism_id: @project.organism_id,
       db_version: db_version

@@ -8,7 +8,11 @@ module Basic
   ASAP_AUTO_CLA_SOURCE_ID = 3
   # Manual annotations submitted from the visualization annotation popup.
   MANUAL_CLA_SOURCE_ID = 1
-  DE_OUTPUT_TXT_LAYOUT_IDENTITY = 'gene_identity_from_matrix_v1'
+  # v2: Gene index comes from the stable_id column, or from an Accession / gene name held by a single loom row;
+  # v1 files (first row per Accession) are rebuilt.
+  DE_OUTPUT_TXT_LAYOUT_IDENTITY = 'gene_identity_from_matrix_v2'
+  # Accession ASAP writes for genes missing from the gene DB: never a gene id, never an Ensembl link.
+  UNKNOWN_ACCESSION = '__unknown'
   # Fixed gene-list TSV columns written by run_de_filter / shown in DE gene tables.
   # Legacy matrices stop after Avg group2 (10 cols). v8+ may append Tau and Specificity (12 cols).
   DE_GENE_LIST_FIELD_NAMES = [
@@ -1996,19 +2000,22 @@ module Basic
       m && m[:logfc].zero? && m[:p_value] == 1 && m[:fdr] == 2 && m[:avg1] == 3 && m[:avg2] == 4
     end
 
+    # stable_id (/row_attrs/_StableID, written by the DE tools after gene_name) is the row key; ensembl / gene
+    # are kept for display and as a fallback for older tables.
     def de_identity_column_indices_from_header_names(headers)
-      return { ensembl: nil, gene: nil } unless headers.is_a?(Array) && headers.any?
+      return { ensembl: nil, gene: nil, stable_id: nil } unless headers.is_a?(Array) && headers.any?
 
       nh = headers.map { |h| de_normalize_de_header_label(h) }
       ensembl = nh.index do |x|
         compact = x.tr(' .', '_')
-        x.include?('ensembl') || %w[accession gene_id geneid stable_id].include?(compact)
+        x.include?('ensembl') || %w[accession gene_id geneid].include?(compact)
       end
       gene = nh.index do |x|
         compact = x.tr(' .', '_')
         %w[gene_name genename gene symbol].include?(compact)
       end
-      { ensembl: ensembl, gene: gene }
+      stable_id = nh.index { |x| %w[stable_id stableid].include?(x.tr(' .', '_')) }
+      { ensembl: ensembl, gene: gene, stable_id: stable_id }
     end
 
     def de_metric_source_indices_for_extract_metadata(annot, n_value_cols, headers_override: nil)
@@ -2047,6 +2054,9 @@ module Basic
     # When headers are missing/unusable: never use "last 5 columns" if Tau/Specificity
     # may be present (n>=8). That fallback was correct for identity+5 metrics (n==7) but
     # broke gene counts after Tau/Specificity made pairwise matrices n==9.
+    # Tables with a stable_id column (after gene_name) always carry headers. Their pairwise layouts
+    # (n==8 bulk / de.db, n==10 with Tau/Specificity) put the metrics where the n==8 / n==10 rule
+    # below expects them; FindAllMarkers with stable_id is n==11.
     def de_metric_fallback_indices_without_headers(n)
       n = n.to_i
       return { indices: [0, 1, 2, 3, 4], sort_idx: 0, extra_indices: [] } if n <= 5
@@ -2058,9 +2068,15 @@ module Basic
       end
 
       # v8 FindAllMarkers: compared group, ensembl, gene, 5 metrics [, tau, specificity]
+      # (same indices: pairwise ensembl, gene, stable_id, 5 metrics [, tau, specificity])
       if n == 8 || n == 10
         extras = n == 10 ? [8, 9] : []
         return { indices: [3, 4, 5, 6, 7], sort_idx: 3, extra_indices: extras }
+      end
+
+      # v8 FindAllMarkers with stable_id: compared group, ensembl, gene, stable_id, 5 metrics, tau, specificity
+      if n == 11
+        return { indices: [4, 5, 6, 7, 8], sort_idx: 4, extra_indices: [9, 10] }
       end
 
       # Legacy only: last five columns are the classic metrics (safe when no trailing extras).
@@ -2076,15 +2092,21 @@ module Basic
       raw = de_identity_column_indices_from_header_names(headers)
       ens = raw[:ensembl] ? raw[:ensembl] + prefix : nil
       gene = raw[:gene] ? raw[:gene] + prefix : nil
+      sid = raw[:stable_id] ? raw[:stable_id] + prefix : nil
       ens = nil if ens && ens >= n
       gene = nil if gene && gene >= n
-      { ensembl: ens, gene: gene }
+      sid = nil if sid && sid >= n
+      { ensembl: ens, gene: gene, stable_id: sid }
+    end
+
+    def de_identity_columns_present?(identity_idxs)
+      !!(identity_idxs[:ensembl] || identity_idxs[:gene] || identity_idxs[:stable_id])
     end
 
     def de_matrix_has_gene_identity_columns?(annot, n_value_cols: nil, headers_override: nil)
       n = n_value_cols.nil? ? 64 : n_value_cols.to_i
       idc = de_identity_column_indices_for_extract_metadata(annot, n, headers_override: headers_override)
-      !idc[:ensembl].nil? || !idc[:gene].nil?
+      de_identity_columns_present?(idc)
     end
 
     def de_output_txt_layout_path(output_txt)
@@ -2191,52 +2213,144 @@ module Basic
       de_ensure_annot_headers_json!(annot, headers)
     end
 
+    # Blank, NA and "__unknown" identify no gene.
+    def de_blank_identity_value?(value)
+      s = value.to_s.strip
+      s.empty? || s.casecmp('na').zero? || s.casecmp(UNKNOWN_ACCESSION).zero?
+    end
+
+    # Ensembl id fit to show or link, nil for blank / NA / "__unknown".
+    def de_real_ensembl_id(value)
+      de_blank_identity_value?(value) ? nil : value.to_s.strip
+    end
+
+    # _StableID as text: h5py / JSON / ExtractMetadata may give 12, "12" or 12.0.
+    def de_normalize_stable_id(value)
+      return nil if value.nil?
+      if value.is_a?(Numeric)
+        return nil if value.is_a?(Float) && !value.finite?
+        return value == value.to_i ? value.to_i.to_s : value.to_s
+      end
+
+      s = value.to_s.strip
+      return nil if s.empty? || s.casecmp('na').zero?
+
+      s.match?(/\A-?\d+\.0+\z/) ? s.sub(/\.0+\z/, '') : s
+    end
+
+    # value -> loom row index, only for values held by exactly one row. Accession is not unique in a
+    # project loom (R make.unique copies Flg, Flg.1 share Flg's Accession and Gene; genes missing from
+    # the DB are all "__unknown"): taking the first row would send every copy to that row.
     def de_index_lookup_from_vector(vec)
       h = {}
+      repeated = {}
       Array(vec).each_with_index do |v, i|
         key = v.to_s.strip
-        next if key.empty? || key.casecmp('na').zero?
-        h[key] = i unless h.key?(key)
+        next if de_blank_identity_value?(key)
+
+        if h.key?(key)
+          repeated[key] = true
+        else
+          h[key] = i
+        end
       end
+      repeated.each_key { |k| h.delete(k) }
       h
     end
 
-    def de_loom_gene_index_for_matrix_row(i, identity_idxs, vals, ensembl_to_idx, gene_to_idx, loom_n)
-      has_id = identity_idxs[:ensembl] || identity_idxs[:gene]
-      unless has_id
+    # gene name -> loom row index when exactly one row has that name as Gene or Original_Gene
+    # (fallback for DE tables without stable_id, e.g. "__unknown" rows).
+    def de_unique_gene_name_lookup(gene_names, original_genes = nil)
+      rows = {}
+      [gene_names, original_genes].each do |vec|
+        Array(vec).each_with_index do |v, i|
+          key = v.to_s.strip
+          next if de_blank_identity_value?(key)
+
+          (rows[key] ||= []) << i
+        end
+      end
+      rows.each_with_object({}) do |(key, idxs), out|
+        uniq = idxs.uniq
+        out[key] = uniq.first if uniq.size == 1
+      end
+    end
+
+    # _StableID -> loom row index.
+    def de_stable_id_lookup_from_vector(vec)
+      h = {}
+      repeated = {}
+      Array(vec).each_with_index do |v, i|
+        key = de_normalize_stable_id(v)
+        next if key.nil?
+
+        if h.key?(key)
+          repeated[key] = true
+        else
+          h[key] = i
+        end
+      end
+      repeated.each_key { |k| h.delete(k) }
+      h
+    end
+
+    # /row_attrs/_StableID and /row_attrs/Original_Gene of a loom; {} when unreadable (DE rows then map
+    # through unique Accession / Gene values only).
+    def de_loom_stable_and_original_vectors(loom_file)
+      vecs = H5DataService.get_metadata_vectors(loom_file.to_s, ['/row_attrs/_StableID', '/row_attrs/Original_Gene'])
+      { stable_ids: vecs['/row_attrs/_StableID'], original_genes: vecs['/row_attrs/Original_Gene'] }
+    rescue StandardError => e
+      Rails.logger.warn("[de_loom_stable_and_original_vectors] #{loom_file}: #{e.class}: #{e.message}")
+      {}
+    end
+
+    # Loom row of DE matrix row i: its stable_id when the table has one, else its Accession, else its gene
+    # name, each only when held by a single loom row (the lookups drop repeated values). nil = unresolved.
+    def de_loom_gene_index_for_matrix_row(i, identity_idxs, vals, ensembl_to_idx, gene_to_idx, loom_n, stable_to_idx: nil)
+      unless de_identity_columns_present?(identity_idxs)
         return i if loom_n.to_i <= 0 || i < loom_n.to_i
 
         return nil
       end
 
-      if identity_idxs[:ensembl]
-        col = vals[identity_idxs[:ensembl]]
+      if identity_idxs[:stable_id] && stable_to_idx
+        col = vals[identity_idxs[:stable_id]]
         if col.is_a?(Array)
-          key = col[i].to_s.strip
-          found = ensembl_to_idx[key] if key != '' && key.casecmp('na') != 0
+          key = de_normalize_stable_id(col[i])
+          found = stable_to_idx[key] if key
           return found unless found.nil?
         end
       end
-      if identity_idxs[:gene]
+      if identity_idxs[:ensembl] && ensembl_to_idx
+        col = vals[identity_idxs[:ensembl]]
+        if col.is_a?(Array)
+          key = col[i].to_s.strip
+          found = ensembl_to_idx[key] unless de_blank_identity_value?(key)
+          return found unless found.nil?
+        end
+      end
+      if identity_idxs[:gene] && gene_to_idx
         col = vals[identity_idxs[:gene]]
         if col.is_a?(Array)
           key = col[i].to_s.strip
-          found = gene_to_idx[key] if key != '' && key.casecmp('na') != 0
+          found = gene_to_idx[key] unless de_blank_identity_value?(key)
           return found unless found.nil?
         end
       end
       nil
     end
 
-    def de_output_txt_line_for_matrix_row(i, vals, metric_idxs, identity_idxs, ensembl_ids, gene_names, h_genes, ensembl_to_idx, gene_to_idx, loom_n, extra_metric_idxs: [])
-      loom_i = de_loom_gene_index_for_matrix_row(i, identity_idxs, vals, ensembl_to_idx, gene_to_idx, loom_n)
-      return nil if loom_i.nil?
+    # One output.txt line. A row whose loom row cannot be resolved (repeated Accession / gene name in a table
+    # without stable_id) keeps its statistics with an empty Gene index rather than another row's index.
+    def de_output_txt_line_for_matrix_row(i, vals, metric_idxs, identity_idxs, ensembl_ids, gene_names, h_genes, ensembl_to_idx, gene_to_idx, loom_n, extra_metric_idxs: [], stable_to_idx: nil)
+      loom_i = de_loom_gene_index_for_matrix_row(i, identity_idxs, vals, ensembl_to_idx, gene_to_idx, loom_n, stable_to_idx: stable_to_idx)
+      # Positional rows past the loom, or loom vectors that could not be read: drop (the file is rebuilt later).
+      return nil if loom_i.nil? && (!de_identity_columns_present?(identity_idxs) || (loom_n.to_i <= 0 && stable_to_idx.blank?))
 
       ens_from_matrix = nil
       if identity_idxs[:ensembl]
         col = vals[identity_idxs[:ensembl]]
-        ens_from_matrix = col[i].to_s.strip if col.is_a?(Array)
-        ens_from_matrix = nil if ens_from_matrix.blank? || ens_from_matrix.casecmp('na').zero?
+        ens_from_matrix = de_real_ensembl_id(col[i]) if col.is_a?(Array)
       end
       gene_from_matrix = nil
       if identity_idxs[:gene]
@@ -2245,11 +2359,11 @@ module Basic
         gene_from_matrix = nil if gene_from_matrix.blank? || gene_from_matrix.casecmp('na').zero?
       end
 
-      ens = ens_from_matrix.presence || (ensembl_ids && ensembl_ids[loom_i]).to_s.presence
+      ens = ens_from_matrix || (loom_i && ensembl_ids ? de_real_ensembl_id(ensembl_ids[loom_i]) : nil)
       if ens && h_genes && (g = h_genes[ens])
         details = [loom_i, g.ensembl_id, g.name, g.alt_names, g.description]
       else
-        gname = gene_from_matrix.presence || (gene_names && gene_names[loom_i])
+        gname = gene_from_matrix.presence || (loom_i && gene_names ? gene_names[loom_i] : nil)
         details = [loom_i, ens, gname, nil, nil]
       end
       all_metric_idxs = Array(metric_idxs) + Array(extra_metric_idxs)
@@ -2258,6 +2372,82 @@ module Basic
         de_format_output_txt_metric_value(raw, slot)
       end
       (details + metric_cells).join("\t")
+    end
+
+    # Loom (path relative to the project dir) whose rows column 0 of a DE gene list's output.txt indexes.
+    def de_gene_list_loom_relative_filepath(run, de_annot_id)
+      return nil unless run
+
+      rid = run.id.to_i
+      if de_annot_id.to_i.positive?
+        cand = Annot.find_by(id: de_annot_id.to_i)
+        m = cand && de_attrs_de_output_matrix_match(cand.name)
+        if cand && (de_attrs_de_output_match_for_run_id?(m, rid, annot: cand) || cand.run_id.to_i == rid)
+          return cand.filepath if cand.filepath.present?
+        end
+      end
+      de_run_loom_relative_filepath(run) ||
+        Annot.where(run_id: rid).where.not(filepath: [nil, '']).pick(:filepath)
+    end
+
+    # False for an output.txt whose Gene index came from the v1 lookup (first loom row per Accession).
+    def de_output_txt_gene_index_trusted?(output_txt)
+      layout = de_output_txt_layout_path(output_txt)
+      return true unless File.exist?(layout.to_s)
+
+      File.read(layout.to_s).to_s.strip == DE_OUTPUT_TXT_LAYOUT_IDENTITY
+    end
+
+    # _StableID (text, nil when blank) per loom row for a DE gene list; nil when unreadable, or when
+    # output_txt is given and its Gene index predates the stable_id-aware lookup.
+    def de_gene_list_loom_stable_ids(project_dir, run, de_annot_id, output_txt: nil)
+      return nil if output_txt && !de_output_txt_gene_index_trusted?(output_txt)
+
+      rel = de_gene_list_loom_relative_filepath(run, de_annot_id)
+      return nil if rel.blank?
+
+      base = project_dir.is_a?(Pathname) ? project_dir : Pathname.new(project_dir.to_s)
+      loom_file = base + rel
+      return nil unless File.exist?(loom_file.to_s)
+
+      vec = H5DataService.get_metadata_vectors(loom_file.to_s, ['/row_attrs/_StableID'])['/row_attrs/_StableID']
+      vec.is_a?(Array) ? vec.map { |v| de_normalize_stable_id(v) } : nil
+    rescue StandardError => e
+      Rails.logger.warn("[de_gene_list_loom_stable_ids] run_id=#{run&.id} annot_id=#{de_annot_id}: #{e.class}: #{e.message}")
+      nil
+    end
+
+    # Stable id of an output.txt row from its Gene index cell (nil when unresolved).
+    def de_gene_list_row_stable_id(loom_stable_ids, gene_index_cell)
+      return nil unless loom_stable_ids.is_a?(Array)
+
+      gi = Integer(gene_index_cell.to_s.strip, exception: false)
+      return nil if gi.nil? || gi.negative? || gi >= loom_stable_ids.size
+
+      loom_stable_ids[gi]
+    end
+
+    # Gene-set entries for the output.txt lines kept by the DE filter (h_filtered: line index => true).
+    # stable_id (loom _StableID via the Gene index) is the only key that tells R copies (Flg, Flg.1) and
+    # "__unknown" genes apart; "__unknown" is stored as an empty ensembl_id. One entry per stable id, or per
+    # ensembl id + symbol when the row has none.
+    def de_gene_set_genes_from_output_txt_lines(lines, h_filtered, loom_stable_ids)
+      genes = []
+      seen = {}
+      Array(lines).each_with_index do |line, i|
+        next unless h_filtered[i]
+
+        cols = line.chomp.split("\t")
+        ensembl_id = de_real_ensembl_id(cols[1]).to_s
+        symbol = cols[2].to_s.split(',').first.to_s.strip
+        stable_id = de_gene_list_row_stable_id(loom_stable_ids, cols[0]).to_s
+        key = stable_id.present? ? "stable:#{stable_id}" : "gene:#{ensembl_id.downcase}|#{symbol.downcase}"
+        next if seen[key]
+
+        seen[key] = true
+        genes << { symbol: symbol, ensembl_id: ensembl_id, stable_id: stable_id }
+      end
+      genes
     end
 
     def de_format_output_txt_metric_value(val, metric_slot)
@@ -2779,15 +2969,18 @@ module Basic
 
       ensembl_ids = nil
       gene_names = nil
-      if identity_idxs[:ensembl] || identity_idxs[:gene]
+      extra_vectors = {}
+      if de_identity_columns_present?(identity_idxs)
         ensembl_ids = H5DataService.get_metadata_vector(loom_file.to_s, '/row_attrs/Accession')
         gene_names = H5DataService.get_metadata_vector(loom_file.to_s, '/row_attrs/Gene')
         unless ensembl_ids.is_a?(Array) || gene_names.is_a?(Array)
           raise StandardError, "DE gene identity columns present but loom Accession/Gene vectors were not readable (annot_id=#{annot.id})"
         end
+        extra_vectors = de_loom_stable_and_original_vectors(loom_file)
       end
       ensembl_to_idx = de_index_lookup_from_vector(ensembl_ids)
-      gene_to_idx = de_index_lookup_from_vector(gene_names)
+      gene_to_idx = de_unique_gene_name_lookup(gene_names, extra_vectors[:original_genes])
+      stable_to_idx = de_stable_id_lookup_from_vector(extra_vectors[:stable_ids])
       loom_n = [ensembl_ids&.size.to_i, gene_names&.size.to_i].max
 
       fdr_c = fdr_cutoff.to_f
@@ -2800,7 +2993,7 @@ module Basic
         logfc = Float(logfc_series[i]) rescue nil
         next unless fdr && logfc && fdr <= fdr_c
 
-        gene_i = de_loom_gene_index_for_matrix_row(i, identity_idxs, vals, ensembl_to_idx, gene_to_idx, loom_n)
+        gene_i = de_loom_gene_index_for_matrix_row(i, identity_idxs, vals, ensembl_to_idx, gene_to_idx, loom_n, stable_to_idx: stable_to_idx)
         next if gene_i.nil?
 
         if logfc >= 0 && logfc >= log_fc_c

@@ -23,4 +23,9 @@ class ScfairEnsemblGeneUrlTest < ActiveSupport::TestCase
     assert_nil Scfair::EnsemblGeneUrl.build(ensembl_id: 'AAEL004591', assembly: nil)
     assert_nil Scfair::EnsemblGeneUrl.build(ensembl_id: '', assembly: 'GCA_002204515.1')
   end
+
+  test 'returns nil for the __unknown accession of genes missing from the gene DB' do
+    assert_nil Scfair::EnsemblGeneUrl.build(ensembl_id: '__unknown', assembly: 'GRCm39')
+    assert_nil Scfair::EnsemblGeneUrl.build(ensembl_id: '__UNKNOWN', assembly: 'GRCm39')
+  end
 end

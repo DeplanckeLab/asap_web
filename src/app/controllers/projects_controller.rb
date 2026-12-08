@@ -440,6 +440,7 @@ class ProjectsController < ApplicationController
           @ensembl_meta = Scfair::ProjectEnsemblMetadataResolver.call(@project)
           @ensembl_assembly = @ensembl_meta&.dig(:ensembl_assembly)
           @ensembl_genome_browser_assembly = @ensembl_meta&.dig(:ensembl_genome_browser_assembly)
+          @de_loom_stable_ids = Basic.de_gene_list_loom_stable_ids(project_dir, gl_run, de_aid, output_txt: output_txt)
           @sub_view_html = render_to_string(partial: 'runs/get_de_gene_list', layout: false)
           Rails.logger.info("[show] gene_list sub_view rendered for run #{gl_run.id}, type=#{params[:type]}, genes=#{@nber_genes}")
         rescue => e
@@ -4729,14 +4730,8 @@ class ProjectsController < ApplicationController
     filtered_rows.each { |i| h_filtered[i.to_i] = true }
 
     tmp_data = File.readlines(output_txt)
-    genes = []
-    tmp_data.each_with_index do |line, i|
-      next unless h_filtered[i]
-      cols = line.chomp.split("\t")
-      ensembl_id = cols[1].to_s.strip
-      symbol     = cols[2].to_s.split(',').first.to_s.strip
-      genes << { symbol: symbol, ensembl_id: ensembl_id, stable_id: '' }
-    end
+    loom_stable_ids = Basic.de_gene_list_loom_stable_ids(project_dir, run, annot_id, output_txt: output_txt)
+    genes = Basic.de_gene_set_genes_from_output_txt_lines(tmp_data, h_filtered, loom_stable_ids)
 
     if genes.empty?
       render json: { status: 'error', message: 'No genes pass the current thresholds' }, status: :unprocessable_entity
@@ -12839,6 +12834,7 @@ class ProjectsController < ApplicationController
           @ensembl_meta = Scfair::ProjectEnsemblMetadataResolver.call(@project)
           @ensembl_assembly = @ensembl_meta&.dig(:ensembl_assembly)
           @ensembl_genome_browser_assembly = @ensembl_meta&.dig(:ensembl_genome_browser_assembly)
+          @de_loom_stable_ids = Basic.de_gene_list_loom_stable_ids(project_dir, gl_run, de_aid, output_txt: output_txt)
           @sub_view_html = render_to_string(partial: 'runs/get_de_gene_list', layout: false)
         rescue => e
           Rails.logger.error("[show] Error preparing gene_list sub_view: #{e.class} - #{e.message}")
@@ -14853,6 +14849,8 @@ class ProjectsController < ApplicationController
       fdr: pick.call('pvaladj', 'padj', 'fdr', 'adjpval', 'adjp'),
       gene_id: pick.call('ensembl', 'ensemblid', 'accession', 'geneid', 'stableid'),
       gene: pick.call('gene', 'genename', 'symbol', 'name'),
+      # loom /row_attrs/_StableID (Java FindMarkers, v8 DE tools): the row key, since Accession repeats
+      stable_id: pick.call('stableid'),
       # v8+ de_approx FindAllMarkers / pairwise TSV may append Tau and Specificity
       tau: pick.call('tau'),
       specificity: pick.call('specificity')
@@ -14939,6 +14937,7 @@ class ProjectsController < ApplicationController
       specificity = nil
       gene_id = ''
       gene = ''
+      stable_id = ''
 
       if col && col[:log2fc] && col[:fdr] && col[:log2fc] < cols.size && col[:fdr] < cols.size
         log2fc = parse_marker_tsv_float(cols[col[:log2fc]])
@@ -14952,19 +14951,23 @@ class ProjectsController < ApplicationController
         end
         gid_i = col[:gene_id]
         g_i = col[:gene]
+        sid_i = col[:stable_id]
         gene_id = (gid_i && gid_i < cols.size) ? cols[gid_i].to_s : ''
         gene = (g_i && g_i < cols.size) ? cols[g_i].to_s : ''
+        stable_id = (sid_i && sid_i < cols.size) ? Basic.de_normalize_stable_id(cols[sid_i]).to_s : ''
         if gene.blank? && cols[0].to_s.strip.present?
           gene = cols[0].to_s.strip
           gene_id = gene_id.presence || gene
         end
         gene_id = gene_id.presence || gene
       elsif cols.size >= 9
+        # headerless Java FindMarkers: stable_id, original_gene, gene, ensembl, logfc, pval, fdr, ...
         log2fc = parse_marker_tsv_float(cols[4])
         p_value = parse_marker_tsv_float(cols[5])
         fdr = parse_marker_tsv_float(cols[6])
         gene_id = cols[0].to_s
         gene = cols[2].to_s
+        stable_id = Basic.de_normalize_stable_id(cols[0]).to_s if cols[0].to_s.strip.match?(/\A\d+\z/)
       elsif cols.size >= 8
         log2fc = parse_marker_tsv_float(cols[5])
         p_value = parse_marker_tsv_float(cols[6])
@@ -14974,6 +14977,8 @@ class ProjectsController < ApplicationController
       else
         next
       end
+      # "__unknown" (gene missing from the DB) names no gene: show and resolve the row by its gene name
+      gene_id = gene.to_s if Basic.de_blank_identity_value?(gene_id)
 
       next if log2fc.nil? || fdr.nil?
       next unless log2fc.finite? && fdr.finite?
@@ -14987,6 +14992,7 @@ class ProjectsController < ApplicationController
         p_value: (p_value.nil? || !p_value.finite?) ? nil : p_value,
         fdr: fdr
       }
+      row[:stable_id] = stable_id if stable_id.present?
       if has_tau_specificity
         row[:tau] = tau.nil? ? nil : tau.round(4)
         row[:specificity] = specificity.nil? ? nil : specificity.round(4)
@@ -15062,6 +15068,7 @@ class ProjectsController < ApplicationController
     h_ensembl_ids = {}
     h_ensembl_ids_by_loom_path = {}
     h_gene_names_by_loom_path = {}
+    h_extra_vectors_by_loom_path = {}
 
     loom_paths = annots_to_do.map(&:filepath).uniq
     loom_paths.each do |loom_path|
@@ -15085,6 +15092,8 @@ class ProjectsController < ApplicationController
         Basic.local_asap_jar_output('-T', 'ExtractMetadata', '-loom', loom_file, '-meta', '/row_attrs/Gene'), {}
       )
       h_gene_names_by_loom_path[loom_path] = h_res2['values']
+      # _StableID maps DE rows that carry stable_id; Original_Gene helps name-only fallback for older tables.
+      h_extra_vectors_by_loom_path[loom_path] = Basic.de_loom_stable_and_original_vectors(loom_file)
     end
 
     h_genes = {}
@@ -15159,8 +15168,10 @@ class ProjectsController < ApplicationController
 
       ensembl_ids = h_ensembl_ids_by_loom_path[loom_path]
       gene_names = h_gene_names_by_loom_path[loom_path]
+      extra_vectors = h_extra_vectors_by_loom_path[loom_path] || {}
       ensembl_to_idx = Basic.de_index_lookup_from_vector(ensembl_ids)
-      gene_to_idx = Basic.de_index_lookup_from_vector(gene_names)
+      gene_to_idx = Basic.de_unique_gene_name_lookup(gene_names, extra_vectors[:original_genes])
+      stable_to_idx = Basic.de_stable_id_lookup_from_vector(extra_vectors[:stable_ids])
       loom_n = if ensembl_ids.is_a?(Array) && gene_names.is_a?(Array)
                  [ensembl_ids.size, gene_names.size].min
                elsif ensembl_ids.is_a?(Array)
@@ -15177,7 +15188,7 @@ class ProjectsController < ApplicationController
         if vals.is_a?(Array) && vals[sort_col].is_a?(Array) && vals[sort_col].size.positive?
           sort_series = vals[sort_col]
           n_matrix = sort_series.size
-          n_use = if identity_idxs[:ensembl] || identity_idxs[:gene]
+          n_use = if Basic.de_identity_columns_present?(identity_idxs)
                     n_matrix
                   elsif loom_n.positive? && n_matrix > loom_n
                     loom_n
@@ -15192,7 +15203,8 @@ class ProjectsController < ApplicationController
                 i, vals, metric_idxs, identity_idxs,
                 ensembl_ids, gene_names, h_genes,
                 ensembl_to_idx, gene_to_idx, loom_n,
-                extra_metric_idxs: extra_metric_idxs
+                extra_metric_idxs: extra_metric_idxs,
+                stable_to_idx: stable_to_idx
               )
             }.join("\n")
           body = "#{body}\n" if body.present?
@@ -15200,7 +15212,7 @@ class ProjectsController < ApplicationController
           sample_preview = body.lines.first&.chomp&.slice(0, 240)
         end
       end
-      if identity_idxs[:ensembl] || identity_idxs[:gene]
+      if Basic.de_identity_columns_present?(identity_idxs)
         File.write(Basic.de_output_txt_layout_path(output_file).to_s, "#{Basic::DE_OUTPUT_TXT_LAYOUT_IDENTITY}\n")
       end
 

@@ -37,13 +37,19 @@
     </thead>
     <tbody class="<%= compact ? '' : 'bg-white divide-y divide-gray-200' %>">
       <% @data.each do |e| %>
-        <% ensembl_id = e[1].to_s %>
+        <%# "__unknown" (gene missing from the DB) is no Ensembl id: never link or match it. %>
+        <% ensembl_id = Basic.de_real_ensembl_id(e[1]).to_s %>
         <% gene_name = e[2].presence || ensembl_id %>
+        <%# Gene index (column 0) -> loom _StableID; empty Gene index = row not resolvable to a single loom row. %>
+        <% stable_id = Basic.de_gene_list_row_stable_id(@de_loom_stable_ids, e[0]).to_s %>
+        <% row_unresolved = e[0].to_s.strip.empty? %>
         <tr class="<%= compact ? '' : 'hover:bg-gray-50' %>"
             style="<%= compact ? 'border-bottom: 1px solid #f3f4f6;' : '' %>"
             <% if compact %>
               data-ensembl-id="<%= ensembl_id %>"
               data-gene-symbol="<%= gene_name %>"
+              <% if stable_id.present? %>data-stable-id="<%= stable_id %>"<% end %>
+              <% if row_unresolved %>data-loom-row-unresolved="1"<% end %>
             <% end %>>
           <% if compact %>
             <td style="padding: 5px 8px; text-align: center; white-space: nowrap;"
@@ -52,6 +58,8 @@
                      class="de-viz-gene-checkbox"
                      data-ensembl-id="<%= ensembl_id %>"
                      data-gene-symbol="<%= gene_name %>"
+                     <% if stable_id.present? %>data-stable-id="<%= stable_id %>"<% end %>
+                     <% if row_unresolved %>data-loom-row-unresolved="1"<% end %>
                      aria-label="Select <%= gene_name %>"
                      onchange="if(window.visualizationController) window.visualizationController.onDeVizGeneCheckboxChanged()"
                      style="cursor: pointer;">
@@ -65,11 +73,12 @@
             <td class="<%= compact ? '' : 'px-3 py-1.5 text-gray-700 whitespace-nowrap' %>"
                 style="<%= compact ? 'padding: 5px 8px; color: #374151; white-space: nowrap;' : '' %>"
                 <% if sort_value.present? %>data-sort-value="<%= sort_value %>" title="<%= sort_value %>"<% end %>>
-              <% if @fields[i] == 'EnsemblID' && e[i].present? %>
-                <%= ensembl_gene_browser_link(e[i], assembly: @ensembl_genome_browser_assembly, project: @project) %>
+              <% if @fields[i] == 'EnsemblID' %>
+                <% if ensembl_id.present? %><%= ensembl_gene_browser_link(ensembl_id, assembly: @ensembl_genome_browser_assembly, project: @project) %><% end %>
               <% elsif @fields[i] == 'Gene name' %>
                 <span class="gene-badge cursor-pointer inline-flex items-center px-2 py-0.5 rounded text-xs font-medium <%= gene_badge_cls %>"
                       data-ensembl-id="<%= ensembl_id %>"
+                      <% if stable_id.present? %>data-stable-id="<%= stable_id %>"<% end %>
                       <% if gene_name.present? && gene_name != ensembl_id %>data-gene-symbol="<%= gene_name %>"<% end %>
                       title="<%= ensembl_id.presence || gene_name %>"><%= gene_name %></span>
               <% else %>

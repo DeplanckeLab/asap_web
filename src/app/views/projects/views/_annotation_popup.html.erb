@@ -687,7 +687,9 @@
   window.annotEvidenceSelectionKey = function(tone, row) {
     var g = (row && row.gene_id != null) ? String(row.gene_id) : ''
     var s = (row && row.gene != null) ? String(row.gene) : ''
-    return String(tone) + '|' + g + '|' + s
+    // R copies (Flg, Flg.1) share gene_id and gene: the loom stable id keeps their rows apart
+    var st = (row && row.stable_id != null) ? String(row.stable_id) : ''
+    return String(tone) + '|' + g + '|' + s + (st ? '|' + st : '')
   }
 
   window.annotEvidenceEnsureSelectionStore = function() {
@@ -710,10 +712,11 @@
     var tone = el.getAttribute('data-evidence-tone') || 'up'
     var geneId = el.getAttribute('data-evidence-gene-id') || ''
     var gene = el.getAttribute('data-evidence-gene-symbol') || ''
+    var stableId = el.getAttribute('data-evidence-stable-id') || ''
     if (!key) return
     if (el.checked) {
       if (apd.evidencesSelectedOrder.indexOf(key) < 0) apd.evidencesSelectedOrder.push(key)
-      apd.evidencesSelectedRows[key] = { tone: tone, gene_id: geneId, gene: gene }
+      apd.evidencesSelectedRows[key] = { tone: tone, gene_id: geneId, gene: gene, stable_id: stableId }
     } else {
       var next = []
       apd.evidencesSelectedOrder.forEach(function(k) { if (k !== key) next.push(k) })
@@ -754,11 +757,12 @@
     window.addAnnotEvidenceGeneToVisualization(
       btn.getAttribute('data-evidence-tone') || 'up',
       btn.getAttribute('data-evidence-gene-id') || '',
-      btn.getAttribute('data-evidence-gene-symbol') || ''
+      btn.getAttribute('data-evidence-gene-symbol') || '',
+      btn.getAttribute('data-evidence-stable-id') || ''
     )
   }
 
-  window.addAnnotEvidenceGeneToVisualization = function(tone, geneId, geneSymbol) {
+  window.addAnnotEvidenceGeneToVisualization = function(tone, geneId, geneSymbol, stableId) {
     var vc = window.visualizationController
     var gm = window.geneManager
     if (!vc || typeof vc.resolveAnnotEvidenceRowToGeneSelectPayload !== 'function') {
@@ -769,7 +773,7 @@
       alert('Gene manager is not available.')
       return
     }
-    var row = { gene_id: geneId, gene: geneSymbol }
+    var row = { gene_id: geneId, gene: geneSymbol, stable_id: stableId || '' }
     var payload = vc.resolveAnnotEvidenceRowToGeneSelectPayload(row)
     if (!payload) {
       alert('Could not resolve this gene in the project index.')
@@ -822,7 +826,7 @@
     apd.evidencesSelectedOrder.forEach(function(key) {
       var r = apd.evidencesSelectedRows[key]
       if (!r) return
-      var row = { gene_id: r.gene_id, gene: r.gene }
+      var row = { gene_id: r.gene_id, gene: r.gene, stable_id: r.stable_id || '' }
       var payload = vc.resolveAnnotEvidenceRowToGeneSelectPayload(row)
       if (payload) resolved.push(payload)
       else failed.push((r.gene && String(r.gene).trim()) || (r.gene_id && String(r.gene_id)) || key)

@@ -141,6 +141,8 @@ class RunsController < ApplicationController
     @ensembl_assembly = @ensembl_meta&.dig(:ensembl_assembly)
     @ensembl_genome_browser_assembly = @ensembl_meta&.dig(:ensembl_genome_browser_assembly)
     if !params[:download]
+      # Gene index -> _StableID, so "Add to gene panel" picks the DE row's own loom row (Accession repeats).
+      @de_loom_stable_ids = Basic.de_gene_list_loom_stable_ids(@project_dir, @run, @de_gene_list_annot_id, output_txt: output_txt)
       render :partial => 'get_de_gene_list'
     else
       run_label = "run#{@run.num}#{@std_method ? "_#{@std_method.name}" : ""}"

@@ -21081,20 +21081,76 @@ export default class extends Controller {
     selected.forEach((cb) => {
       const ensemblId = String(cb.getAttribute('data-ensembl-id') || '').trim()
       const symbol = String(cb.getAttribute('data-gene-symbol') || '').trim()
-      const key = `${ensemblId}|${symbol}`.toLowerCase()
-      if (!ensemblId && !symbol) return
+      // Loom _StableID of the DE row: R copies (Flg, Flg.1) and "__unknown" genes share ensembl id / symbol.
+      const stableId = String(cb.getAttribute('data-stable-id') || '').trim()
+      const unresolved = cb.getAttribute('data-loom-row-unresolved') === '1'
+      const key = stableId ? `stable:${stableId}` : `${ensemblId}|${symbol}`.toLowerCase()
+      if (!ensemblId && !symbol && !stableId) return
       if (seen.has(key)) return
       seen.add(key)
-      entries.push({ ensemblId, symbol })
+      entries.push({ ensemblId, symbol, stableId, unresolved })
     })
     return entries
+  }
+
+  // Exact-match index over the gene autocomplete, rebuilt when the list changes.
+  deRowAutocompleteIndex() {
+    const gm = this.geneManager
+    const data = gm && gm.autocompleteData
+    if (!Array.isArray(data) || data.length === 0 || typeof gm.parseAutocompleteEntry !== 'function') return null
+    const cached = this._deRowAutocompleteIndex
+    if (cached && cached.source === data && cached.size === data.length) return cached
+    const byStable = new Map()
+    const byEnsembl = new Map()
+    const bySymbol = new Map()
+    const push = (map, key, parsed) => {
+      if (!key) return
+      if (!map.has(key)) map.set(key, [])
+      map.get(key).push(parsed)
+    }
+    for (const raw of data) {
+      const parsed = gm.parseAutocompleteEntry(raw)
+      if (!parsed) continue
+      byStable.set(String(parsed.stableId), parsed)
+      const ens = String(parsed.ensemblId || '').trim().toLowerCase()
+      if (ens !== '__unknown') push(byEnsembl, ens, parsed)
+      push(bySymbol, String(parsed.symbol || '').trim().toLowerCase(), parsed)
+    }
+    this._deRowAutocompleteIndex = { source: data, size: data.length, byStable, byEnsembl, bySymbol }
+    return this._deRowAutocompleteIndex
+  }
+
+  // Autocomplete entry of a DE / marker row: its loom stable id when known, otherwise an Ensembl id or
+  // symbol held by a single gene row. { entry: null, ambiguous: true } when several rows share it
+  // (R copies, "__unknown" genes): better unresolved than another row's gene.
+  resolveDeRowToAutocompleteEntry({ stableId, ensemblId, symbol }) {
+    const idx = this.deRowAutocompleteIndex()
+    if (!idx) return { entry: null, ambiguous: false }
+    const st = String(stableId || '').trim()
+    if (st && idx.byStable.has(st)) return { entry: idx.byStable.get(st), ambiguous: false }
+    const ens = String(ensemblId || '').trim().toLowerCase()
+    if (ens && ens !== '__unknown') {
+      const hits = idx.byEnsembl.get(ens) || []
+      if (hits.length === 1) return { entry: hits[0], ambiguous: false }
+      if (hits.length > 1) return { entry: null, ambiguous: true }
+    }
+    const sym = String(symbol || '').trim().toLowerCase()
+    if (sym) {
+      const hits = idx.bySymbol.get(sym) || []
+      if (hits.length === 1) return { entry: hits[0], ambiguous: false }
+      if (hits.length > 1) return { entry: null, ambiguous: true }
+    }
+    return { entry: null, ambiguous: false }
   }
 
   resolveDeVizGeneToPanelEntry(entry) {
     const gm = this.geneManager
     if (!gm || !entry) return null
+    // DE row that matches several loom rows (table written before stable_id): do not guess.
+    if (entry.unresolved) return null
     const ensemblId = String(entry.ensemblId || '').trim()
     const symbol = String(entry.symbol || '').trim()
+    const stableIdIn = String(entry.stableId || '').trim()
     const toPayload = (parsed) => {
       if (!parsed || !parsed.stableId) return null
       const resolved = typeof gm.resolveGeneIdentity === 'function'
@@ -21112,31 +21168,17 @@ export default class extends Controller {
       }
     }
 
+    const hit = this.resolveDeRowToAutocompleteEntry({ stableId: stableIdIn, ensemblId, symbol })
+    if (hit.entry) return toPayload(hit.entry)
+    if (hit.ambiguous) return null
+
+    // No exact match in this dataset: alias / prefix search.
     const tryQueries = [ensemblId, symbol].filter((q) => q.length > 0)
     for (const q of tryQueries) {
       if (typeof gm.findGeneInAutocomplete === 'function') {
         const match = gm.findGeneInAutocomplete(q)
         const out = toPayload(match)
         if (out) return out
-      }
-    }
-
-    // Fallback: scan autocomplete by ensembl / symbol.
-    const data = gm.autocompleteData
-    if (Array.isArray(data) && data.length > 0 && typeof gm.parseAutocompleteEntry === 'function') {
-      const ensLow = ensemblId.toLowerCase()
-      const symLow = symbol.toLowerCase()
-      for (const raw of data) {
-        const parsed = gm.parseAutocompleteEntry(raw)
-        if (!parsed) continue
-        if (ensLow && String(parsed.ensemblId || '').toLowerCase() === ensLow) {
-          const out = toPayload(parsed)
-          if (out) return out
-        }
-        if (symLow && String(parsed.symbol || '').toLowerCase() === symLow) {
-          const out = toPayload(parsed)
-          if (out) return out
-        }
       }
     }
     return null
@@ -32086,29 +32128,22 @@ export default class extends Controller {
     if (!gm || !row) return null
     const gidRaw = row.gene_id != null ? String(row.gene_id).trim() : ''
     const symRaw = row.gene != null ? String(row.gene).trim() : ''
+    // stable_id column of the marker table (loom _StableID): the row's own gene, copies included
+    const stRaw = row.stable_id != null ? String(row.stable_id).trim() : ''
+    if (/^\d+$/.test(stRaw)) {
+      return { stableId: stRaw, symbol: symRaw || gidRaw || stRaw }
+    }
     if (/^\d+$/.test(gidRaw)) {
       return { stableId: gidRaw, symbol: symRaw || gidRaw }
     }
+    const hit = this.resolveDeRowToAutocompleteEntry({ ensemblId: gidRaw, symbol: symRaw })
+    if (hit.entry) return { stableId: String(hit.entry.stableId), symbol: hit.entry.symbol || symRaw || gidRaw }
+    if (hit.ambiguous) return null
     const tryQueries = [symRaw, gidRaw].filter((q) => q && q.length > 0)
     for (const q of tryQueries) {
       const m = gm.findGeneInAutocomplete(q)
       if (m) {
         return { stableId: String(m.stableId), symbol: m.symbol || symRaw || gidRaw }
-      }
-    }
-    const data = gm.autocompleteData
-    if (data && data.length > 0) {
-      const symLow = symRaw.toLowerCase()
-      const ensLow = gidRaw.toLowerCase()
-      for (const entry of data) {
-        const p = gm.parseAutocompleteEntry(entry)
-        if (!p) continue
-        if (symLow && p.symbol && String(p.symbol).toLowerCase() === symLow) {
-          return { stableId: String(p.stableId), symbol: p.symbol }
-        }
-        if (ensLow && p.ensemblId && String(p.ensemblId).toLowerCase() === ensLow) {
-          return { stableId: String(p.stableId), symbol: p.symbol || symRaw }
-        }
       }
     }
     return null
@@ -32132,42 +32167,22 @@ export default class extends Controller {
         query: p.symbol
       }
     }
-    if (/^\d+$/.test(gidRaw)) {
-      const data = gm.autocompleteData
-      if (data && data.length > 0) {
-        for (const entry of data) {
-          const p = gm.parseAutocompleteEntry(entry)
-          if (p && String(p.stableId) === gidRaw) {
-            const out = toPayload(p)
-            if (out) return out
-          }
-        }
-      }
-      return null
+    const stRaw = row.stable_id != null ? String(row.stable_id).trim() : ''
+    const numericId = /^\d+$/.test(stRaw) ? stRaw : (/^\d+$/.test(gidRaw) ? gidRaw : '')
+    if (numericId) {
+      const idx = this.deRowAutocompleteIndex()
+      const p = idx ? idx.byStable.get(numericId) : null
+      return p ? toPayload(p) : null
     }
+    const hit = this.resolveDeRowToAutocompleteEntry({ ensemblId: gidRaw, symbol: symRaw })
+    if (hit.entry) return toPayload(hit.entry)
+    if (hit.ambiguous) return null
     const tryQueries = [symRaw, gidRaw].filter((q) => q && q.length > 0)
     for (const q of tryQueries) {
       const m = gm.findGeneInAutocomplete(q)
       if (m) {
         const out = toPayload(m)
         if (out) return out
-      }
-    }
-    const data = gm.autocompleteData
-    if (data && data.length > 0) {
-      const symLow = symRaw.toLowerCase()
-      const ensLow = gidRaw.toLowerCase()
-      for (const entry of data) {
-        const p = gm.parseAutocompleteEntry(entry)
-        if (!p) continue
-        if (symLow && p.symbol && String(p.symbol).toLowerCase() === symLow) {
-          const out = toPayload(p)
-          if (out) return out
-        }
-        if (ensLow && p.ensemblId && String(p.ensemblId).toLowerCase() === ensLow) {
-          const out = toPayload(p)
-          if (out) return out
-        }
       }
     }
     return null

@@ -13,6 +13,8 @@ module Scfair
       id = normalize_gene_id(ensembl_id)
       asm = assembly.to_s.strip
       return nil if id.blank? || asm.blank?
+      # ASAP's Accession for genes missing from the gene DB: no Ensembl page to link to.
+      return nil if id.casecmp?('__unknown')
 
       apply_mask(url_mask, id: id, assembly: asm)
     end

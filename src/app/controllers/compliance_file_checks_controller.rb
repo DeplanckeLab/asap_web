@@ -48,6 +48,8 @@ class ComplianceFileChecksController < ApplicationController
     render json: payload
   rescue URI::InvalidURIError
     render json: { error: 'Invalid URL' }, status: :unprocessable_entity
+  rescue OutboundDownloadRateLimit::Exceeded => e
+    render_rate_limited(e)
   rescue ArgumentError => e
     render json: { error: e.message }, status: :unprocessable_entity
   rescue StandardError => e
@@ -119,6 +121,8 @@ class ComplianceFileChecksController < ApplicationController
            status: :accepted
   rescue URI::InvalidURIError
     render json: { error: 'Invalid URL' }, status: :unprocessable_entity
+  rescue OutboundDownloadRateLimit::Exceeded => e
+    render_rate_limited(e)
   rescue ArgumentError => e
     render json: { error: e.message }, status: :unprocessable_entity
   rescue StandardError => e
@@ -212,10 +216,13 @@ class ComplianceFileChecksController < ApplicationController
     uri = URI.parse(url)
     raise ArgumentError, 'Only HTTP/HTTPS URLs are supported' unless uri.is_a?(URI::HTTP)
 
-    task_id = SecureRandom.uuid
-    original_filename = File.basename(uri.path).presence || 'remote_file'
+    check_outbound_url!(url)
     upload_type_id = UploadType.id_for('compliance_file_check')
     raise ArgumentError, 'compliance_file_check upload type is missing' if upload_type_id.blank?
+
+    enforce_download_limits!(upload_type_id)
+    task_id = SecureRandom.uuid
+    original_filename = File.basename(uri.path).presence || 'remote_file'
 
     fu = Fu.create!(
       upload_file_name: 'pending.download',
@@ -249,5 +256,36 @@ class ComplianceFileChecksController < ApplicationController
       schema_id: schema_id,
       fu_id: fu.id
     }
+  end
+
+  # Refuses URLs the server must not fetch (SSRF). The download job checks again, on every redirect.
+  def check_outbound_url!(url)
+    return if LocalAsapGetFileCopyService.local_get_file_url?(url)
+
+    OutboundUrlGuard.check!(url)
+  rescue OutboundUrlGuard::Blocked => e
+    raise ArgumentError, e.message
+  end
+
+  # Guests are counted per client address, signed-in users per account; admins are not limited.
+  def enforce_download_limits!(upload_type_id)
+    return if admin?
+
+    scope = Fu.where(upload_type: upload_type_id)
+    if current_user
+      key = "user:#{current_user.id}"
+      scope = scope.where(user_id: current_user.id)
+    else
+      ip = request_creator_ip.presence
+      key = ip ? "ip:#{ip}" : "session:#{session[:sandbox]}"
+      scope = ip ? scope.where(user_id: nil, creator_ip: ip) : scope.where(user_id: nil, project_key: session[:sandbox])
+    end
+    OutboundDownloadRateLimit.check_inflight!(scope)
+    OutboundDownloadRateLimit.hit!(key)
+  end
+
+  def render_rate_limited(error)
+    response.set_header('Retry-After', error.retry_after.to_s)
+    render json: { error: error.message }, status: :too_many_requests
   end
 end

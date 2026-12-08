@@ -1158,29 +1158,19 @@ module Scfair
         return
       end
 
-      expected_prefix = Rules.organism_dev_stage_prefix_for(term_id)
-      organism_display = organism_display_name(organism)
-
-      if expected_prefix.blank?
-        rows << organism_context_row(
-          'Organism-specific prefix rules',
-          :not_applicable_no_dev_stage_mapping,
-          organism: organism_display,
-          schema_version: Rules.schema_version
-        )
-        return
-      end
+      allowed_prefixes = Rules.organism_dev_stage_prefixes_for(term_id)
+      prefix_list = allowed_prefixes.map { |prefix| "#{prefix}:*" }.join(' or ')
 
       rows << organism_context_row('Organism-specific prefix rules', :applicable_under_category)
       rows << file_organism_row(organism)
       rows << organism_context_row(
-        'Required development stage prefix',
+        'Allowed development stage prefixes',
         :required_dev_stage_prefix_template,
-        prefix: expected_prefix
+        prefix: prefix_list
       )
       rows << organism_context_row('Interaction with semantic rules', :interaction_semantic_dev_stage)
 
-      prefix_status = organism_dev_stage_prefix_status(expected_prefix)
+      prefix_status = organism_dev_stage_prefix_status(allowed_prefixes)
       rows << prefix_status if prefix_status
     end
 
@@ -1308,9 +1298,15 @@ module Scfair
 
       case rule
       when 'development_stage'
+        rows << constraint_row(
+          'Default prefixes',
+          Rules.organism_dev_stage_default_prefixes.join(', '),
+          from_rules: true,
+          rules_path: 'cross_field.organism_dev_stage_default_prefixes'
+        )
         mapping = Rules.organism_dev_stage_mapping
         rows << constraint_row(
-          'Organism to stage prefix',
+          'Organism to stage prefix (in addition to default, except Viridiplantae)',
           mapping.map { |org, prefix| "#{org} -> #{prefix}" }.join('; '),
           from_rules: true,
           rules_path: Rules.organism_specific_mappings_yaml_path('development_stage', 'by_organism')
@@ -1395,13 +1391,13 @@ module Scfair
       organism[:label].present? ? "#{organism[:label]} (#{organism[:term_id]})" : organism[:term_id].to_s
     end
 
-    def organism_dev_stage_prefix_status(expected_prefix)
+    def organism_dev_stage_prefix_status(allowed_prefixes)
       dev_key = Rules.field_path(@format, :obs, 'development_stage_ontology_term_id')
       dev_values = split_field_values(@field_values[dev_key])
       return nil if dev_values.empty?
 
       invalid = dev_values.reject do |value|
-        %w[unknown na].include?(value) || value.start_with?("#{expected_prefix}:")
+        %w[unknown na].include?(value) || Rules.ontology_term_matches_prefixes?(value, allowed_prefixes)
       end
 
       organism_prefix_status_row(

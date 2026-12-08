@@ -29,25 +29,23 @@ module Scfair
 
     def evaluate_development_stage
       organism = organism_term_id
-      expected_prefix = Rules.organism_dev_stage_prefix_for(organism)
-      if expected_prefix.blank?
-        return skipped_check('development_stage', :no_mapping)
-      end
+      return skipped_check('development_stage', :organism_missing) if organism.blank?
 
       dev_key = obs_path('development_stage_ontology_term_id')
       return skipped_check('development_stage', :field_missing) if split_values(@field_values[dev_key]).empty?
 
       special_values = Rules.organism_specific_special_values('development_stage')
+      allowed_prefixes = Rules.organism_dev_stage_prefixes_for(organism)
       invalid = invalid_prefix_values(
         @field_values[dev_key],
-        allowed_prefixes: [expected_prefix],
+        allowed_prefixes: allowed_prefixes,
         special_values: special_values
       )
       build_prefix_result(
         rule: 'development_stage',
         label: 'development_stage_ontology_term_id',
         organism: organism,
-        allowed_prefixes: [expected_prefix],
+        allowed_prefixes: allowed_prefixes,
         invalid: invalid,
         special_values: special_values
       )

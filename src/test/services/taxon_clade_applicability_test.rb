@@ -94,6 +94,10 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
       assert_equal 'HsapDv', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:9606')
       assert_nil Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:6238')
       assert_nil Scfair::Rules.organism_dev_stage_prefix_for('')
+      # UBERON for any metazoan; the clade stage prefix only within its clade.
+      assert_equal %w[UBERON FBdv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:7159')
+      assert_equal %w[UBERON HsapDv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:9606')
+      assert_equal %w[UBERON], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:6238')
 
       # FBbt, like FBdv, covers Diptera (scFAIR Appendix B).
       assert_includes Scfair::Rules.organism_cell_type_prefixes_for('NCBITaxon:7227'), 'FBbt'
@@ -110,6 +114,7 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
 
       # Viridiplantae: PO replaces UBERON and CL.
       assert_equal 'PO', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:3702')
+      assert_equal %w[PO], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:3702')
       assert_equal %w[PO], Scfair::Rules.organism_cell_type_prefixes_for('NCBITaxon:3702')
       assert_equal %w[PO], Scfair::Rules.organism_tissue_prefixes_for('NCBITaxon:3702')
       assert Scfair::Rules.plant_organism?('NCBITaxon:3702')

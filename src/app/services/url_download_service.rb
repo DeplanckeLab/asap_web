@@ -81,25 +81,31 @@ class UrlDownloadService
 
   private
 
+  # curl never follows redirects itself: OutboundHttp.probe already resolved them, checking every hop,
+  # and curl is pinned to the address that was checked (or sent through the egress proxy).
   def download_with_curl!(pid_path)
+    target = download_target!
     cmd = [
       'curl',
-      '-L',
       '--fail',
       '--silent',
       '--show-error',
+      '--proto', '=http,https',
+      '--max-redirs', '0',
       '--connect-timeout', '30',
       '--retry', '5',
       '--retry-delay', '2',
       '-C', '-',
-      '-o', @dest_path
+      '-o', @dest_path,
+      '-w', '%{http_code}'
     ]
     cmd += ['-A', USER_AGENT]
-    auth = authorization_header
+    cmd += self.class.curl_routing_args(target.target)
+    auth = authorization_header(target.url)
     cmd += ['-H', "Authorization: #{auth}"] if auth
-    cmd << @url
+    cmd << target.url
 
-    Open3.popen3(*cmd) do |stdin, _stdout, stderr, wait_thr|
+    Open3.popen3(*cmd) do |stdin, stdout, stderr, wait_thr|
       stdin.close
       File.write(pid_path, wait_thr.pid.to_s)
       begin
@@ -110,17 +116,59 @@ class UrlDownloadService
         raise
       end
       err = stderr.read.to_s
+      http_code = stdout.read.to_s.strip
       status = wait_thr.value
       unless status.success?
-        raise Error, "curl download failed (exit #{status.exitstatus}): #{err}"
+        @logger.warn("[UrlDownloadService] Fu##{@fu.id} curl exit #{status.exitstatus}: #{err.strip}")
+        raise Error, self.class.curl_error_message(status.exitstatus, err)
+      end
+      unless http_code.start_with?('2')
+        # A second redirect (or other non-2xx answer curl --fail accepts): the body is not the file.
+        FileUtils.rm_f(@dest_path)
+        raise Error, "Download failed (HTTP #{http_code})"
       end
     end
   ensure
     FileUtils.rm_f(pid_path) unless self.class.live_pid(pid_path)
   end
 
-  def authorization_header
-    ExternalCatalog::BroadScpCatalog.authorization_header_for!(@url)
+  # Pins curl to the checked address, or routes it through the egress proxy.
+  def self.curl_routing_args(target)
+    proxy = OutboundUrlGuard.proxy_uri
+    if proxy
+      ['--proxy', proxy.to_s]
+    else
+      ['--noproxy', '*', '--connect-to', "::#{target.address_for_url}:#{target.port}"]
+    end
+  end
+
+  # curl's stderr names hosts and addresses: users get a generic message, the log keeps the detail.
+  def self.curl_error_message(exitstatus, stderr)
+    http = stderr.to_s[/returned error:\s*(\d{3})/, 1]
+    return "Download failed (HTTP #{http})" if http
+
+    case exitstatus
+    when 6 then 'Could not resolve the remote server'
+    when 7 then 'Could not connect to the remote server'
+    when 28 then 'The remote server did not respond in time'
+    when 35, 60 then 'Could not establish a secure (HTTPS) connection to the remote server'
+    when 56 then 'The connection to the remote server was interrupted'
+    else "Download failed (curl error #{exitstatus})"
+    end
+  end
+
+  # Final URL after redirects (each hop checked by OutboundUrlGuard) and its Content-Length.
+  def download_target!
+    @download_target ||= OutboundHttp.probe(
+      @url,
+      headers_for: ->(hop_url) { (auth = authorization_header(hop_url)) ? { 'Authorization' => auth } : {} }
+    )
+  rescue OutboundUrlGuard::Blocked, OutboundHttp::Error => e
+    raise Error, e.message
+  end
+
+  def authorization_header(url = @url)
+    ExternalCatalog::BroadScpCatalog.authorization_header_for!(url)
   rescue ExternalCatalog::BroadScpCatalog::MissingAccessToken => e
     raise Error, e.message
   end
@@ -209,18 +257,6 @@ class UrlDownloadService
   end
 
   def fetch_remote_size
-    cmd = ['curl', '-sIL', '--connect-timeout', '20', '-A', USER_AGENT]
-    auth = authorization_header
-    cmd += ['-H', "Authorization: #{auth}"] if auth
-    cmd << @url
-    output, _err, status = Open3.capture3(*cmd)
-    return nil unless status.success?
-
-    header_line = output.to_s.lines.reverse.find { |line| line =~ /^content-length:\s*\d+/i }
-    return nil unless header_line
-
-    header_line.split(':', 2).last.to_s.strip.to_i
-  rescue StandardError
-    nil
+    download_target!.content_length
   end
 end

@@ -23,7 +23,7 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
     NcbiTaxonomyLineageResolver.stub(:shared, LineageStub.new(LINEAGES), &block)
   end
 
-  test 'requires HsapDv development stage prefix for human' do
+  test 'accepts HsapDv development stage prefix for human' do
     result = Scfair::OrganismSpecificConstraintEvaluator.new(
       field_values: {
         'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
@@ -49,6 +49,34 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
     ).call
 
     assert result[:errors].any? { |entry| entry[:field] == "#{CHECK}.development_stage" }
+  end
+
+  def dev_stage_check(organism, value)
+    result = with_lineage do
+      Scfair::OrganismSpecificConstraintEvaluator.new(
+        field_values: {
+          'uns/organism_ontology_term_id' => [organism],
+          'obs/development_stage_ontology_term_id' => [value]
+        },
+        format: 'h5ad'
+      ).call
+    end
+    result[:valid_checks].find { |check| check[:field] == "#{CHECK}.development_stage" }
+  end
+
+  test 'accepts UBERON development stage for organisms with a clade stage ontology' do
+    assert_equal 'passed', dev_stage_check('NCBITaxon:9606', 'UBERON:0000113')[:status]
+    assert_equal 'passed', dev_stage_check('NCBITaxon:7227', 'FBdv:00005369 || UBERON:0000113')[:status]
+  end
+
+  test 'requires UBERON development stage for organisms without a clade stage ontology' do
+    assert_equal 'passed', dev_stage_check('NCBITaxon:9913', 'UBERON:0000113')[:status]
+    assert_equal 'failed', dev_stage_check('NCBITaxon:9913', 'HsapDv:0000087')[:status]
+    assert_equal 'passed', dev_stage_check('NCBITaxon:9913', 'unknown')[:status]
+  end
+
+  test 'rejects UBERON development stage for plants' do
+    assert_equal 'failed', dev_stage_check('NCBITaxon:3702', 'UBERON:0000113')[:status]
   end
 
   test 'requires CL or FBbt cell type prefixes for drosophila' do

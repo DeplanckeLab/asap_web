@@ -94,3 +94,6 @@ src/solid/*_test.sqlite3
 # Local backup copies (e.g. docker-compose.prod.yml.bak-YYYYMMDD-HHMMSS)
 *.bak
 *.bak-*
+
+# Rails master key (never commit)
+src/config/master.key

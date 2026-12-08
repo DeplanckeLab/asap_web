@@ -13,6 +13,18 @@ class LocalAsapGetFileCopyService
   IMAGE_EXT = %w[png pdf jpeg jpg].freeze
 
   class << self
+    # True for a URL this service copies from disk instead of downloading (an ASAP get_file link
+    # on an allowed host). Such a URL never reaches the network, so it needs no outbound URL check;
+    # if the copy finds no project, the job falls back to a download that is checked.
+    def local_get_file_url?(url)
+      uri = URI.parse(url.to_s)
+      %w[http https].include?(uri.scheme&.downcase) &&
+        uri.path.to_s.match?(GET_FILE_PATH_RE) &&
+        host_allowed?(uri.host)
+    rescue URI::InvalidURIError
+      false
+    end
+
     # @return :copied file written to dest_path
     # @return :not_our_url use HTTP download instead
     # @raise on policy denial, missing file, or path escape

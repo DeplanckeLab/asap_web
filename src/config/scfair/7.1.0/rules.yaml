@@ -1057,6 +1057,13 @@ cross_field:
     NCBITaxon:8353: XAO
     NCBITaxon:10197: CTENO
     NCBITaxon:33090: PO
+  # Allowed development stage prefixes = default prefixes + the clade prefix mapped above
+  # (scFAIR: for Metazoa, clade stage terms are valid "in addition to UBERON"). Unmapped organisms
+  # get the default prefixes only (a clade ontology MUST NOT be used outside its clade).
+  # Clades listed in organism_dev_stage_replaces_default use their mapped prefix only
+  # (Viridiplantae: PO replaces UBERON entirely).
+  organism_dev_stage_default_prefixes: [UBERON]
+  organism_dev_stage_replaces_default: [NCBITaxon:33090]
   organism_cell_type_prefixes:
     NCBITaxon:6239: [CL, WBbt]
     NCBITaxon:7955: [CL, ZFA]
@@ -1280,7 +1287,7 @@ organism_specific_validation:
     sex: [unknown, na]
   skip_messages:
     development_stage:
-      no_mapping: 'No mapped development stage prefix for this organism'
+      organism_missing: 'organism_ontology_term_id not set'
       field_missing: 'development_stage_ontology_term_id not present'
     cell_type:
       organism_missing: 'organism_ontology_term_id not set'
@@ -1330,12 +1337,11 @@ organism_specific_display:
   semantic_context:
     applicable_under_category: 'Applicable — validated under "Organism-specific constraints"'
     not_applicable_no_organism: 'Not applicable — organism_ontology_term_id is not set in this file'
-    not_applicable_no_dev_stage_mapping: 'Not applicable — %{organism} has no mapped development stage prefix in scFAIR %{schema_version}'
     applicable_cell_line_tissue: 'Applicable — cell line tissue must use Cellosaurus CVCL_* terms'
     applicable_human_ethnicity: 'Applicable — Homo sapiens ethnicity constraints'
     applicable_non_human_ethnicity: 'Applicable — non-human ethnicity must be "na"'
     disease_not_applicable: 'Not applicable — disease_ontology_term_id uses MONDO or PATO:0000461 (PSO or PATO:0000461 for Viridiplantae, see ontology.semantics)'
-    required_dev_stage_prefix_template: '%{prefix}:* (special values unknown and na are also allowed)'
+    required_dev_stage_prefix_template: '%{prefix} (special values unknown and na are also allowed)'
     allowed_prefixes_template: '%{prefixes} (special values unknown and na are also allowed)'
     allowed_tissue_prefixes_primary_cell_suffix: ' (primary cell culture follows cell type rules)'
     interaction_semantic_dev_stage: 'Prefix requirements apply in addition to the semantic constraints above; both must pass for real ontology terms'
@@ -1592,21 +1598,23 @@ checks:
     rollup:
     - Uses organism_ontology_term_id to select taxon-specific ontology prefix rules
     - Organism keys cover the taxon and its descendants (cross_field.organism_taxon_match)
-    - Development stage prefixes (HsapDv, MmusDv, WBls, ZFS, FBdv)
+    - Development stage prefixes (UBERON for any organism, plus HsapDv, MmusDv, WBls, ZFS, FBdv, XAO,
+      CTENO within their clade; PO only for Viridiplantae)
     - Cell type and tissue prefixes for model organisms (C. elegans, zebrafish, fly)
     - Ethnicity rules for human vs non-human datasets
     - C. elegans sex term restrictions
     checks:
       development_stage:
         title: Development stage ontology prefix
-        summary: development_stage_ontology_term_id must use the taxon-specific stage
-          ontology prefix for the organism (e.g. HsapDv for human).
+        summary: development_stage_ontology_term_id must use UBERON or the clade-specific
+          stage ontology matching the organism (e.g. HsapDv for human); PO only for plants.
         checks_performed:
         - Reads organism_ontology_term_id from uns metadata
-        - Maps the organism to a required development stage ontology prefix (HsapDv,
-          MmusDv, WBls, ZFS, FBdv, or UBERON) using the closest mapped ancestor taxon
-          (e.g. any Diptera species -> FBdv)
-        - Each development_stage_ontology_term_id value must use the mapped prefix
+        - UBERON is allowed for any organism (except Viridiplantae, where PO replaces it)
+        - A clade-specific prefix (HsapDv, MmusDv, WBls, ZFS, FBdv, XAO, CTENO) is allowed only
+          when the organism belongs to that clade (closest mapped ancestor taxon, e.g. any
+          Diptera species -> FBdv)
+        - Each development_stage_ontology_term_id value must use an allowed prefix
           (or special values unknown, na)
       cell_type:
         title: Cell type ontology prefix

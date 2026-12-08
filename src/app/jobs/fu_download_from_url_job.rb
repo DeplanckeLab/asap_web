@@ -85,7 +85,8 @@ class FuDownloadFromUrlJob < ApplicationJob
       raw_output: result[:raw_output],
       prediction_debug: result[:summary][:prediction_debug]
     )
-  rescue URI::InvalidURIError, OpenURI::HTTPError, UrlDownloadService::Error => e
+  rescue URI::InvalidURIError, OpenURI::HTTPError, UrlDownloadService::Error,
+         OutboundUrlGuard::Blocked, OutboundHttp::Error => e
     Rails.logger.error("[FuDownloadFromUrlJob] Download failed for Fu##{fu_id}: #{e.class} - #{e.message}")
     fu&.update(status: 'download_failed')
     broadcast(fu.id, status: 'failed', error: e.message) if fu

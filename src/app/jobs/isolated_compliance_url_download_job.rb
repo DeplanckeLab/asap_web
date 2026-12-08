@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require 'net/http'
-
 class IsolatedComplianceUrlDownloadJob < ApplicationJob
   queue_as :default
 
@@ -111,67 +109,46 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
     false
   end
 
-  def download_remote_file!(task_id, url, dest_path: nil, redirect_limit: 5)
-    raise ArgumentError, 'Too many redirects while downloading' if redirect_limit < 0
-
-    uri = URI.parse(url.to_s.strip)
-    raise ArgumentError, 'Only HTTP/HTTPS URLs are supported' unless uri.is_a?(URI::HTTP)
-
+  # Every hop is checked by OutboundUrlGuard (SSRF protection); Broad SCP download endpoints
+  # 302 to a short-lived GCS signed URL, which is public and gets no Authorization header.
+  def download_remote_file!(task_id, url, dest_path: nil)
     path = dest_path.presence || File.join(temp_dir, "#{task_id}.download")
     downloaded = 0
     total = nil
     last_report_at = 0.0
+    max_size = ComplianceFileCheckQueueService::MAX_UPLOAD_SIZE
 
-    Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https') do |http|
-      request = Net::HTTP::Get.new(uri.request_uri)
-      begin
-        auth = ExternalCatalog::BroadScpCatalog.authorization_header_for!(url)
-        request['Authorization'] = auth if auth
-      rescue ExternalCatalog::BroadScpCatalog::MissingAccessToken => e
-        raise ArgumentError, e.message
-      end
+    OutboundHttp.get(url, headers_for: method(:authorization_headers_for)) do |response, _target, _final_url|
+      total = response['Content-Length'].to_i
+      total = nil if total <= 0
+      raise ArgumentError, 'Remote file is too large' if total && total > max_size
 
-      http.request(request) do |response|
-        # Broad SCP download endpoints 302 to a short-lived GCS signed URL.
-        if response.is_a?(Net::HTTPRedirection)
-          location = response['location'].to_s
-          raise ArgumentError, "Download failed (HTTP #{response.code}) without Location" if location.blank?
+      report_download_progress(task_id, downloaded, total)
 
-          return download_remote_file!(
-            task_id,
-            location,
-            dest_path: path,
-            redirect_limit: redirect_limit - 1
-          )
-        end
+      File.open(path, 'wb') do |file|
+        response.read_body do |chunk|
+          downloaded += chunk.bytesize
+          raise ArgumentError, 'Remote file is too large' if downloaded > max_size
 
-        raise ArgumentError, "Download failed (HTTP #{response.code})" unless response.code.to_i.between?(200, 299)
+          file.write(chunk)
+          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          next unless now - last_report_at >= PROGRESS_MIN_INTERVAL
 
-        total = response['Content-Length'].to_i
-        total = nil if total <= 0
-        report_download_progress(task_id, downloaded, total)
-
-        File.open(path, 'wb') do |file|
-          response.read_body do |chunk|
-            downloaded += chunk.bytesize
-            max_size = ComplianceFileCheckQueueService::MAX_UPLOAD_SIZE
-            raise ArgumentError, 'Remote file is too large' if downloaded > max_size
-
-            file.write(chunk)
-            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            next unless now - last_report_at >= PROGRESS_MIN_INTERVAL
-
-            last_report_at = now
-            report_download_progress(task_id, downloaded, total)
-          end
+          last_report_at = now
+          report_download_progress(task_id, downloaded, total)
         end
       end
     end
 
     report_download_progress(task_id, downloaded, total)
     path
-  rescue URI::InvalidURIError
-    raise ArgumentError, 'Invalid URL'
+  end
+
+  def authorization_headers_for(url)
+    auth = ExternalCatalog::BroadScpCatalog.authorization_header_for!(url)
+    auth ? { 'Authorization' => auth } : {}
+  rescue ExternalCatalog::BroadScpCatalog::MissingAccessToken => e
+    raise ArgumentError, e.message
   end
 
   def rename_downloaded_file!(path, task_id, detected_format)

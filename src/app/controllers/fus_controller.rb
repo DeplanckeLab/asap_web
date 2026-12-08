@@ -378,6 +378,12 @@ class FusController < ApplicationController
       end
       normalized_url = uri_obj.to_s
 
+      # SSRF protection: refuse URLs the server must not fetch (the download job checks again,
+      # on every redirect). ASAP get_file links are copied from disk, not downloaded.
+      unless LocalAsapGetFileCopyService.local_get_file_url?(normalized_url)
+        OutboundUrlGuard.check!(normalized_url)
+      end
+
       # Extract filename from URL or use default
       filename = uri_obj.path.split('/').last.presence || 'downloaded_file'
       filename.gsub!(/[()\[\]#?$]/, '') # Clean filename
@@ -511,6 +517,11 @@ class FusController < ApplicationController
       organism_id = request_body['organism_id'] || safe_integer_param(:organism_id)
       version_id = request_body['version_id'] || safe_integer_param(:version_id)
 
+      unless admin?
+        client_key = current_user ? "user:#{current_user.id}" : "ip:#{request_creator_ip.presence || session[:sandbox]}"
+        OutboundDownloadRateLimit.hit!(client_key)
+      end
+
       fu = Fu.create!(
         user_id: current_user&.id,
         project_id: dna_project&.id,
@@ -559,8 +570,11 @@ class FusController < ApplicationController
     rescue URI::InvalidURIError => e
       Rails.logger.error "Invalid URL: #{url} - #{e.message}"
       render json: { error: "Invalid URL: #{e.message}" }, status: :bad_request
-    rescue ArgumentError, DnaAccessibilityFinalizeService::Error => e
+    rescue ArgumentError, DnaAccessibilityFinalizeService::Error, OutboundUrlGuard::Blocked => e
       render json: { error: e.message }, status: :unprocessable_entity
+    rescue OutboundDownloadRateLimit::Exceeded => e
+      response.set_header('Retry-After', e.retry_after.to_s)
+      render json: { error: e.message }, status: :too_many_requests
     rescue OpenURI::HTTPError => e
       Rails.logger.error "HTTP error downloading from URL: #{url} - #{e.message}"
       render json: { error: "Failed to download file: HTTP error - #{e.message}" }, status: :bad_request

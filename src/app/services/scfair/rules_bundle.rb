@@ -718,6 +718,24 @@ module Scfair
       key && organism_dev_stage_mapping[key]
     end
 
+    def organism_dev_stage_default_prefixes
+      Array(data.dig(:cross_field, :organism_dev_stage_default_prefixes) || %w[UBERON]).map(&:to_s).freeze
+    end
+
+    # Allowed development stage prefixes for organism: default (UBERON) plus the mapped clade prefix;
+    # the mapped prefix only for clades in organism_dev_stage_replaces_default (Viridiplantae -> PO);
+    # the default only for unmapped organisms.
+    def organism_dev_stage_prefixes_for(organism)
+      key = organism_mapping_key_for(organism_dev_stage_mapping, organism)
+      return organism_dev_stage_default_prefixes unless key
+
+      mapped = organism_dev_stage_mapping[key]
+      replaces = Array(data.dig(:cross_field, :organism_dev_stage_replaces_default)).map(&:to_s)
+      return [mapped].freeze if replaces.include?(key)
+
+      (organism_dev_stage_default_prefixes + [mapped]).uniq.freeze
+    end
+
     def organism_cell_type_mapping
       raw = data.dig(:cross_field, :organism_cell_type_prefixes) || {}
       raw.each_with_object({}) do |(org, prefixes), hash|

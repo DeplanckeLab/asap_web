@@ -2,6 +2,7 @@
 
 require 'test_helper'
 require 'minitest/mock'
+require 'tmpdir'
 
 # Regression tests for the 2026-12 security audit: project key from the request, get_file
 # authorization, project file path parameters, contact form limits and the CSP header.
@@ -75,6 +76,23 @@ class SecurityAuditHardeningTest < ActionDispatch::IntegrationTest
     get get_file_project_path(@project.key), params: { step: 'parsing', filename: 'output.json' }
     refute_includes [200], response.status
     refute_match(/\A\s*[\[{]/, response.body.to_s)
+  end
+
+  test 'run logs are always served as plain text' do
+    Dir.mktmpdir('audit-logs') do |root|
+      previous = ENV['USER_DATA_DIR']
+      ENV['USER_DATA_DIR'] = root
+      log_dir = File.join(root, 'users', @owner.id.to_s, @project.key, 'parsing')
+      FileUtils.mkdir_p(log_dir)
+      File.write(File.join(log_dir, 'exec.out'), '<script>alert(1)</script>')
+      sign_in @owner
+      get get_file_project_path(@project.key),
+          params: { step: 'parsing', filename: 'exec.out', content_type: 'text/html', display: '1' }
+      assert_response :success
+      assert_match %r{\Atext/plain}, response.media_type.to_s
+    ensure
+      ENV['USER_DATA_DIR'] = previous
+    end
   end
 
   # --- project file path parameters ---

@@ -311,13 +311,7 @@ class RunsController < ApplicationController
         },
         "card-results" => {
           card_header: 'Results',
-          card_body: ((@run.status_id == 3 && @h_res['warnings']) ? @h_res['warnings'].map { |e|
-            if e.is_a?(Hash)
-              "<p class='text-warning text-truncate' title=\"#{e['name']}. #{e['description']}\">#{e['name']}</p>"
-            else
-              "<p class='text-warning text-truncate' title='#{e}'>#{e}</p>"
-            end
-          }.join(" ") : '') + dataset_results_html
+          card_body: ((@run.status_id == 3 && @h_res['warnings']) ? RunMessagesHtml.warnings(@h_res['warnings']) : '') + dataset_results_html
         }
       }
 

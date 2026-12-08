@@ -2416,7 +2416,8 @@ class ProjectsController < ApplicationController
           if ['exec.err', 'exec.out'].include? filename
             content = File.read(filepath)
             content.gsub!(project_dir.to_s, "$PROJECT_DIR")
-            send_data content, type: params[:content_type] || 'text', # type: 'application/octet-stream'                                                                                                                                           
+            # Always plain text: the request must not choose the type (text/html would render the log as a page).
+            send_data content, type: 'text/plain; charset=utf-8',                                                                                                                                           
             x_sendfile: true, buffer_size: 512, disposition: (!params[:display]) ? ("attachment; filename=" + [@project.key, step_name,  run_id, File.basename(filename)].compact.join("_")) : ''
           elsif ext == 'json' || filename.match(/\.json$/)
             # For JSON files, read and return content directly (needed for autocomplete_genes.json)
@@ -18250,13 +18251,7 @@ class ProjectsController < ApplicationController
         },
         "card-results" => {
           card_header: 'Results',
-          card_body: ((run.status_id == 3 && @h_res['warnings']) ? @h_res['warnings'].map { |e|
-            if e.is_a?(Hash)
-              "<p class='text-warning text-truncate' title=\"#{e['name']}. #{e['description']}\">#{e['name']}</p>"
-            else
-              "<p class='text-warning text-truncate' title='#{e}'>#{e}</p>"
-            end
-          }.join(" ") : '') + dataset_results_html
+          card_body: ((run.status_id == 3 && @h_res['warnings']) ? RunMessagesHtml.warnings(@h_res['warnings']) : '') + dataset_results_html
         }
       }
 
@@ -18395,17 +18390,8 @@ class ProjectsController < ApplicationController
           helpers.display_run_attrs(run, h_attrs, h_std_method_attrs, {}),
           ((run.status_id == 3 && @h_dashboard_card && @h_dashboard_card[run.step_id] && @h_dashboard_card[run.step_id]["output_values"] && @h_dashboard_card[run.step_id]["output_values"].size > 0) ? ("<p class='text-xs font-semibold text-gray-600 uppercase tracking-wide mt-3 mb-2'>Output summary</p><div class='flex flex-wrap gap-1.5'>" + @h_dashboard_card[run.step_id]["output_values"].select { |e| h_res.key?(e["key"]) }.map { |e| v = h_res[e["key"]]; disp = v.nil? ? "NA" : v; label = (step_for_run&.name.to_s == 'cell_filtering' && e['key'].to_s == 'nber_cols') ? 'cells kept' : e['label']; "<span class='inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-700 border border-blue-200'>#{label}:#{disp}</span>" }.join(" ") + "</div>") : ''),
           ((h_files.keys.size > 0) ? ("<p class='text-xs font-semibold text-gray-600 uppercase tracking-wide mt-3 mb-2'>Results</p><div class='flex flex-wrap gap-1.5'>" + h_files.keys.map { |k| helpers.display_download_btn(run, h_files[k]) }.join(" ") + "</div>") : ""),
-          ((run.status_id == 3 && h_res['warnings']) ? h_res['warnings'].map { |e|
-            if e.is_a?(Hash)
-              "<p class='text-warning text-truncate' title=\"#{e['name']}. #{e['description']}\">#{e['name']}</p>"
-            else
-              "<p class='text-warning text-truncate' title='#{e}'>#{e}</p>"
-            end
-          }.join(" ") : ''),
-          (([4, 5].include?(run.status_id) && h_res['displayed_error'].is_a?(Array)) ? ("<p class='card-text'>" + ((h_res['displayed_error']) ? h_res['displayed_error'].map { |e|
-            help = (e && e.to_s.match?(/Probably out of RAM|Not enough memory|ran out of memory/)) ? "<a href='#{tutorial_home_index_path({ t: 'out_of_ram' })}'>Help</a>" : ''
-            "<p class='text-danger text-truncate' title=\"#{e}\">#{e} <small>#{help}</small></p>"
-          }.join(" ") : '') + "</p>") : '')
+          ((run.status_id == 3 && h_res['warnings']) ? RunMessagesHtml.warnings(h_res['warnings']) : ''),
+          (([4, 5].include?(run.status_id) && h_res['displayed_error'].is_a?(Array)) ? ("<p class='card-text'>" + ((h_res['displayed_error']) ? RunMessagesHtml.errors(h_res['displayed_error'], help_path: tutorial_home_index_path({ t: 'out_of_ram' })) : '') + "</p>") : '')
         ].join("")
         
         card_footer = "<small class='text-gray-500'>" +
@@ -18623,13 +18609,7 @@ class ProjectsController < ApplicationController
             },
             "card-results" => {
               card_header: 'Results',
-              card_body: ((run.status_id == 3 && @h_res['warnings']) ? @h_res['warnings'].map { |e|
-                if e.is_a?(Hash)
-                  "<p class='text-warning text-truncate' title=\"#{e['name']}. #{e['description']}\">#{e['name']}</p>"
-                else
-                  "<p class='text-warning text-truncate' title='#{e}'>#{e}</p>"
-                end
-              }.join(" ") : '') + dataset_results_html
+              card_body: ((run.status_id == 3 && @h_res['warnings']) ? RunMessagesHtml.warnings(@h_res['warnings']) : '') + dataset_results_html
             }
           }
         else

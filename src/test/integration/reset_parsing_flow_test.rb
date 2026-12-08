@@ -25,7 +25,7 @@ class ResetParsingFlowTest < ActionDispatch::IntegrationTest
     )
     @project = create_test_project!(
       name: "Reset parsing integration project",
-      key: "reset_project_#{SecureRandom.hex(4)}",
+      key: "reset#{SecureRandom.hex(4)}",
       user_id: @owner.id,
       organism_id: nil,
       version_id: nil

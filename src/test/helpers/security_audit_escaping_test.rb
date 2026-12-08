@@ -51,4 +51,16 @@ class SecurityAuditEscapingTest < ActionView::TestCase
     assert_equal name, args.last
     assert_includes args, '/p/parsing/output.loom'
   end
+
+  test 'run warnings and errors are escaped in result cards' do
+    html = RunMessagesHtml.warnings(['<script>alert(1)</script>', { 'name' => '<b>x</b>', 'description' => '"onmouseover="alert(1)' }])
+    refute_includes html, '<script>'
+    refute_includes html, '<b>x</b>'
+    refute_match(/title="[^"]*"onmouseover/, html)
+    assert_includes html, '&lt;script&gt;'
+
+    errors = RunMessagesHtml.errors(['<img src=x onerror=alert(1)> ran out of memory'], help_path: '/tutorial?t=out_of_ram')
+    refute_includes errors, '<img'
+    assert_includes errors, "<a href='/tutorial?t=out_of_ram'>Help</a>"
+  end
 end

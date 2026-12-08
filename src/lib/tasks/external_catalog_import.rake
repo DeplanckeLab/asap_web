@@ -421,12 +421,14 @@ namespace :external_catalog do
     puts "CELLxGENE collections upserted: #{totals[:cellxgene]}"
     puts "HCA collection rows ensured: #{totals[:hca]}"
     puts "ASAP project_collections refreshed: #{totals[:project_collections]}"
-    sample = ExternalCatalogCollection.find_by(source: 'cellxgene', external_key: '05e3d0fc-c9dd-4f14-9163-2b242b3bb5c2')
+    # Public CELLxGENE collection id used as a smoke-test sample (an identifier, not a secret).
+    sample_key = '05e3d0fc-c9dd-4f14-9163-2b242b3bb5c2' # gitleaks:allow
+    sample = ExternalCatalogCollection.find_by(source: 'cellxgene', external_key: sample_key)
     if sample
       puts "Sample ECC title=#{sample.title.inspect}"
       puts "Sample ECC description=#{sample.description.to_s[0, 120].inspect}"
     end
-    pc = ProjectCollection.find_by(source: 'cellxgene', external_key: '05e3d0fc-c9dd-4f14-9163-2b242b3bb5c2')
+    pc = ProjectCollection.find_by(source: 'cellxgene', external_key: sample_key)
     puts "Sample ASAP project_collection title=#{pc&.title.inspect}" if pc
   end
 

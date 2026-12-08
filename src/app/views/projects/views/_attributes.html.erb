@@ -114,7 +114,7 @@
                    data-attr-type="<%= h(form_attr_validation_type(attr).to_s) %>">
                 <% if attr['widget'] != 'checkbox' && attr['widget'] != 'hidden' %>
                   <label for="attrs_<%= attr_name %>" class="block text-sm font-medium text-gray-700 mb-2">
-                    <%= raw(attr['label'] || attr_name.humanize) %>
+                    <%= attr['label'] || attr_name.humanize %>
                     <% if form_attr_help_available?(attr_name, attr) %>
                       <button type="button"
                               class="inline-flex items-center justify-center ml-1 align-middle text-xs text-gray-400 hover:text-gray-600 cursor-pointer"
@@ -389,7 +389,7 @@
                         ((attr_val && attr_val != false) || (!attr_val && attr['default'] != false)) ? 'true' : 'false',
                         { id: "attrs_#{attr_name}" } %>
                     <label for="checkbox-<%= attr_name %>" class="ml-2 text-sm text-gray-700">
-                      <%= raw(attr['label'] || attr_name.humanize) %>
+                      <%= attr['label'] || attr_name.humanize %>
                       <%= raw(render_constraint_badges.call(attr_name, attr)) %>
                     </label>
                   </div>

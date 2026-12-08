@@ -3051,9 +3051,10 @@ class ProjectsController < ApplicationController
         end
         if gsi_rows.any?
           @gsi = OpenStruct.new(gsi_rows.first)
-          if @gsi.content.present?
+          gene_ids = @gsi.content.to_s.split(',').map(&:to_i).select(&:positive?)
+          if gene_ids.any?
             gene_rows = conn.select_all(
-              "SELECT * FROM genes WHERE id IN (#{@gsi.content})"
+              "SELECT * FROM genes WHERE id IN (#{gene_ids.join(',')})"
             )
             @genes = gene_rows.map { |r| OpenStruct.new(r) }
           end

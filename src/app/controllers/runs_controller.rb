@@ -901,7 +901,7 @@ class RunsController < ApplicationController
       @version =@project.version
       @h_env = Basic.safe_parse_json(@version.env_json, {})
       @list_docker_image_names = @h_env['docker_images'].keys.map{|k| @h_env['docker_images'][k]["name"] + ":" + @h_env['docker_images'][k]["tag"]}
-      @docker_images = DockerImage.where("full_name in (#{@list_docker_image_names.map{|e| "'#{e}'"}.join(",")})").all
+      @docker_images = DockerImage.where(full_name: @list_docker_image_names).to_a
       @asap_docker_image = @docker_images.select{|e| e.name == ENV.fetch('ASAP_DOCKER_NAME')}.first
 
       @step = @run.step

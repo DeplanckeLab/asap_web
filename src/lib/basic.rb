@@ -5184,11 +5184,7 @@ module Basic
 
       begin
         h_s3_settings = get_s3_settings()
-        s3b = {
-          :key => '20000-af8a16d143d9920a26869b30700c3da4',
-          :endpoint => 'https://s3.epfl.ch',
-          :region => 'us-west-2'
-        }
+        s3b = ProjectS3Archive.bucket_config
         s3 = connect_s3(s3b, h_s3_settings)
 
         p.update_archive_metadata!(archive_status_id: 4)

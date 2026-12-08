@@ -52,6 +52,8 @@ src/package-lock.json
 *.bkp.*
 *.bak
 *.bak.*
+*.ori
+*.orig
 
 src/public/asap_poster_2026.mp4
 

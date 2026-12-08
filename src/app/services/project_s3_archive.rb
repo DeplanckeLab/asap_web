@@ -11,13 +11,18 @@ class ProjectS3Archive
   # Objects smaller than this cannot hold a project (an empty gzip stream is ~29 bytes).
   MIN_ARCHIVE_BYTES = 1024
 
+  # The EPFL S3 bucket holding project archives: the single definition, used by Basic, StorageUsageReport
+  # and rake tasks. The bucket name is an identifier, not a credential (credentials come from
+  # Basic.get_s3_settings), hence the gitleaks:allow marker.
+  BUCKET_CONFIG = {
+    key: '20000-af8a16d143d9920a26869b30700c3da4', # gitleaks:allow
+    endpoint: 'https://s3.epfl.ch',
+    region: 'us-west-2'
+  }.freeze
+
   class << self
     def bucket_config
-      {
-        key: '20000-af8a16d143d9920a26869b30700c3da4',
-        endpoint: 'https://s3.epfl.ch',
-        region: 'us-west-2'
-      }
+      BUCKET_CONFIG
     end
 
     # Size in bytes of the project's archive object on S3, or nil when there is none, it is

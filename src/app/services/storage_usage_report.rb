@@ -9,11 +9,7 @@ class StorageUsageReport
   DEFAULT_TOP_N = 50
 
   # Same bucket used by Basic.unarchive / archive.rake for project archives.
-  ARCHIVE_S3_BUCKET = {
-    key: '20000-af8a16d143d9920a26869b30700c3da4',
-    endpoint: 'https://s3.epfl.ch',
-    region: 'us-west-2'
-  }.freeze
+  ARCHIVE_S3_BUCKET = ProjectS3Archive::BUCKET_CONFIG
 
   CATEGORY_LABELS = {
     unarchived_project: 'Unarchived projects',

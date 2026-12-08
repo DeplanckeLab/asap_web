@@ -447,6 +447,16 @@ class SlurmJobMonitorJob < ApplicationJob
       end
     end
 
+    # The script's own error in output.json: asap_run's ErrorJSON writes displayed_error there and exits non-zero, which
+    # (set -e in the batch script) marks the SLURM job FAILED. Without this, export_h5ad's "Loom to H5AD conversion
+    # failed: ..." became "SLURM job finished with status: failed". Only an output.json written by this run counts.
+    output_json = output_dir + 'output.json'
+    if output_json_fresh_for_run?(run, output_json)
+      h_output = Basic.safe_parse_json(File.read(output_json), {})
+      script_error = h_output.is_a?(Hash) ? h_output['displayed_error'] : nil
+      return script_error.is_a?(Array) ? script_error.join('; ') : script_error.to_s if script_error.present?
+    end
+
     # Container killed by the system (usually out of memory): it reported nothing and exec.err does not say why.
     # Same generic message for every step; advice for a step comes from its asap_run script (displayed_error above).
     exit_status = CrashedRunMessage.exit_status_from_run_details(output_dir + 'exec_run_details.log')

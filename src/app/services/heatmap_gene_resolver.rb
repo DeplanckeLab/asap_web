@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
 # Resolves a selected gene set item (global reference, imported/local, or manual)
-# into a plain list of gene identifiers ({ symbol:, ensembl_id: }).
+# into a plain list of gene identifiers ({ symbol:, ensembl_id:[, stable_id:] }).
 #
 # The heatmap compute script (heatmap.v8.py) matches these identifiers against
 # the loom's own gene metadata, so we deliberately do NOT map to dataset stable
 # indices here. This keeps resolution independent of the loom file and reusable
-# from the run-submission path (Basic.set_run).
+# from the run-submission path (Basic.set_run). A stable_id already stored on a
+# local/manual gene set member is passed through: Accession is not unique in a
+# loom (R copies, aliases, "__unknown"), and the stable id names the one row.
 class HeatmapGeneResolver
   LOCAL_PREFIX = "local_collection"
   MANUAL_PREFIX = "manual_local"
@@ -73,8 +75,11 @@ class HeatmapGeneResolver
       next unless gene.is_a?(Hash)
       symbol = gene["symbol"].to_s.strip
       ensembl = gene["ensembl_id"].to_s.strip
-      next if symbol.empty? && ensembl.empty?
-      { symbol: symbol, ensembl_id: ensembl }
+      stable_id = gene["stable_id"].to_s.strip
+      next if symbol.empty? && ensembl.empty? && stable_id.empty?
+      entry = { symbol: symbol, ensembl_id: ensembl }
+      entry[:stable_id] = stable_id unless stable_id.empty?
+      entry
     end
   end
 

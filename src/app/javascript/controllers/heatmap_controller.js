@@ -998,7 +998,44 @@ export default class extends Controller {
     return payload
   }
 
+  // A plotted row is a member when a member names its stable id, its Ensembl ID ("__unknown" never matches) or,
+  // as symbol, its Gene or Original_Gene. Labels alone miss rows: R copies (Flg, Flg.1) share one Ensembl ID and
+  // Gene, and copies are labelled by their Original_Gene.
   buildGeneSetMembershipValues(genes) {
+    const rowLabels = this.meta?.row_labels || []
+    const rowAccessions = this.meta?.row_accessions
+    if (!Array.isArray(rowAccessions) || rowAccessions.length !== rowLabels.length) {
+      return this.buildGeneSetMembershipValuesByLabel(genes)
+    }
+    const key = (value) => (value == null ? "" : String(value).trim().toLowerCase())
+    const stableIds = new Set()
+    const ensemblIds = new Set()
+    const symbols = new Set()
+    for (const gene of Array.isArray(genes) ? genes : []) {
+      const stableId = key(gene?.stable_id)
+      const ensembl = key(gene?.ensembl_id)
+      const symbol = key(gene?.symbol)
+      if (stableId) stableIds.add(stableId)
+      if (ensembl && ensembl !== "__unknown") ensemblIds.add(ensembl)
+      if (symbol) symbols.add(symbol)
+    }
+    const rowStableIds = this.meta?.row_stable_ids || []
+    const rowGenes = this.meta?.row_genes || []
+    const rowOriginalGenes = this.meta?.row_original_genes || []
+    return rowLabels.map((_label, i) => {
+      const stableId = key(rowStableIds[i])
+      const accession = key(rowAccessions[i])
+      const gene = key(rowGenes[i])
+      const original = key(rowOriginalGenes[i])
+      const isMember = (stableId && stableIds.has(stableId)) ||
+        (accession && accession !== "__unknown" && ensemblIds.has(accession)) ||
+        (gene && symbols.has(gene)) || (original && symbols.has(original))
+      return isMember ? "present" : "absent"
+    })
+  }
+
+  // Heatmap runs from before row_accessions: match members on the row label only.
+  buildGeneSetMembershipValuesByLabel(genes) {
     const present = new Set()
     for (const gene of Array.isArray(genes) ? genes : []) {
       const symbol = gene?.symbol != null ? String(gene.symbol).trim() : ""

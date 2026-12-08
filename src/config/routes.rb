@@ -239,8 +239,6 @@ Rails.application.routes.draw do
   scope '/compliance', controller: :compliance do
     get '/', action: :index, as: :compliance_index
     get 'schema/:version', action: :schema_docs, as: :compliance_schema_docs, constraints: { version: /[^\/]+/ }
-    post 'validate', action: :validate, as: :compliance_validate
-    post 'validate_file', action: :validate_file, as: :compliance_validate_file
     
     # Project-specific compliance routes
     scope '/projects/:id' do

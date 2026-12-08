@@ -14,8 +14,6 @@ class ComplianceController < ApplicationController
   before_action :authorize_project_compliance!, only: %i[validate_project fix_project apply_project_fix project_metadata_fields project_status]
   around_action :with_project_compliance_rules_bundle, only: %i[fix_project apply_project_fix]
   skip_before_action :authenticate_user!, only: %i[index schema_docs show_project_result], raise: false
-  # ApplicationController has no global login filter: require one explicitly here.
-  before_action :authenticate_user!, only: %i[validate validate_file]
 
   # GET /compliance
   # Main compliance page showing overview and documentation links
@@ -38,24 +36,6 @@ class ComplianceController < ApplicationController
     # Render the HTML file directly or embed it
     respond_to do |format|
       format.html { render :schema_docs }
-    end
-  end
-
-  # POST /compliance/validate
-  # Start validation for a file (uploaded or existing)
-  def validate
-    if params[:loom_file].present?
-      # Handle uploaded file
-      validate_uploaded_file(params[:loom_file])
-    elsif params[:project_id].present?
-      # Validate existing project
-      validate_existing_project
-    elsif params[:file_path].present?
-      # Server paths are never accepted: they would let users read files outside their projects.
-      render json: { error: 'Validating a server file path is not supported: upload the file or give a project_id' },
-             status: :unprocessable_entity
-    else
-      render json: { error: 'No file or project specified for validation' }, status: :unprocessable_entity
     end
   end
 
@@ -153,20 +133,6 @@ class ComplianceController < ApplicationController
       warnings_count: result&.dig(:warnings_count) || result&.dig(:warnings)&.count || 0,
       schema_version: result&.dig(:schema_version)
     }
-  end
-
-  # POST /compliance/validate_file
-  # Validate an uploaded .loom file synchronously (quick check from the compliance page).
-  # Server file paths are not accepted (they gave access to any file on the server).
-  def validate_file
-    uploaded = params[:file].presence || params[:loom_file].presence
-    if uploaded.nil? && params[:file_path].present?
-      render json: { error: 'Validating a server file path is not supported: upload the file instead' },
-             status: :unprocessable_entity
-      return
-    end
-
-    validate_uploaded_file(uploaded, detailed: true)
   end
 
   # GET /compliance/projects/:id/fix
@@ -1132,76 +1098,6 @@ class ComplianceController < ApplicationController
       numeric_part = identifier.match(/\d+$/).to_s.to_i
       @project = Project.find_by(public_id: numeric_part)
     end
-  end
-
-  def validate_uploaded_file(uploaded, detailed: false)
-    unless uploaded.is_a?(ActionDispatch::Http::UploadedFile)
-      render json: { error: 'No file uploaded' }, status: :unprocessable_entity
-      return
-    end
-
-    unless uploaded.original_filename.to_s.downcase.end_with?('.loom')
-      render json: { error: 'File must be a .loom file' }, status: :unprocessable_entity
-      return
-    end
-
-    # Save temporarily
-    temp_path = Rails.root.join('tmp', 'compliance_validation', "validation_#{SecureRandom.hex(8)}.loom")
-    FileUtils.mkdir_p(File.dirname(temp_path))
-
-    begin
-      IO.copy_stream(uploaded.tempfile, temp_path.to_s)
-
-      result = loom_compliance_result(temp_path.to_s, logger: Rails.logger)
-
-      payload = {
-        valid: result.valid?,
-        filename: uploaded.original_filename,
-        schema_version: result.schema_version,
-        validated_at: result.validated_at,
-        errors: result.errors,
-        warnings: result.warnings,
-        info: result.info
-      }
-      if detailed
-        check_counts = Scfair::ComplianceReportGrouper.summarize_items(result.check_groups)
-        payload[:valid_checks] = result.valid_checks
-        payload[:summary] = {
-          errors_count: result.errors.count,
-          warnings_count: result.warnings.count,
-          info_count: result.info.count,
-          valid_checks_count: check_counts[:passed],
-          skipped_checks_count: check_counts[:skipped]
-        }
-      end
-      render json: payload
-    ensure
-      FileUtils.rm_f(temp_path)
-    end
-  end
-
-  def validate_existing_project
-    identifier = params[:project_id]
-    project = if identifier.to_s.match?(/^\d+$/)
-                Project.find_by(id: identifier.to_i)
-              else
-                Project.find_by(key: identifier)
-              end
-
-    unless project
-      render json: { error: 'Project not found' }, status: :not_found
-      return
-    end
-
-    # Same rule as POST /compliance/projects/:id/validate (authorize_project_compliance!).
-    unless editable?(project)
-      render json: { error: 'Not authorized to validate this project' }, status: :forbidden
-      return
-    end
-
-    project.update!(being_validated: true)
-    ScfairValidationJob.perform_later(project.id)
-    render json: { status: 'queued', project_id: project.id }
   end
 
   # load_validation_result is provided by ComplianceHelpers concern

@@ -171,8 +171,6 @@ import IntegrateProjectsController from "controllers/integrate_projects_controll
 application.register("integrate-projects", IntegrateProjectsController)
 console.log('Integrate projects controller registered')
 
-import ComplianceValidatorController from "controllers/compliance_validator_controller"
-application.register("compliance-validator", ComplianceValidatorController)
 console.log('Compliance validator controller registered')
 
 import MetadataValidationController from "controllers/metadata_validation_controller"

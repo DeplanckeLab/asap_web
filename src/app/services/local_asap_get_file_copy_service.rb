@@ -243,11 +243,14 @@ class LocalAsapGetFileCopyService
     end
 
     def get_file_authorized?(project:, filename:, step_name:, run:, ext:, json_allowed:)
-      part1 = readable?(project) && (exportable?(project) || IMAGE_EXT.include?(ext))
-      part2 = (step_name == 'visualization' && filename.to_s.match?(/trajectory/) && ext == 'json')
-      part3 = (step_name.present? && run && exportable_item?(project, run))
-      part4 = json_allowed
-      part1 || part2 || part3 || part4
+      # Same rule as ProjectsController#get_file: reading is always required.
+      return false unless readable?(project)
+
+      exportable?(project) ||
+        IMAGE_EXT.include?(ext) ||
+        (step_name == 'visualization' && filename.to_s.match?(/trajectory/) && ext == 'json') ||
+        (step_name.present? && run && exportable_item?(project, run)) ||
+        json_allowed
     end
 
     private

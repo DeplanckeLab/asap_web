@@ -77,7 +77,7 @@
       <div class="flex items-start gap-3">
         <i class="fas fa-info-circle text-blue-600 mt-0.5"></i>
         <div class="text-sm text-blue-800">
-          <%= raw @step.description %>
+          <%= sanitize @step.description %>
         </div>
       </div>
     </div>

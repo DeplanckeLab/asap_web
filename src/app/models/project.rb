@@ -9,6 +9,9 @@ class Project < ApplicationRecord
   before_save :sanitize_non_raw_text_parsing_attrs!
 
   validates :key, presence: true, uniqueness: { case_sensitive: true }
+  # The key is a directory name under USER_DATA_DIR and appears in URLs: letters and digits only.
+  validates :key, format: { with: /\A[a-z0-9]{1,32}\z/, message: 'must be 1-32 lowercase letters or digits' },
+                  if: -> { new_record? || will_save_change_to_key? }
   # Cancel active compute before cascade-destroy removes run rows (slurm_job_id /
   # command_json). Without this, project destroy left SLURM/Docker/R orphans.
   # Remove fus rows (raw delete) so upload rows cannot block project delete.

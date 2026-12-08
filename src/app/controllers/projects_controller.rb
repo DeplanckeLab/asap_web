@@ -9,6 +9,11 @@ require 'set'
 
 class ProjectsController < ApplicationController
   include ComplianceHelpers
+
+  # Request parameters naming a file of the project (e.g. loom_file=parsing/output.loom). Actions join
+  # them to the project directory, so they must be relative paths that stay inside it.
+  PROJECT_FILE_PATH_PARAMS = %i[loom_file loom_path data_file filepath].freeze
+  before_action :reject_unsafe_project_file_params!
   helper_method :de_filter_cache_key, :metadata_only_view_request?, :force_unarchive_requested?, :selectable_project_types
   rescue_from ActiveRecord::RecordNotFound, with: :handle_project_not_found
 
@@ -829,8 +834,11 @@ class ProjectsController < ApplicationController
     @project = Project.new(project_params)
     @catalog_import_candidate = catalog_import_for_create
 
-    # Guest sandbox projects must use the session sandbox key so access checks pass.
-    @project.key = session[:sandbox] unless current_user
+    # The key decides the project's directory, so it never comes from the request as such:
+    # guests use their session sandbox key (access checks rely on it); a signed-in user may only
+    # name the key of an existing project they can edit (parsing reset recreates that project).
+    # Any other new project gets a generated key below.
+    @project.key = key_for_new_project(params.dig(:project, :key))
 
     # New projects always use the latest activated ASAP release (version is not user-selectable).
     latest_version_id = Version.latest_active&.id
@@ -2383,7 +2391,16 @@ class ProjectsController < ApplicationController
       Rails.logger.info "get_file: filename=#{filename}, step_name=#{step_name}, ext=#{ext}, json_allowed=#{json_allowed}, filepath=#{filepath}"
       Rails.logger.info "get_file: readable?=#{readable?(@project)}, exportable?=#{exportable?(@project)}"
       
-      authorized = readable?(@project) and (exportable?(@project) or ['png', 'pdf', 'jpeg', 'jpg'].include?(ext)) or (step_name == 'visualization' and filename.match(/trajectory/) and ext == 'json') or (step_name and run and exportable_item?(@project, run)) or json_allowed
+      # Reading is always required; beyond that, raw files need export rights (view-only shares get
+      # images, trajectory and parsing JSON, and their own runs' files). Same rule as
+      # LocalAsapGetFileCopyService::AccessContext#get_file_authorized?.
+      authorized = readable?(@project) && (
+        exportable?(@project) ||
+        ['png', 'pdf', 'jpeg', 'jpg'].include?(ext) ||
+        (step_name == 'visualization' && filename.to_s.match?(/trajectory/) && ext == 'json') ||
+        (step_name.present? && run && exportable_item?(@project, run)) ||
+        json_allowed
+      )
       Rails.logger.info "get_file: authorized=#{authorized}"
       
       if authorized
@@ -2488,8 +2505,9 @@ class ProjectsController < ApplicationController
         end
 
         loom_file = @project_dir + annot.filepath
-        cmd = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata -loom #{loom_file} -meta \"#{annot.name}\" -names"
-        tmp_res = Basic.safe_parse_json(`#{cmd}`, {})
+        tmp_res = Basic.safe_parse_json(
+          Basic.local_asap_jar_output('-T', 'ExtractMetadata', '-loom', loom_file, '-meta', annot.name, '-names'), {}
+        )
 
         cats = Basic.safe_parse_json(annot.list_cat_json, [])
         if cats.blank? && tmp_res['values'].is_a?(Array)
@@ -15054,15 +15072,17 @@ class ProjectsController < ApplicationController
       next unless to_compute
 
       loom_file = project_dir + loom_path
-      cmd = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata -loom #{loom_file} -meta /row_attrs/Accession"
-      h_res = Basic.safe_parse_json(`#{cmd}`, {})
+      h_res = Basic.safe_parse_json(
+        Basic.local_asap_jar_output('-T', 'ExtractMetadata', '-loom', loom_file, '-meta', '/row_attrs/Accession'), {}
+      )
       if h_res['values']
         h_res['values'].each { |v| h_ensembl_ids[v] = 1 }
       end
       h_ensembl_ids_by_loom_path[loom_path] = h_res['values']
 
-      cmd2 = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata -loom #{loom_file} -meta /row_attrs/Gene"
-      h_res2 = Basic.safe_parse_json(`#{cmd2}`, {})
+      h_res2 = Basic.safe_parse_json(
+        Basic.local_asap_jar_output('-T', 'ExtractMetadata', '-loom', loom_file, '-meta', '/row_attrs/Gene'), {}
+      )
       h_gene_names_by_loom_path[loom_path] = h_res2['values']
     end
 
@@ -15107,8 +15127,7 @@ class ProjectsController < ApplicationController
       end
 
       unless vals.is_a?(Array) && vals[0].is_a?(Array)
-        cmd3 = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata --scientific -prec 5 -loom #{loom_file} -meta \"#{annot.name}\""
-        h_results = Basic.safe_parse_json(`#{cmd3}`.force_encoding(Encoding::ISO_8859_1).encode(Encoding::UTF_8), {})
+        h_results = Basic.safe_parse_json(Basic.local_asap_jar_output('-T', 'ExtractMetadata', '--scientific', '-prec', '5', '-loom', loom_file, '-meta', annot.name).force_encoding(Encoding::ISO_8859_1).encode(Encoding::UTF_8), {})
         vals = h_results['values']
         attrs_via_h5py = false
         unless vals.is_a?(Array) && vals[0].is_a?(Array)
@@ -16853,10 +16872,52 @@ class ProjectsController < ApplicationController
       end
     end
 
+    # Key for a project being created: the guest's sandbox key, or for a signed-in user the requested
+    # key only when it names an existing project they can edit (it is then replaced); otherwise nil,
+    # and create generates one.
+    def key_for_new_project(requested_key)
+      return session[:sandbox] unless current_user
+
+      requested = requested_key.to_s.strip
+      return nil if requested.empty?
+
+      existing = Project.find_by(key: requested)
+      existing && editable?(existing) ? requested : nil
+    end
+
+    # A project file parameter must be a plain relative path: not absolute, no '..' segment, no
+    # backslash or control character. Joined to the project directory, it cannot leave it.
+    def self.safe_project_relative_path?(value)
+      return false unless value.is_a?(String)
+      return false if value.match?(/[\\\x00-\x1f]/)
+      return false if value.start_with?('/', '~')
+
+      value.split('/').none? { |segment| segment == '..' }
+    end
+
+    def reject_unsafe_project_file_params!
+      PROJECT_FILE_PATH_PARAMS.each do |name|
+        next unless params.key?(name)
+
+        value = params[name]
+        next if value.is_a?(String) && value.strip.empty?
+        next if self.class.safe_project_relative_path?(value.is_a?(String) ? value.strip : value)
+
+        Rails.logger.warn("[ProjectsController] rejected #{name}=#{value.inspect[0, 200]}")
+        message = "Invalid #{name}: expected a path inside the project"
+        respond_to do |format|
+          format.html { render plain: message, status: :bad_request }
+          format.any { render json: { error: message }, status: :bad_request }
+        end
+        return
+      end
+    end
+
     # Only allow a list of trusted parameters through.
     def project_params
+      # :key is not permitted: create resolves it itself, and a project's key never changes.
       params.fetch(:project, {}).permit(
-        :name, :key, :description, :organism_id, :project_type_id, 
+        :name, :description, :organism_id, :project_type_id, 
         :version_id, :step_id, :status_id, :technology, :tissue, :extra_info, :input_filename,
         :parsing_attrs_json, :nber_cols, :nber_rows, :extension, :fu_id, :exported_project_id
       )

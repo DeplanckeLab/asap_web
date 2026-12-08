@@ -349,15 +349,6 @@ class H5DataService
     end
   end
 
-  # 2. UMAP coordinates (from JSON file)
-  def self.get_umap_coordinates(umap_path)
-    #raise "UMAP file not found: #{umap_path}" unless File.exist?(umap_path)
-    #JSON.parse(File.read(umap_path))
-    cmd = "java -jar lib/ASAP.jar -T ExtractMetadata -meta /col_attrs/#{annot_name} -loom #{h5_path}"
-
-    stdout, stderr, status = Open3.capture3(cmd)
-  end
-
   # 3. Annotation categories (category => [cell_ids])
   def self.get_annotation_categories(h5_path, annot_name, dataset_metadata_path = nil)
     cmd = asap_command(

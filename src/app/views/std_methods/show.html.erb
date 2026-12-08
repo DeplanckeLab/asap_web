@@ -54,7 +54,7 @@
       <% if @std_method.description.present? %>
         <div class="px-4 py-3">
           <dt class="font-medium text-gray-900 mb-2">Description</dt>
-          <dd class="text-gray-600 whitespace-pre-line"><%= raw @std_method.description %></dd>
+          <dd class="text-gray-600 whitespace-pre-line"><%= sanitize @std_method.description %></dd>
         </div>
       <% end %>
       <% if @std_method.command_program.present? %>

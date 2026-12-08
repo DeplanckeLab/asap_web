@@ -1,0 +1,134 @@
+# frozen_string_literal: true
+
+require 'test_helper'
+require 'minitest/mock'
+
+# Regression tests for the 2026-12 security audit: project key from the request, get_file
+# authorization, project file path parameters, contact form limits and the CSP header.
+class SecurityAuditHardeningTest < ActionDispatch::IntegrationTest
+  include Devise::Test::IntegrationHelpers
+
+  setup do
+    @owner = register_for_test_cleanup(
+      User.create!(email: "audit_owner_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
+    )
+    @viewer = register_for_test_cleanup(
+      User.create!(email: "audit_viewer_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
+    )
+    @project = create_test_project!(user_id: @owner.id, public: false)
+  end
+
+  teardown do
+    HomeController.contact_rate_limit_store = nil
+    destroy_registered_test_records!
+  end
+
+  # --- project key ---
+
+  test 'project keys must be plain lowercase letters and digits' do
+    %w[../../../../etc a/b ABC key.with.dots].each do |key|
+      project = Project.new(name: 'x', key: key)
+      project.valid?
+      assert project.errors[:key].any?, "#{key} should be refused"
+    end
+  end
+
+  def key_for_new_project_as(user, requested_key)
+    controller = ProjectsController.new
+    controller.request = ActionDispatch::TestRequest.create
+    controller.define_singleton_method(:current_user) { user }
+    controller.send(:key_for_new_project, requested_key)
+  end
+
+  test 'a signed-in user cannot choose the key of a new project' do
+    assert_nil key_for_new_project_as(@owner, '../../../../etc')
+    assert_nil key_for_new_project_as(@owner, 'chosenkey1'), 'a free key from the request must not be used'
+    assert_nil key_for_new_project_as(@viewer, @project.key), "another user's project key must not be reused"
+    assert_equal @project.key, key_for_new_project_as(@owner, @project.key), 'the owner may recreate their project'
+  end
+
+  test 'update cannot change a project key' do
+    sign_in @owner
+    original = @project.key
+    patch project_path(@project.key), params: { project: { key: 'otherkey12', name: @project.name } }
+    assert_equal original, @project.reload.key
+  end
+
+  # --- get_file authorization ---
+
+  test 'a view-only share cannot download raw files' do
+    register_for_test_cleanup(Share.create!(project_id: @project.id, user_id: @viewer.id, view_perm: true, export_perm: false))
+    sign_in @viewer
+    get get_file_project_path(@project.key), params: { step: 'parsing', filename: 'output.loom' }
+    assert_response :forbidden
+  end
+
+  test 'a share with export rights passes the authorization check' do
+    register_for_test_cleanup(Share.create!(project_id: @project.id, user_id: @viewer.id, view_perm: true, export_perm: true))
+    sign_in @viewer
+    get get_file_project_path(@project.key), params: { step: 'parsing', filename: 'output.loom' }
+    refute_equal 403, response.status
+  end
+
+  test 'non-readers get nothing, even the JSON and trajectory exceptions' do
+    sign_in @viewer
+    get get_file_project_path(@project.key), params: { step: 'parsing', filename: 'output.json' }
+    refute_includes [200], response.status
+    refute_match(/\A\s*[\[{]/, response.body.to_s)
+  end
+
+  # --- project file path parameters ---
+
+  test 'file path parameters must stay inside the project' do
+    sign_in @owner
+    ['/etc/passwd', '../../other/parsing/output.loom', 'parsing/../../x.loom', "parsing\\output.loom"].each do |bad|
+      get spatial_data_project_path(@project.key), params: { metadata_id: 1, loom_file: bad }, headers: { 'HTTP_ACCEPT' => 'application/json' }
+      assert_response :bad_request, bad
+    end
+  end
+
+  test 'relative file path parameters are accepted' do
+    assert ProjectsController.safe_project_relative_path?('parsing/output.loom')
+    assert ProjectsController.safe_project_relative_path?('cell_filtering/80169/output.loom')
+    refute ProjectsController.safe_project_relative_path?('/data/asap2/users/1/abc/parsing/output.loom')
+    refute ProjectsController.safe_project_relative_path?('~/x.loom')
+  end
+
+  # --- contact form ---
+
+  test 'contact form refuses too many attachments' do
+    files = Array.new(HomeController::CONTACT_MAX_ATTACHMENTS + 1) do |i|
+      path = Rails.root.join('tmp', "audit_contact_#{SecureRandom.hex(3)}_#{i}.txt")
+      File.write(path, 'x')
+      Rack::Test::UploadedFile.new(path.to_s, 'text/plain')
+    end
+    post contact_submit_home_index_path, params: { subject: 'Hi', body: 'Hello', email: 'guest@example.com', attachments: files }
+    assert_response :unprocessable_entity
+  ensure
+    Dir.glob(Rails.root.join('tmp', 'audit_contact_*.txt')).each { |f| File.delete(f) }
+  end
+
+  test 'contact form is rate limited per client' do
+    HomeController.contact_rate_limit_store = ActiveSupport::Cache::MemoryStore.new
+    ContactMailer.stub(:contact_email, ->(**_kw) { Struct.new(:deliver_now).new(true) }) do
+      Integer(ENV.fetch('CONTACT_FORM_LIMIT', '5')).times do
+        post contact_submit_home_index_path, params: { subject: 'Hi', body: 'Hello', email: 'guest@example.com' },
+                                             headers: { 'HTTP_X_REAL_IP' => '198.51.100.77' }
+        assert_response :redirect
+      end
+      post contact_submit_home_index_path, params: { subject: 'Hi', body: 'Hello', email: 'guest@example.com' },
+                                           headers: { 'HTTP_X_REAL_IP' => '198.51.100.77' }
+      assert_response :too_many_requests
+    end
+  end
+
+  # --- Content Security Policy ---
+
+  test 'pages send the enforced CSP directives' do
+    get root_path
+    csp = response.headers['Content-Security-Policy'].to_s
+    assert_includes csp, "object-src 'none'"
+    assert_includes csp, "base-uri 'self'"
+    assert_includes csp, "frame-ancestors 'self'"
+  end
+end

@@ -25,14 +25,11 @@ module Users
       ip = request_creator_ip.presence || request.remote_ip
       return if ip.blank?
 
-      window = self.class.attempt_window
-      bucket = Time.now.to_i / window
-      store = attempts_store || Rails.cache
-      count = store.increment("sign_in_attempts:#{ip}:#{bucket}", 1, expires_in: window * 2)
-      return if count.nil? || count <= self.class.attempt_limit
-
+      RequestRateLimit.hit!('sign_in', ip, limit: self.class.attempt_limit, window: self.class.attempt_window,
+                                         store: attempts_store || Rails.cache, message: 'Too many sign-in attempts.')
+    rescue RequestRateLimit::Exceeded => e
       Rails.logger.warn("[Users::SessionsController] sign-in attempts limited for #{ip}")
-      retry_after = window - (Time.now.to_i % window)
+      retry_after = e.retry_after
       message = "Too many sign-in attempts. Try again in #{(retry_after / 60.0).ceil} minute(s)."
       response.set_header('Retry-After', retry_after.to_s)
       respond_to do |format|

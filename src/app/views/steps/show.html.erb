@@ -52,7 +52,7 @@
       <% if @step.description.present? %>
         <div class="px-4 py-3">
           <dt class="font-medium text-gray-900 mb-2">Description</dt>
-          <dd class="text-gray-600 whitespace-pre-line"><%= raw @step.description %></dd>
+          <dd class="text-gray-600 whitespace-pre-line"><%= sanitize @step.description %></dd>
         </div>
       <% end %>
       <% if @step.group_name.present? %>

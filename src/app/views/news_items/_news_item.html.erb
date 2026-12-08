@@ -25,9 +25,9 @@
         <% end %>
       </div>
       <h2 class="text-sm font-semibold <%= scheme[:title] %>">
-        <%= link_to raw(news_item.title), news_item_path(news_item), class: "hover:underline" %>
+        <%= link_to sanitize(news_item.title), news_item_path(news_item), class: "hover:underline" %>
       </h2>
-      <p class="mt-1 text-sm whitespace-pre-line <%= scheme[:body] %>"><%= raw news_item.body %></p>
+      <p class="mt-1 text-sm whitespace-pre-line <%= scheme[:body] %>"><%= sanitize news_item.body %></p>
       <% if news_item.github_synced? %>
         <p class="mt-2 text-xs">
           <%= link_to "GitHub discussion ##{news_item.github_discussion_number}",

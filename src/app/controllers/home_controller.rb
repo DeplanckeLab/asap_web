@@ -5,6 +5,8 @@ require 'yaml'
 
 class HomeController < ApplicationController
   skip_before_action :authenticate_user!, raise: false
+  # Store for the contact form counters; nil means Rails.cache (tests set a MemoryStore).
+  class_attribute :contact_rate_limit_store, default: nil
   before_action :authenticate_user!, only: [:rate, :rate_submit]
 
   ADMIN_ONLY_OPENAPI_PATHS = [
@@ -202,6 +204,14 @@ class HomeController < ApplicationController
     redirect_to edit_user_registration_path, alert: "ORCID association failed."
   end
 
+  # Contact form limits (the form is open to guests): message size, attachments, and messages
+  # per client address (CONTACT_FORM_LIMIT per CONTACT_FORM_WINDOW_SEC).
+  CONTACT_MAX_SUBJECT = 200
+  CONTACT_MAX_BODY = 20_000
+  CONTACT_MAX_ATTACHMENTS = 5
+  CONTACT_MAX_ATTACHMENT_BYTES = 10.megabytes
+  CONTACT_MAX_TOTAL_ATTACHMENT_BYTES = 20.megabytes
+
   def contact_submit
     subject = params[:subject].to_s.strip
     body = params[:body].to_s.strip
@@ -223,10 +233,38 @@ class HomeController < ApplicationController
       return
     end
 
+    if subject.length > CONTACT_MAX_SUBJECT || body.length > CONTACT_MAX_BODY
+      flash.now[:alert] = "Please keep the subject under #{CONTACT_MAX_SUBJECT} characters and the message under #{CONTACT_MAX_BODY} characters."
+      render :contact, status: :unprocessable_entity
+      return
+    end
+
+    files = Array(params[:attachments]).select { |file| file.respond_to?(:read) && file.respond_to?(:size) }
+    sizes = files.map(&:size)
+    if files.size > CONTACT_MAX_ATTACHMENTS || sizes.any? { |s| s > CONTACT_MAX_ATTACHMENT_BYTES } ||
+       sizes.sum > CONTACT_MAX_TOTAL_ATTACHMENT_BYTES
+      flash.now[:alert] = "Attachments are limited to #{CONTACT_MAX_ATTACHMENTS} files of at most " \
+                          "#{CONTACT_MAX_ATTACHMENT_BYTES / 1.megabyte} MB each (#{CONTACT_MAX_TOTAL_ATTACHMENT_BYTES / 1.megabyte} MB in total)."
+      render :contact, status: :unprocessable_entity
+      return
+    end
+
+    begin
+      RequestRateLimit.hit!('contact_form', current_user ? "user:#{current_user.id}" : "ip:#{request_creator_ip}",
+                            limit: Integer(ENV.fetch('CONTACT_FORM_LIMIT', '5')),
+                            window: Integer(ENV.fetch('CONTACT_FORM_WINDOW_SEC', '3600')),
+                            store: self.class.contact_rate_limit_store || Rails.cache,
+                            message: 'Too many messages sent from your connection. Please try again later.')
+    rescue RequestRateLimit::Exceeded => e
+      response.set_header('Retry-After', e.retry_after.to_s)
+      flash.now[:alert] = e.message
+      render :contact, status: :too_many_requests
+      return
+    end
+
     attachments_data = []
-    if params[:attachments].present?
-      Array(params[:attachments]).each do |file|
-        next unless file.respond_to?(:read)
+    if files.any?
+      files.each do |file|
         attachments_data << {
           filename: file.original_filename,
           content_type: file.content_type,

@@ -1,3 +1,4 @@
+require 'open3'
 require 'cgi'
 require 'zlib'
 
@@ -60,6 +61,15 @@ module Basic
   #class Basic
 
   class << self
+    # Runs the local ASAP.jar with arguments handed straight to java, without a shell, so loom paths
+    # and metadata names (uploaded column names are user-controlled) cannot inject shell commands.
+    # Returns stdout, like the backtick calls it replaces.
+    def local_asap_jar_output(*args)
+      jar = File.join(ENV.fetch('LOCAL_ASAP_RUN_DIR'), 'ASAP.jar')
+      stdout, _status = Open3.capture2('java', '-jar', jar, *args.map(&:to_s))
+      stdout
+    end
+
 
     def asap_data_db_name_from_env!(h_env)
       db_name = if ENV["ASAP2_REMOTE_DB"].present?
@@ -481,8 +491,7 @@ module Basic
       puts "get cells..."
       cells = H5DataService.get_metadata_vector(loom_path.to_s, '/col_attrs/CellID')
       if cells.blank?
-        cmd = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata -loom #{loom_path} -meta /col_attrs/CellID"
-        output = `#{cmd}`
+        output = local_asap_jar_output('-T', 'ExtractMetadata', '-loom', loom_path, '-meta', '/col_attrs/CellID')
         File.open(project_dir + 'parsing' + 'cell_ids', 'w') do |fout|
           fout.write(output)
         end
@@ -2743,8 +2752,7 @@ module Basic
       end
 
       unless vals.is_a?(Array) && vals[0].is_a?(Array)
-        cmd = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata --scientific -prec 5 -loom #{loom_file} -meta \"#{annot.name}\""
-        h_results = Basic.safe_parse_json(`#{cmd}`.force_encoding(Encoding::ISO_8859_1).encode(Encoding::UTF_8), {})
+        h_results = Basic.safe_parse_json(local_asap_jar_output('-T', 'ExtractMetadata', '--scientific', '-prec', '5', '-loom', loom_file, '-meta', annot.name).force_encoding(Encoding::ISO_8859_1).encode(Encoding::UTF_8), {})
         vals = h_results['values']
       end
 
@@ -6532,11 +6540,10 @@ module Basic
         ## save list of stable_ids in file
         stable_ids_file = project_dir + (annot.filepath + ".stable_ids")
         if !File.exist? stable_ids_file #annot.store_run_id == annot.run_id and annot.dim == 3
-          cmd = "java -jar #{ENV.fetch('LOCAL_ASAP_RUN_DIR')}/ASAP.jar -T ExtractMetadata -loom #{project_dir + annot.filepath} -meta /col_attrs/_StableID"
        #   res = Basic.safe_parse_json(`#{cmd}`, {})
        #   stable_ids = res['values']
           File.open(stable_ids_file, "w") do |fout|
-            fout.write(`#{cmd}`)
+            fout.write(local_asap_jar_output('-T', 'ExtractMetadata', '-loom', project_dir + annot.filepath, '-meta', '/col_attrs/_StableID'))
           end
         end
         

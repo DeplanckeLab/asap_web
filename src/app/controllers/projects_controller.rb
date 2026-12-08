@@ -385,7 +385,7 @@ class ProjectsController < ApplicationController
 
       if @load_sub_view && params[:gene_list_run_id].present? && params[:gene_list_type].present?
         begin
-          gl_run = Run.find(params[:gene_list_run_id])
+          gl_run = Run.where(project_id: @project.id).find(params[:gene_list_run_id])
           gl_step = gl_run.step
           gl_std_method = gl_run.std_method
           params[:type] = params[:gene_list_type]
@@ -451,7 +451,7 @@ class ProjectsController < ApplicationController
 
       if @load_sub_view && params[:geneset_list_run_id].present? && params[:geneset_list_type].present?
         begin
-          gs_run = Run.find(params[:geneset_list_run_id])
+          gs_run = Run.where(project_id: @project.id).find(params[:geneset_list_run_id])
           gs_step = gs_run.step
           gs_std_method = gs_run.std_method
           params[:type] = params[:geneset_list_type]
@@ -3023,7 +3023,7 @@ class ProjectsController < ApplicationController
     @h_enriched_genes = {}
     @gsi_redirected_from = nil
 
-    ge_run = Run.find_by(id: params[:ge_run_id])
+    ge_run = Run.find_by(id: params[:ge_run_id], project_id: @project.id)
     h_ge_run_attrs = ge_run ? Basic.safe_parse_json(ge_run.attrs_json, {}) : {}
     gene_set_id = params[:gene_set_id] || h_ge_run_attrs['gene_set_id']
     requested_identifier = params[:identifier].to_s.strip
@@ -6296,7 +6296,9 @@ class ProjectsController < ApplicationController
     cat_idx = params[:cat_idx].to_i
     cat_name = params[:cat_name]
 
-    annot = Annot.find_by(id: annot_id)
+    # Only annotations of this project: the read check covers @project, and the status refresh
+    # below writes to the annotation.
+    annot = Annot.find_by(id: annot_id, project_id: @project.id)
     return render(json: { error: "Annotation not found" }, status: :not_found) unless annot
 
     annot_cell_set = AnnotCellSet.where(annot_id: annot.id, cat_idx: cat_idx).first
@@ -12768,7 +12770,7 @@ class ProjectsController < ApplicationController
 
       if @load_sub_view && params[:gene_list_run_id].present? && params[:gene_list_type].present?
         begin
-          gl_run = Run.find(params[:gene_list_run_id])
+          gl_run = Run.where(project_id: @project.id).find(params[:gene_list_run_id])
           gl_step = gl_run.step
           gl_std_method = gl_run.std_method
           params[:type] = params[:gene_list_type]
@@ -12834,7 +12836,7 @@ class ProjectsController < ApplicationController
 
       if @load_sub_view && params[:geneset_list_run_id].present? && params[:geneset_list_type].present?
         begin
-          gs_run = Run.find(params[:geneset_list_run_id])
+          gs_run = Run.where(project_id: @project.id).find(params[:geneset_list_run_id])
           gs_step = gs_run.step
           gs_std_method = gs_run.std_method
           params[:type] = params[:geneset_list_type]

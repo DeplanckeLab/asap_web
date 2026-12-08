@@ -165,6 +165,34 @@ class SecurityAuditHardeningTest < ActionDispatch::IntegrationTest
     assert_redirected_to unauthorized_path
   end
 
+  test 'get_annot_info only accepts annotations of the requested project' do
+    sc_type = ProjectType.find_by(id: 1)
+    skip 'single-cell project type (id 1) missing in the test database' unless sc_type
+    own_project = create_test_project!(user_id: @owner.id, public: false, project_type_id: sc_type.id)
+    other_project = create_test_project!(user_id: @viewer.id, public: false, project_type_id: sc_type.id)
+    own_annot = register_for_test_cleanup(Annot.create!(project_id: own_project.id, name: '/col_attrs/mine', filepath: 'parsing/output.loom', dim: 1))
+    other_annot = register_for_test_cleanup(Annot.create!(project_id: other_project.id, name: '/col_attrs/secret', filepath: 'parsing/output.loom', dim: 1))
+    sign_in @owner
+
+    get get_annot_info_project_path(own_project.key), params: { annot_id: own_annot.id, cat_idx: 0 },
+                                                      headers: { 'HTTP_ACCEPT' => 'application/json' }
+    assert_response :success, 'an annotation of the project itself works'
+    assert_equal own_annot.id, JSON.parse(response.body)['annot_id']
+
+    get get_annot_info_project_path(own_project.key), params: { annot_id: other_annot.id, cat_idx: 0 },
+                                                      headers: { 'HTTP_ACCEPT' => 'application/json' }
+    assert_response :not_found
+    assert_nil AnnotationStatus.find_by(annot_id: other_annot.id), "no status may be written for another project's annotation"
+  end
+
+  test 'password reset answers the same whether or not the account exists' do
+    post user_password_path, params: { user: { email: @owner.email } }
+    known = [response.status, flash[:notice]]
+    post user_password_path, params: { user: { email: "nobody_#{SecureRandom.hex(4)}@example.com" } }
+    assert_equal known, [response.status, flash[:notice]]
+    assert_match(/If your email address exists/, flash[:notice].to_s)
+  end
+
   # --- project file path parameters ---
 
   test 'file path parameters must stay inside the project' do

@@ -3685,18 +3685,25 @@ export default class extends Controller {
   rebuildGeneRowIndex() {
     this.geneRowIndexBySymbol = new Map()
     const rowLabels = this.meta?.row_labels || []
+    // Copies of one gene (R make.unique Flg, Flg.1, Flg.2) share a Gene but are labelled by their file name: index
+    // each row under its label, its Gene and its Original_Gene, so "Flg" finds every copy and "Flg.1" only its row.
+    const rowGenes = this.meta?.row_genes || []
+    const rowOriginalGenes = this.meta?.row_original_genes || []
     for (let i = 0; i < rowLabels.length; i++) {
-      const label = rowLabels[i]
-      if (label == null) continue
-      const symbol = String(label).trim()
-      if (!symbol) continue
-      const key = symbol.toLowerCase()
-      let entry = this.geneRowIndexBySymbol.get(key)
-      if (!entry) {
-        entry = { symbol, indices: [] }
-        this.geneRowIndexBySymbol.set(key, entry)
+      const seenKeys = new Set()
+      for (const name of [rowLabels[i], rowGenes[i], rowOriginalGenes[i]]) {
+        if (name == null) continue
+        const symbol = String(name).trim()
+        const key = symbol.toLowerCase()
+        if (!symbol || key === "__unknown" || seenKeys.has(key)) continue
+        seenKeys.add(key)
+        let entry = this.geneRowIndexBySymbol.get(key)
+        if (!entry) {
+          entry = { symbol, indices: [] }
+          this.geneRowIndexBySymbol.set(key, entry)
+        }
+        entry.indices.push(i)
       }
-      entry.indices.push(i)
     }
   }
 

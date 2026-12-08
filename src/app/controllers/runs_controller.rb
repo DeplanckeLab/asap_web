@@ -1,5 +1,7 @@
 class RunsController < ApplicationController
   skip_before_action :authenticate_user!, only: [:report_error], raise: false
+  # Scaffold pages (all runs, raw edit forms): admins only. Project pages use show/restart/stop.
+  before_action :authorize_admin, only: [:index, :new, :edit]
   before_action :set_run, only: [:get_de_gene_list, :get_ge_geneset_list, :show, :edit, :update, :destroy, :restart, :stop, :report_error]
   before_action :authorize_publication_snapshot_run_access, only: [:get_de_gene_list, :get_ge_geneset_list, :show, :report_error]
   before_action :get_base_data, only: [:get_de_gene_list, :get_ge_geneset_list]

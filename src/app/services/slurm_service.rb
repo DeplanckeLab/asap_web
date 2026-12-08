@@ -1,6 +1,15 @@
+require 'open3'
 require 'shellwords'
 
 class SlurmService
+  # SLURM job ids: digits, optionally an array task (123_4). Anything else is refused before any
+  # command runs (ids can come from requests).
+  JOB_ID_RE = /\A\d+(?:_\d+)?\z/
+
+  def self.valid_job_id?(slurm_job_id)
+    slurm_job_id.to_s.match?(JOB_ID_RE)
+  end
+
   class SlurmError < StandardError; end
 
   def initialize(logger: Rails.logger)
@@ -100,19 +109,23 @@ class SlurmService
     # The script file path is accessible via shared volumes
     # SLURM_CONF_FILE environment variable points to mounted slurm.conf
     # Explicitly pass --account to ensure it's used for fair-share scheduling
-    account_name = user_id ? "user_#{user_id}" : nil
-    account_flag = account_name ? "--account=#{account_name} " : ""
-    result = `sbatch #{account_flag}--parsable #{script_file} 2>&1`
-    @logger.info("[SlurmService] sbatch exit_code=#{$?.exitstatus} output=#{result.to_s.strip.inspect} for Run##{run_id}")
-    
-    if $?.success?
+    account_name = user_id ? "user_#{user_id.to_i}" : nil
+    sbatch_args = ['sbatch']
+    sbatch_args << "--account=#{account_name}" if account_name
+    sbatch_args += ['--parsable', script_file.to_s]
+    result, status = run_slurm(*sbatch_args)
+    @logger.info("[SlurmService] sbatch exit_code=#{status.exitstatus} output=#{result.to_s.strip.inspect} for Run##{run_id}")
+
+    if status.success?
       slurm_job_id = result.strip
       @logger.info("[SlurmService] Job submitted successfully: SLURM Job ID #{slurm_job_id} for Run##{run_id}")
       begin
-        squeue_snapshot = `squeue -j #{slurm_job_id} -h -o "%i|%T|%R" 2>&1`
-        @logger.info("[SlurmService] post-submit squeue job=#{slurm_job_id} exit_code=#{$?.exitstatus} output=#{squeue_snapshot.to_s.strip.inspect}")
-        scontrol_snapshot = `scontrol show job #{slurm_job_id} 2>&1`
-        @logger.info("[SlurmService] post-submit scontrol job=#{slurm_job_id} exit_code=#{$?.exitstatus} output=#{scontrol_snapshot.to_s.strip.inspect}")
+        raise SlurmError, "sbatch returned an unexpected job id: #{slurm_job_id.inspect}" unless self.class.valid_job_id?(slurm_job_id)
+
+        squeue_snapshot, st = run_slurm('squeue', '-j', slurm_job_id, '-h', '-o', '%i|%T|%R')
+        @logger.info("[SlurmService] post-submit squeue job=#{slurm_job_id} exit_code=#{st.exitstatus} output=#{squeue_snapshot.to_s.strip.inspect}")
+        scontrol_snapshot, st = run_slurm('scontrol', 'show', 'job', slurm_job_id)
+        @logger.info("[SlurmService] post-submit scontrol job=#{slurm_job_id} exit_code=#{st.exitstatus} output=#{scontrol_snapshot.to_s.strip.inspect}")
       rescue => e
         @logger.warn("[SlurmService] Could not capture post-submit SLURM snapshots for job #{slurm_job_id}: #{e.message}")
       end
@@ -126,25 +139,27 @@ class SlurmService
 
   def get_job_status(slurm_job_id, run = nil)
     return nil if slurm_job_id.blank?
-    
+    return :invalid_job unless self.class.valid_job_id?(slurm_job_id)
+
+    slurm_job_id = slurm_job_id.to_s
     # Run squeue directly (SLURM client tools are installed in this container)
-    result = `squeue -j #{slurm_job_id} -h -o "%T" 2>&1`
-    @logger.info("[SlurmService#get_job_status] squeue job=#{slurm_job_id} exit_code=#{$?.exitstatus} output=#{result.to_s.strip.inspect}")
+    result, status = run_slurm('squeue', '-j', slurm_job_id, '-h', '-o', '%T')
+    @logger.info("[SlurmService#get_job_status] squeue job=#{slurm_job_id} exit_code=#{status.exitstatus} output=#{result.to_s.strip.inspect}")
     if result.match?(/Invalid job id specified/i)
       return :invalid_job
     end
-    
-    if $?.success? && !result.strip.empty?
+
+    if status.success? && !result.strip.empty?
       status = result.strip
       return normalize_status(status)
     else
       # Try sacct if squeue doesn't return results
-      result = `sacct -j #{slurm_job_id} -n -o State --parsable2 --noheader 2>&1`
-      @logger.info("[SlurmService#get_job_status] sacct job=#{slurm_job_id} exit_code=#{$?.exitstatus} output=#{result.to_s.strip.inspect}")
+      result, status = run_slurm('sacct', '-j', slurm_job_id, '-n', '-o', 'State', '--parsable2', '--noheader')
+      @logger.info("[SlurmService#get_job_status] sacct job=#{slurm_job_id} exit_code=#{status.exitstatus} output=#{result.to_s.strip.inspect}")
       if result.match?(/Invalid job id specified/i)
         return :invalid_job
       end
-      if $?.success? && !result.strip.empty?
+      if status.success? && !result.strip.empty?
         status = result.strip.split.first
         return normalize_status(status)
       end
@@ -220,18 +235,19 @@ class SlurmService
   end
 
   def cancel_job(slurm_job_id)
-    return false if slurm_job_id.blank?
-    
-    result = `scancel #{slurm_job_id} 2>&1`
-    $?.success?
+    return false if slurm_job_id.blank? || !self.class.valid_job_id?(slurm_job_id)
+
+    _result, status = run_slurm('scancel', slurm_job_id.to_s)
+    status.success?
   end
 
   def get_job_info(slurm_job_id)
-    return nil if slurm_job_id.blank?
-    
-    result = `sacct -j #{slurm_job_id} -n -o JobID,State,ExitCode,Elapsed,MaxRSS,AllocCPUS --parsable2 --noheader 2>&1`
-    
-    if $?.success? && !result.strip.empty?
+    return nil if slurm_job_id.blank? || !self.class.valid_job_id?(slurm_job_id)
+
+    result, status = run_slurm('sacct', '-j', slurm_job_id.to_s, '-n', '-o', 'JobID,State,ExitCode,Elapsed,MaxRSS,AllocCPUS',
+                               '--parsable2', '--noheader')
+
+    if status.success? && !result.strip.empty?
       fields = result.strip.split('|')
       return {
         job_id: fields[0],
@@ -252,8 +268,9 @@ class SlurmService
     id = slurm_job_id.to_i
     return nil if id <= 0
 
-    meta = `squeue -h -j #{id} -o '%t|%P|%i|%p' 2>&1`.strip
-    return nil unless $?.success?
+    meta, status = run_slurm('squeue', '-h', '-j', id.to_s, '-o', '%t|%P|%i|%p')
+    meta = meta.strip
+    return nil unless status.success?
     return nil if meta.blank? || meta.downcase.include?('invalid')
 
     st, partition, full_id, prio_s = meta.split('|', 4)
@@ -266,9 +283,8 @@ class SlurmService
 
     reason = pending_job_slurm_reason(id)
 
-    escaped_part = Shellwords.escape(partition)
-    raw = `squeue -h -t PD -p #{escaped_part} -o '%i %p' 2>&1`
-    return nil unless $?.success?
+    raw, status = run_slurm('squeue', '-h', '-t', 'PD', '-p', partition, '-o', '%i %p')
+    return nil unless status.success?
 
     rows = []
     raw.each_line do |line|
@@ -305,8 +321,9 @@ class SlurmService
     id = slurm_job_id.to_i
     return nil if id <= 0
 
-    raw = `squeue -h -j #{id} -o '%r' 2>&1`.strip
-    return nil unless $?.success?
+    raw, status = run_slurm('squeue', '-h', '-j', id.to_s, '-o', '%r')
+    raw = raw.strip
+    return nil unless status.success?
     return nil if raw.blank? || raw.downcase.include?('invalid')
 
     raw
@@ -680,5 +697,12 @@ class SlurmService
       :unknown
     end
   end
+
+  # Runs a SLURM client command with its arguments handed straight to the program, without a shell,
+  # so no argument can inject commands. Returns [stdout+stderr, Process::Status] like `cmd 2>&1`.
+  def run_slurm(*args)
+    Open3.capture2e(*args.map(&:to_s))
+  end
+
 end
 

@@ -126,6 +126,45 @@ class SecurityAuditHardeningTest < ActionDispatch::IntegrationTest
     assert_nil @owner.reload.orcid_user_id
   end
 
+  test 'queue_position only queries the SLURM job recorded on a run of this project' do
+    other_project = create_test_project!(user_id: @viewer.id, public: false)
+    other_run = register_for_test_cleanup(Run.create!(project_id: other_project.id, step_id: Step.first.id, status_id: 1, slurm_job_id: '555'))
+    queried = []
+    fake = Object.new
+    fake.define_singleton_method(:get_job_status) { |id, *_| queried << id; :pending }
+    fake.define_singleton_method(:show_slurm_queue_line?) { |*_| false }
+    sign_in @owner
+    SlurmService.stub(:new, ->(**_) { fake }) do
+      get queue_position_project_path(@project.key), params: { slurm_job_id: '1; touch /tmp/pwned' }, headers: { 'HTTP_ACCEPT' => 'application/json' }
+      get queue_position_project_path(@project.key), params: { slurm_job_id: '555' }, headers: { 'HTTP_ACCEPT' => 'application/json' }
+      get queue_position_project_path(@project.key), params: { run_id: other_run.id, slurm_job_id: '555' }, headers: { 'HTTP_ACCEPT' => 'application/json' }
+      assert_response :not_found
+    end
+    assert_empty queried, 'no job outside this project may be queried'
+
+    own_run = register_for_test_cleanup(Run.create!(project_id: @project.id, step_id: Step.first.id, status_id: 1, slurm_job_id: '777'))
+    SlurmService.stub(:new, ->(**_) { fake }) do
+      get queue_position_project_path(@project.key), params: { run_id: own_run.id, slurm_job_id: '1; id' }, headers: { 'HTTP_ACCEPT' => 'application/json' }
+    end
+    assert_response :success
+    assert_equal [777], queried, "the run's own job id is used, not the requested one"
+  end
+
+  test 'creating needs read access to the project' do
+    sign_in @viewer
+    get creating_project_path(@project.id)
+    assert_response :forbidden
+    refute_includes response.body, @project.key
+  end
+
+  test 'the runs scaffold pages are admin only' do
+    get runs_path
+    assert_redirected_to unauthorized_path
+    sign_in @viewer
+    get runs_path
+    assert_redirected_to unauthorized_path
+  end
+
   # --- project file path parameters ---
 
   test 'file path parameters must stay inside the project' do

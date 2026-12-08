@@ -1,4 +1,20 @@
+require 'open3'
+
 class SlurmAccountService
+  # Runs mysql inside the slurmdb container with that container's own credentials (MYSQL_USER /
+  # MYSQL_PASSWORD from docker-compose), so no password lives in this code or on a command line.
+  # No shell on this side: the SQL is a separate argument, which the container's sh passes through
+  # unchanged as "$@". Returns [stdout, stderr, Process::Status].
+  MYSQL_IN_CONTAINER = 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u "${MYSQL_USER:-slurm}" slurm_acct_db "$@"'
+
+  def self.mysql(container, *mysql_args)
+    Open3.capture3('docker', 'exec', container.to_s, 'sh', '-c', MYSQL_IN_CONTAINER, 'sh', *mysql_args.map(&:to_s))
+  end
+
+  def self.account_name_for(user_id)
+    "user_#{Integer(user_id)}"
+  end
+
   # MySQL container that holds slurm_acct_db for this ASAP instance.
   # Prefer SLURMDB_CONTAINER when set; otherwise Compose default name
   # "#{COMPOSE_PROJECT_NAME}-slurmdb-1" (never a bare "slurmdb" — that collides across instances).
@@ -19,24 +35,21 @@ class SlurmAccountService
     # Check if account already exists
     return true if account_exists?(user_id)
 
-    account_name = "user_#{user_id}"
+    account_name = account_name_for(user_id)
     container = slurmdb_container
 
     creation_time = Time.now.to_i
     mod_time = creation_time
 
     # Insert account into acct_table
-    db_cmd = <<~SQL
-      docker exec #{container} mysql -u slurm -pslurm slurm_acct_db -e "
+    sql = <<~SQL
       INSERT IGNORE INTO acct_table (creation_time, mod_time, deleted, name, description, organization)
       VALUES (#{creation_time}, #{mod_time}, 0, '#{account_name}', 'Account for user #{account_name}', 'asap_cluster');
-      " 2>&1
     SQL
+    out, err, status = mysql(container, '-e', sql)
 
-    result = `#{db_cmd}`
-
-    unless $?.success?
-      Rails.logger.error("[SlurmAccountService] Failed to create account in database (container=#{container}): #{result}")
+    unless status.success?
+      Rails.logger.error("[SlurmAccountService] Failed to create account in database (container=#{container}): #{out}#{err}")
       return false
     end
 
@@ -52,17 +65,15 @@ class SlurmAccountService
       return true
     end
 
-    assoc_cmd = <<~SQL
-      docker exec #{container} mysql -u slurm -pslurm slurm_acct_db -e "
+    assoc_sql = <<~SQL
       INSERT IGNORE INTO #{assoc_table}
-      (creation_time, mod_time, deleted, user, acct, \\\`partition\\\`, parent_acct, lft, rgt, shares, is_def, max_tres_pj, max_tres_pn, max_tres_mins_pj, grp_tres, qos, delta_qos)
+      (creation_time, mod_time, deleted, user, acct, `partition`, parent_acct, lft, rgt, shares, is_def, max_tres_pj, max_tres_pn, max_tres_mins_pj, grp_tres, qos, delta_qos)
       VALUES
       (#{creation_time}, #{mod_time}, 0, 'root', '#{account_name}', '', 'root', 1, 1, 1, 0, '', '', '', '', '', '');
-      " 2>&1
     SQL
-
-    assoc_result = `#{assoc_cmd}`
-    unless $?.success?
+    assoc_out, assoc_err, assoc_status = mysql(container, '-e', assoc_sql)
+    assoc_result = "#{assoc_out}#{assoc_err}"
+    unless assoc_status.success?
       Rails.logger.error(
         "[SlurmAccountService] Account #{account_name} exists but assoc insert into #{assoc_table} failed " \
         "(container=#{container}): #{assoc_result}"
@@ -77,13 +88,11 @@ class SlurmAccountService
   end
 
   def self.account_exists?(user_id)
-    account_name = "user_#{user_id}"
+    account_name = account_name_for(user_id)
     container = slurmdb_container
-    # Use -Nse flags: -N (no column names), -s (silent), -e (execute)
-    # Redirect stderr to avoid warnings interfering with output
-    check_db_cmd = "docker exec #{container} mysql -u slurm -pslurm slurm_acct_db -Nse \"SELECT COUNT(*) FROM acct_table WHERE name='#{account_name}' AND deleted=0;\" 2>/dev/null"
-    db_result = `#{check_db_cmd}`.strip
-    $?.success? && db_result.to_i > 0
+    # -N (no column names), -s (silent), -e (execute); stderr is kept apart from the count.
+    out, _err, status = mysql(container, '-Nse', "SELECT COUNT(*) FROM acct_table WHERE name='#{account_name}' AND deleted=0;")
+    status.success? && out.strip.to_i > 0
   rescue => e
     Rails.logger.error("[SlurmAccountService] Error checking account: #{e.message}")
     false
@@ -91,9 +100,9 @@ class SlurmAccountService
 
   # Returns e.g. "asap_cluster_assoc_table" when that table exists, else nil.
   def self.cluster_assoc_table_name(container = slurmdb_container)
-    list_cmd = "docker exec #{container} mysql -u slurm -pslurm slurm_acct_db -Nse \"SHOW TABLES LIKE '%\\\\_assoc_table';\" 2>/dev/null"
-    tables = `#{list_cmd}`.to_s.split("\n").map(&:strip).reject(&:empty?)
-    return nil unless $?.success?
+    out, _err, status = mysql(container, '-Nse', "SHOW TABLES LIKE '%\\_assoc_table';")
+    tables = out.to_s.split("\n").map(&:strip).reject(&:empty?)
+    return nil unless status.success?
 
     # Prefer asap_cluster_assoc_table when present (canonical ASAP cluster name).
     preferred = 'asap_cluster_assoc_table'

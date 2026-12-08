@@ -8075,6 +8075,7 @@ class ProjectsController < ApplicationController
   # GET /projects/:id/creating
   def creating
     @project = Project.find(params[:id])
+    handle_project_unauthorized_access unless readable?(@project)
   end
 
   # GET /projects/:id/step_results
@@ -8550,14 +8551,27 @@ class ProjectsController < ApplicationController
 
   # GET /projects/:id/queue_position
   def queue_position
-    slurm_job_id = params[:slurm_job_id]
+    # The job id is never taken from the request: it is the one recorded on a run of this project
+    # (named by run_id, or matching the requested slurm_job_id), so only that job is ever queried.
+    requested_job_id = params[:slurm_job_id].to_s.strip
     run_id = params[:run_id]
+    job_run = if run_id.present?
+                Run.find_by(id: run_id, project_id: @project.id)
+              elsif requested_job_id.present?
+                Run.find_by(project_id: @project.id, slurm_job_id: requested_job_id)
+              end
+    slurm_job_id = job_run&.slurm_job_id.presence
     
     queue_position = nil
     wait_time = nil
     slurm_queue_hover = nil
     slurm_blocker_message = nil
     show_slurm_queue = nil
+
+    if run_id.present? && job_run.nil?
+      render json: { error: 'Run not found or does not belong to this project' }, status: :not_found
+      return
+    end
 
     if slurm_job_id.present?
       begin

@@ -84,8 +84,8 @@ export class GeneManager {
     statusTextDiv.innerHTML = `
       <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;">
         <div>
-          <div>${message}</div>
-          <div style="margin-top: 6px; font-size: 12px; color: #7f1d1d;">${hint}</div>
+          <div>${this.escapeGeneText(message)}</div>
+          <div style="margin-top: 6px; font-size: 12px; color: #7f1d1d;">${this.escapeGeneText(hint)}</div>
         </div>
         <button type="button" id="${closeId}" style="border: 1px solid #fca5a5; background: white; color: #b91c1c; border-radius: 4px; width: 22px; height: 22px; line-height: 18px; cursor: pointer; padding: 0; flex-shrink: 0;">x</button>
       </div>
@@ -1995,13 +1995,13 @@ export class GeneManager {
         ? ` <span style="font-weight: 400; color: #6b7280;">(${this.escapeGeneText(copyLabel)})</span>`
         : ''
       const aliasLine = matchedAlias && !(copyLabel && matchedAlias === copyLabel)
-        ? `<div style="font-size: 11px; color: #9ca3af; margin-top: 2px;">matched via ${matchSource || 'alias'}: ${matchedAlias}</div>`
+        ? `<div style="font-size: 11px; color: #9ca3af; margin-top: 2px;">matched via ${this.escapeGeneText(matchSource || 'alias')}: ${this.escapeGeneText(matchedAlias)}</div>`
         : ''
       const item = document.createElement('div')
       item.style.cssText = 'padding: 10px 12px; cursor: pointer; border-bottom: 1px solid #f3f4f6; transition: background-color 0.15s;'
       item.innerHTML = `
-        <div style="font-weight: 500; color: #111827; font-size: 14px;">${geneSymbol}${copyHtml}</div>
-        <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">${ensemblId} | Stable ID: ${stableId}</div>
+        <div style="font-weight: 500; color: #111827; font-size: 14px;">${this.escapeGeneText(geneSymbol)}${copyHtml}</div>
+        <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">${this.escapeGeneText(ensemblId)} | Stable ID: ${this.escapeGeneText(stableId)}</div>
         ${aliasLine}
       `
       
@@ -2643,14 +2643,14 @@ export class GeneManager {
     if (!resultsDiv) return
 
     // Build gene name display: symbol + Ensembl ID + (stable ID if admin)
-    const stableIdDisplay = this.isAdmin ? ` (${gene.stableId})` : ''
+    const stableIdDisplay = this.isAdmin ? ` (${this.escapeGeneText(gene.stableId)})` : ''
     
     resultsDiv.innerHTML = `
       <div style="padding: 16px; background-color: #f9fafb; border-radius: 6px; border: 1px solid #e5e7eb;">
         <div style="margin-bottom: 12px;">
           <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: #111827;">
-            ${gene.symbol}
-            <span style="font-size: 14px; font-weight: 400; color: #6b7280; margin-left: 8px; font-family: monospace;">${gene.ensemblId}</span>
+            ${this.escapeGeneText(gene.symbol)}
+            <span style="font-size: 14px; font-weight: 400; color: #6b7280; margin-left: 8px; font-family: monospace;">${this.escapeGeneText(gene.ensemblId)}</span>
             ${stableIdDisplay ? `<span style="font-size: 14px; font-weight: 400; color: #9ca3af; margin-left: 4px;">${stableIdDisplay}</span>` : ''}
           </h3>
         </div>
@@ -2736,7 +2736,7 @@ export class GeneManager {
             </div>
           </div>
           <div style="font-size: 11px; color: #6b7280; margin-top: 8px; padding-top: 8px; border-top: 1px solid #e5e7eb;">
-            Gene Index: ${data.gene_index} | Stable ID: ${data.stable_id}
+            Gene Index: ${this.escapeGeneText(data.gene_index)} | Stable ID: ${this.escapeGeneText(data.stable_id)}
           </div>
         </div>
       `
@@ -2746,7 +2746,7 @@ export class GeneManager {
       dataDiv.style.display = 'block'
       dataDiv.innerHTML = `
         <div style="padding: 12px; background-color: #fef2f2; border-radius: 4px; border: 1px solid #fecaca; color: #dc2626; font-size: 14px;">
-          Error loading expression data: ${error.message}
+          Error loading expression data: ${this.escapeGeneText(error.message)}
         </div>
       `
     }
@@ -3148,7 +3148,7 @@ export class GeneManager {
     geneDiv.style.cssText = 'border: 1px solid #e5e7eb; border-radius: 8px; margin-bottom: 8px;'
     
     // Build gene name display: symbol + Ensembl ID + (stable ID if admin)
-    const stableIdDisplay = this.isAdmin ? ` (${gene.stableId})` : ''
+    const stableIdDisplay = this.isAdmin ? ` (${this.escapeGeneText(gene.stableId)})` : ''
     // Copies sharing a symbol show their name in the uploaded file ("Flg (Flg.1)").
     const copyLabel = this.geneCopyLabel(gene)
     const copyLabelText = copyLabel ? ` (${this.escapeGeneText(copyLabel)})` : ''
@@ -3156,10 +3156,13 @@ export class GeneManager {
     const { baseKey: baseMetadataId, layerKey: layerMetadataId } = this.getGeneMetadataKeys(geneIdStr, this.currentMatrixAnnotId)
     const geneIdNum = parseInt(geneIdStr)
     
+    // Escaped once for the template below (symbols come from uploaded files).
+    const geneSymbolHtml = this.escapeGeneText(gene.symbol)
+    const geneStableIdHtml = this.escapeGeneText(gene.stableId)
     geneDiv.innerHTML = `
       <div style="display: flex; align-items: center; padding: 8px; cursor: pointer; transition: background-color 0.2s;" 
            class="gene-header"
-           data-gene-id="${gene.stableId}"
+           data-gene-id="${geneStableIdHtml}"
            onmouseover="this.style.backgroundColor='#f9fafb'" 
            onmouseout="this.style.backgroundColor=''">
         <!-- Chevron -->
@@ -3168,29 +3171,29 @@ export class GeneManager {
         </div>
         <!-- Status Icon (shows data loading status) -->
         <div class="gene-status-icon" 
-             data-gene-id="${gene.stableId}"
+             data-gene-id="${geneStableIdHtml}"
              title="Loading..."
              style="margin-right: 8px; display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; background-color: #9ca3af; transition: all 0.2s;">
           <i class="fas fa-spinner fa-spin" style="color: white; font-size: 10px;"></i>
         </div>
         <!-- Filter State Icon (shows if a subrange is selected) -->
         <div class="gene-filter-state-icon" 
-             data-gene-id="${gene.stableId}"
+             data-gene-id="${geneStableIdHtml}"
              title="No filter applied (full range)"
              style="margin-right: 8px; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; background-color: white; border: 2px solid #d1d5db; border-radius: 4px; transition: all 0.2s;">
           <i class="fas fa-sliders" style="font-size: 12px; color: #9ca3af;"></i>
         </div>
         <!-- Content -->
         <div style="flex: 1; min-width: 0; margin-right: 8px;">
-          <div style="font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${gene.symbol}${copyLabelText} ${gene.ensemblId}${stableIdDisplay}">
-            ${gene.symbol}${copyLabelText ? `<span style="font-weight: 400; color: #6b7280;">${copyLabelText}</span>` : ''}
-            <span style="font-size: 13px; font-weight: 400; color: #6b7280; margin-left: 8px; font-family: monospace;">${gene.ensemblId}</span>
+          <div style="font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${geneSymbolHtml}${copyLabelText} ${this.escapeGeneText(gene.ensemblId)}${stableIdDisplay}">
+            ${geneSymbolHtml}${copyLabelText ? `<span style="font-weight: 400; color: #6b7280;">${copyLabelText}</span>` : ''}
+            <span style="font-size: 13px; font-weight: 400; color: #6b7280; margin-left: 8px; font-family: monospace;">${this.escapeGeneText(gene.ensemblId)}</span>
             ${stableIdDisplay ? `<span style="font-size: 13px; font-weight: 400; color: #9ca3af; margin-left: 4px;">${stableIdDisplay}</span>` : ''}
           </div>
         </div>
         <!-- ON/OFF Filter Switch (hidden by default, shown when gene is unfolded and has a range) -->
         <div class="gene-filter-switch" 
-             data-gene-id="${gene.stableId}"
+             data-gene-id="${geneStableIdHtml}"
              data-filter-enabled="true"
              title="Enable/Disable filtering"
              style="margin-right: 8px; display: none; align-items: center; width: 32px; height: 18px; background-color: #10b981; border-radius: 9px; cursor: pointer; position: relative; transition: background-color 0.2s;"
@@ -3198,12 +3201,12 @@ export class GeneManager {
           <div style="position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; background-color: white; border-radius: 50%; transition: transform 0.2s; transform: translateX(14px);"></div>
         </div>
         <!-- Hidden Radio -->
-        <input type="radio" name="color_by_gene" value="${gene.stableId}" style="display: none;">
+        <input type="radio" name="color_by_gene" value="${geneStableIdHtml}" style="display: none;">
         
         <!-- Gene Info Button -->
         <button class="gene-info-btn"
-                data-gene-id="${gene.stableId}"
-                data-gene-symbol="${gene.symbol}"
+                data-gene-id="${geneStableIdHtml}"
+                data-gene-symbol="${geneSymbolHtml}"
                 data-ensembl-id="${gene.ensemblId || ''}"
                 data-feature-name="${gene.featureName || this.featureNameForStable(gene.stableId) || ''}"
                 data-remote-gene-id=""
@@ -3227,7 +3230,7 @@ export class GeneManager {
           </button>
           <div class="metadata-download-menu" style="display: none; position: fixed; min-width: 180px; padding: 6px; background-color: white; border: 1px solid #d1d5db; border-radius: 6px; box-shadow: 0 8px 16px rgba(0, 0, 0, 0.12); z-index: 10000;">
             <button type="button"
-                    data-gene-id="${gene.stableId}"
+                    data-gene-id="${geneStableIdHtml}"
                     data-metadata-id="${baseMetadataId}"
                     data-layer-metadata-id="${layerMetadataId}"
                     data-action="click->visualization#downloadGeneExpressionSummary"
@@ -3237,7 +3240,7 @@ export class GeneManager {
               Summary (Excel)
             </button>
             <button type="button"
-                    data-gene-id="${gene.stableId}"
+                    data-gene-id="${geneStableIdHtml}"
                     data-metadata-id="${baseMetadataId}"
                     data-layer-metadata-id="${layerMetadataId}"
                     data-action="click->visualization#downloadGeneExpressionRaw"
@@ -3253,7 +3256,7 @@ export class GeneManager {
         <div style="display: flex; flex-direction: row; gap: 4px; align-items: center; margin-right: 4px;">
           <!-- X Button -->
           <button class="gene-x-btn"
-                  data-gene-id="${gene.stableId}"
+                  data-gene-id="${geneStableIdHtml}"
                   data-action="click->visualization#xButtonClicked"
                   data-active="false"
                   data-layer-metadata-id="${layerMetadataId}"
@@ -3266,7 +3269,7 @@ export class GeneManager {
           </button>
           <!-- Y Button -->
           <button class="gene-y-btn"
-                  data-gene-id="${gene.stableId}"
+                  data-gene-id="${geneStableIdHtml}"
                   data-action="click->visualization#yButtonClicked"
                   data-active="false"
                   data-layer-metadata-id="${layerMetadataId}"
@@ -3280,11 +3283,11 @@ export class GeneManager {
           <!-- Water Drop Button (Coloring) -->
           <button class="gene-color-btn"
                   data-action="click->visualization#geneWaterDropClicked"
-                  data-gene-id="${gene.stableId}"
-                  data-gene-name="${gene.symbol}"
+                  data-gene-id="${geneStableIdHtml}"
+                  data-gene-name="${geneSymbolHtml}"
                   data-metadata-id="${baseMetadataId}"
                   data-layer-metadata-id="${layerMetadataId}"
-                  data-metadata-name="${gene.symbol}"
+                  data-metadata-name="${geneSymbolHtml}"
                   data-metadata-type="NUMERIC"
                   data-active="false"
                   style="padding: 4px; color: #9ca3af; background: none; border: none; border-radius: 4px; cursor: pointer; transition: all 0.2s;"
@@ -3298,7 +3301,7 @@ export class GeneManager {
         
         <!-- Remove Button -->
         <button 
-          id="remove-gene-${gene.stableId}" 
+          id="remove-gene-${geneStableIdHtml}" 
           style="background: none; border: none; color: #6b7280; cursor: pointer; padding: 4px; font-size: 18px; line-height: 1; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 4px; transition: background-color 0.2s, color 0.2s; flex-shrink: 0;"
           onmouseover="this.style.backgroundColor='#fee2e2'; this.style.color='#dc2626'"
           onmouseout="this.style.backgroundColor=''; this.style.color='#6b7280'"
@@ -3309,7 +3312,7 @@ export class GeneManager {
       </div>
       <!-- Range Slider Section (initially hidden) -->
       <div class="gene-range-section" 
-           data-gene-id="${gene.stableId}"
+           data-gene-id="${geneStableIdHtml}"
            style="padding: 12px; border-top: 1px solid #f3f4f6; display: none; background-color: #fafafa;">
         <div class="metadata-constant-range-notice" style="display: none; font-size: 12px; color: #6b7280; margin-bottom: 8px;">
           All cells have the same value: <span class="metadata-constant-range-value"></span>
@@ -3369,7 +3372,7 @@ export class GeneManager {
           
           <!-- Histogram with Highlighted Range -->
           <div style="margin-bottom: 8px;">
-            <canvas data-range-slider-target="canvas" class="density-plot-canvas" data-gene-id="${gene.stableId}" 
+            <canvas data-range-slider-target="canvas" class="density-plot-canvas" data-gene-id="${geneStableIdHtml}" 
                     style="width: 100%; height: 80px; border: 1px solid #e5e7eb; border-radius: 4px; background-color: white;"></canvas>
           </div>
         </div>
@@ -3384,7 +3387,7 @@ export class GeneManager {
         </div>
       </div>
       <!-- Loading indicator (shown while expression data loads) -->
-      <div id="gene-expression-loading-${gene.stableId}" style="display: none; padding: 12px; color: #6b7280; font-size: 14px; text-align: center;">
+      <div id="gene-expression-loading-${geneStableIdHtml}" style="display: none; padding: 12px; color: #6b7280; font-size: 14px; text-align: center;">
         Loading expression data...
       </div>
     `

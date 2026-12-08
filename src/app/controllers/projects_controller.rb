@@ -5144,9 +5144,6 @@ class ProjectsController < ApplicationController
 
     begin
       dataset_lookup = cached_dataset_stable_lookup(loom_path)
-      dataset_stable_by_accession = dataset_lookup[:by_accession]
-      dataset_stable_by_symbol = dataset_lookup[:by_symbol]
-      dataset_stable_ids = dataset_lookup[:stable_ids]
     rescue => e
       Rails.logger.error("gene_set_collection_items: failed to extract dataset gene mappings from #{loom_path}: #{e.message}")
       render json: { status: 'error', message: 'Failed to read dataset gene identifiers' }, status: :unprocessable_entity
@@ -5178,14 +5175,7 @@ class ProjectsController < ApplicationController
 
       items_payload = limited_items.map do |item|
         genes = item[:genes]
-        in_dataset_count = genes.count do |gene|
-          manual_gene_in_dataset?(
-            gene,
-            dataset_stable_by_accession: dataset_stable_by_accession,
-            dataset_stable_by_symbol: dataset_stable_by_symbol,
-            dataset_stable_ids: dataset_stable_ids
-          )
-        end
+        in_dataset_count = genes.count { |gene| manual_gene_in_dataset?(gene, dataset_lookup) }
 
         {
           id: item[:id],
@@ -5232,14 +5222,7 @@ class ProjectsController < ApplicationController
 
       items_payload = limited_items.map do |item|
         genes = item[:genes]
-        in_dataset_count = genes.count do |gene|
-          manual_gene_in_dataset?(
-            gene,
-            dataset_stable_by_accession: dataset_stable_by_accession,
-            dataset_stable_by_symbol: dataset_stable_by_symbol,
-            dataset_stable_ids: dataset_stable_ids
-          )
-        end
+        in_dataset_count = genes.count { |gene| manual_gene_in_dataset?(gene, dataset_lookup) }
 
         {
           id: item[:id],
@@ -5424,10 +5407,11 @@ class ProjectsController < ApplicationController
           in_dataset_count = gene_ids.count do |gene_id|
             gene_info = gene_lookup[gene_id]
             next false unless gene_info
-            accession_key = gene_info[:ensembl_id].to_s.strip.downcase
-            symbol_key = gene_info[:name].to_s.strip.downcase
-            (accession_key.present? && dataset_stable_by_accession.key?(accession_key)) ||
-              (symbol_key.present? && dataset_stable_by_symbol.key?(symbol_key))
+            AsapData::DatasetStableLookup.member_in_dataset?(
+              dataset_lookup,
+              symbol: gene_info[:name],
+              ensembl_id: gene_info[:ensembl_id]
+            )
           end
 
           identifier = row['identifier'].to_s
@@ -5555,11 +5539,12 @@ class ProjectsController < ApplicationController
       return
     end
 
+    # One entry per member. stable_ids lists every row it names (make.unique copies share an
+    # Accession), so the gene panel shows all of them. stable_id is set only when the member
+    # names one row: a first copy picked here would make stable-id-first consumers (heatmap)
+    # keep that copy alone instead of matching every copy by Ensembl ID or symbol.
     begin
       dataset_lookup = cached_dataset_stable_lookup(loom_path)
-      dataset_stable_by_accession = dataset_lookup[:by_accession]
-      dataset_stable_by_symbol = dataset_lookup[:by_symbol]
-      dataset_stable_ids = dataset_lookup[:stable_ids]
     rescue => e
       Rails.logger.error("gene_set_item_genes: failed to extract dataset gene mappings from #{loom_path}: #{e.message}")
       render json: { status: 'error', message: 'Failed to read dataset gene identifiers' }, status: :unprocessable_entity
@@ -5589,18 +5574,14 @@ class ProjectsController < ApplicationController
       local_item[:genes].each do |gene|
         symbol_value = gene[:symbol].to_s.strip
         ensembl_value = gene[:ensembl_id].to_s.strip
-        selected_stable_id = resolve_manual_gene_stable_id(
-          gene,
-          dataset_stable_by_accession: dataset_stable_by_accession,
-          dataset_stable_by_symbol: dataset_stable_by_symbol,
-          dataset_stable_ids: dataset_stable_ids
-        )
+        selected_stable_ids = resolve_manual_gene_stable_ids(gene, dataset_lookup)
 
-        if selected_stable_id.present?
+        if selected_stable_ids.any?
           genes_found << {
             symbol: symbol_value,
             ensembl_id: ensembl_value,
-            stable_id: selected_stable_id
+            stable_id: selected_stable_ids.one? ? selected_stable_ids.first : '',
+            stable_ids: selected_stable_ids
           }
         else
           missing_genes << {
@@ -5634,19 +5615,14 @@ class ProjectsController < ApplicationController
       manual_item[:genes].each do |gene|
         symbol_value = gene[:symbol].to_s.strip
         ensembl_value = gene[:ensembl_id].to_s.strip
-        stable_value = gene[:stable_id].to_s.strip
-        accession_key = ensembl_value.downcase
-        symbol_key = symbol_value.downcase
-        selected_stable_id = nil
-        selected_stable_id = stable_value if stable_value.present? && dataset_stable_ids.include?(stable_value)
-        selected_stable_id ||= dataset_stable_by_accession[accession_key] if accession_key.present?
-        selected_stable_id ||= dataset_stable_by_symbol[symbol_key] if symbol_key.present?
+        selected_stable_ids = resolve_manual_gene_stable_ids(gene, dataset_lookup)
 
-        if selected_stable_id.present?
+        if selected_stable_ids.any?
           genes << {
             symbol: symbol_value,
             ensembl_id: ensembl_value,
-            stable_id: selected_stable_id
+            stable_id: selected_stable_ids.one? ? selected_stable_ids.first : '',
+            stable_ids: selected_stable_ids
           }
         else
           missing_genes << {
@@ -5741,15 +5717,17 @@ class ProjectsController < ApplicationController
         gene_rows.each do |row|
           ensembl_value = row['ensembl_id'].to_s.strip
           name_value = row['name'].to_s.strip
-          accession_key = ensembl_value.downcase
-          symbol_key = name_value.downcase
-          selected_stable_id = dataset_stable_by_accession[accession_key]
-          selected_stable_id ||= dataset_stable_by_symbol[symbol_key]
-          if selected_stable_id.present?
+          selected_stable_ids = AsapData::DatasetStableLookup.resolve_stable_ids(
+            dataset_lookup,
+            symbol: name_value,
+            ensembl_id: ensembl_value
+          )
+          if selected_stable_ids.any?
             genes << {
               symbol: name_value,
               ensembl_id: ensembl_value,
-              stable_id: selected_stable_id
+              stable_id: selected_stable_ids.one? ? selected_stable_ids.first : '',
+              stable_ids: selected_stable_ids
             }
           else
             missing_genes << {
@@ -5799,13 +5777,12 @@ class ProjectsController < ApplicationController
     h_env = Basic.safe_parse_json(@project.version.env_json, {})
     db_version = asap_data_db_name_for_env(h_env, context: "gene_set_collection_items")
     current_user_id = current_user&.id
-    dataset_stable_by_accession, dataset_stable_by_symbol = build_dataset_stable_lookup_for_export(loom_file)
+    dataset_lookup = build_dataset_stable_lookup_for_export(loom_file)
     collection_payload = load_gene_set_collection_for_export(
       collection_id_raw,
       db_version: db_version,
       current_user_id: current_user_id,
-      dataset_stable_by_accession: dataset_stable_by_accession,
-      dataset_stable_by_symbol: dataset_stable_by_symbol
+      dataset_lookup: dataset_lookup
     )
 
     collection_label = collection_payload[:label].to_s
@@ -5825,6 +5802,7 @@ class ProjectsController < ApplicationController
                 symbol: gene[:symbol].to_s,
                 ensembl_id: gene[:ensembl_id].to_s,
                 stable_id: gene[:stable_id].to_s,
+                stable_ids: Array(gene[:stable_ids]),
                 gene_id: gene[:gene_id]
               }
             end
@@ -12096,6 +12074,9 @@ class ProjectsController < ApplicationController
         gene_values = item[:genes].map do |gene|
           symbol = gene[:symbol].to_s.strip
           ensembl_id = gene[:ensembl_id].to_s.strip
+          # "__unknown" is not an ID (every gene missing from the DB has it): write the symbol,
+          # and keep unknown members apart instead of merging them into one "__unknown".
+          ensembl_id = '' if AsapData::DatasetStableLookup.unknown_accession?(ensembl_id)
           if mode == :symbol
             symbol.presence || ensembl_id
           else
@@ -12107,7 +12088,7 @@ class ProjectsController < ApplicationController
       "#{lines.join("\n")}\n"
     end
 
-    def load_gene_set_collection_for_export(collection_id_raw, db_version:, current_user_id:, dataset_stable_by_accession:, dataset_stable_by_symbol:)
+    def load_gene_set_collection_for_export(collection_id_raw, db_version:, current_user_id:, dataset_lookup:)
       if collection_id_raw == MANUAL_GENE_SET_COLLECTION_ID
         manual_payload = load_manual_gene_set_collection_payload
         items = Array(manual_payload['items']).map { |raw_item| normalize_manual_gene_set_item(raw_item) }.compact
@@ -12119,11 +12100,7 @@ class ProjectsController < ApplicationController
               id: item[:id],
               identifier: item[:identifier],
               name: item[:name],
-              genes: enrich_export_genes_with_dataset_stable_id(
-                item[:genes],
-                dataset_stable_by_accession: dataset_stable_by_accession,
-                dataset_stable_by_symbol: dataset_stable_by_symbol
-              )
+              genes: enrich_export_genes_with_dataset_stable_id(item[:genes], dataset_lookup: dataset_lookup)
             }
           end
         }
@@ -12144,11 +12121,7 @@ class ProjectsController < ApplicationController
               id: item[:id],
               identifier: item[:identifier],
               name: item[:name],
-              genes: enrich_export_genes_with_dataset_stable_id(
-                item[:genes],
-                dataset_stable_by_accession: dataset_stable_by_accession,
-                dataset_stable_by_symbol: dataset_stable_by_symbol
-              )
+              genes: enrich_export_genes_with_dataset_stable_id(item[:genes], dataset_lookup: dataset_lookup)
             }
           end
         }
@@ -12196,16 +12169,17 @@ class ProjectsController < ApplicationController
             WHERE id IN (#{gene_ids.join(',')})
           SQL
           gene_rows.each do |gene_row|
+            resolved = resolve_dataset_stable_ids_for_export(
+              symbol: gene_row['name'].to_s,
+              ensembl_id: gene_row['ensembl_id'].to_s,
+              existing_stable_id: '',
+              dataset_lookup: dataset_lookup
+            )
             gene_lookup[gene_row['id'].to_i] = {
               symbol: gene_row['name'].to_s,
               ensembl_id: gene_row['ensembl_id'].to_s,
-              stable_id: resolve_dataset_stable_id_for_export(
-                symbol: gene_row['name'].to_s,
-                ensembl_id: gene_row['ensembl_id'].to_s,
-                existing_stable_id: '',
-                dataset_stable_by_accession: dataset_stable_by_accession,
-                dataset_stable_by_symbol: dataset_stable_by_symbol
-              ),
+              stable_id: resolved[:stable_id],
+              stable_ids: resolved[:stable_ids],
               gene_id: gene_row['id'].to_i
             }
           end
@@ -12230,37 +12204,23 @@ class ProjectsController < ApplicationController
       payload
     end
 
+    # Keyed by the loom's and the autocomplete file's mtimes: get_autocomplete_genes rebuilds a
+    # stale autocomplete file, whose new "original_genes" the lookup then picks up.
     def cached_dataset_stable_lookup(loom_path)
       mtime = File.mtime(loom_path).to_i
-      cache_key = "projects:dataset_stable_lookup:#{@project.id}:#{loom_path}:#{mtime}"
+      autocomplete_file = loom_path.dirname + 'autocomplete_genes.json'
+      autocomplete_mtime = File.file?(autocomplete_file) ? File.mtime(autocomplete_file).to_i : 0
+      cache_key = "projects:dataset_stable_lookup:v#{AsapData::DatasetStableLookup::CACHE_VERSION}:" \
+                  "#{@project.id}:#{loom_path}:#{mtime}:#{autocomplete_mtime}"
       miss = false
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      autocomplete_file = loom_path.dirname + 'autocomplete_genes.json'
       result = Rails.cache.fetch(cache_key, expires_in: 6.hours) do
         miss = true
         parsed = AsapData::DatasetStableLookup.from_autocomplete_json_file(autocomplete_file.to_s)
         if parsed
           parsed.merge(source: :autocomplete_json)
         else
-          stable_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/_StableID')
-          accession_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/Accession')
-          gene_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/Gene')
-          size = [stable_values.length, accession_values.length, gene_values.length].min
-          by_accession = {}
-          by_symbol = {}
-          stable_ids = Set.new
-
-          size.times do |idx|
-            stable_id = stable_values[idx].to_s.strip
-            next if stable_id.blank?
-            stable_ids.add(stable_id)
-            accession = accession_values[idx].to_s.strip.downcase
-            symbol = gene_values[idx].to_s.strip.downcase
-            by_accession[accession] ||= stable_id if accession.present?
-            by_symbol[symbol] ||= stable_id if symbol.present?
-          end
-
-          { by_accession: by_accession, by_symbol: by_symbol, stable_ids: stable_ids, source: :extract_metadata }
+          AsapData::DatasetStableLookup.from_loom(loom_path).merge(source: :extract_metadata)
         end
       end
       elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(1)
@@ -12277,36 +12237,40 @@ class ProjectsController < ApplicationController
       project_dir = Pathname.new(user_data_dir) + @project.user_id.to_s + @project.key
       loom_path = project_dir + loom_file
       raise ArgumentError, 'Loom file not found' unless File.exist?(loom_path)
-      dataset_lookup = cached_dataset_stable_lookup(loom_path)
-      [dataset_lookup[:by_accession], dataset_lookup[:by_symbol]]
+      cached_dataset_stable_lookup(loom_path)
     end
 
-    def resolve_dataset_stable_id_for_export(symbol:, ensembl_id:, existing_stable_id:, dataset_stable_by_accession:, dataset_stable_by_symbol:)
+    # stable_id: the member's stored row, else the single row it names, else '' when it names
+    # several (make.unique copies): pinning one of them would be arbitrary, and a re-import
+    # of the export would keep it. stable_ids: every row it names, in loom order.
+    def resolve_dataset_stable_ids_for_export(symbol:, ensembl_id:, existing_stable_id:, dataset_lookup:)
       stable_id = existing_stable_id.to_s.strip
-      return stable_id if stable_id.present?
-      ensembl_key = ensembl_id.to_s.strip.downcase
-      symbol_key = symbol.to_s.strip.downcase
-      stable_id = dataset_stable_by_accession[ensembl_key] if ensembl_key.present?
-      stable_id ||= dataset_stable_by_symbol[symbol_key] if symbol_key.present?
-      stable_id.to_s
+      return { stable_id: stable_id, stable_ids: [stable_id] } if stable_id.present?
+
+      stable_ids = AsapData::DatasetStableLookup.resolve_stable_ids(
+        dataset_lookup,
+        symbol: symbol,
+        ensembl_id: ensembl_id
+      )
+      { stable_id: stable_ids.length == 1 ? stable_ids.first : '', stable_ids: stable_ids }
     end
 
-    def enrich_export_genes_with_dataset_stable_id(genes, dataset_stable_by_accession:, dataset_stable_by_symbol:)
+    def enrich_export_genes_with_dataset_stable_id(genes, dataset_lookup:)
       Array(genes).map do |gene|
         next unless gene.is_a?(Hash)
         symbol = gene[:symbol].to_s
         ensembl_id = gene[:ensembl_id].to_s
-        stable_id = resolve_dataset_stable_id_for_export(
+        resolved = resolve_dataset_stable_ids_for_export(
           symbol: symbol,
           ensembl_id: ensembl_id,
           existing_stable_id: gene[:stable_id].to_s,
-          dataset_stable_by_accession: dataset_stable_by_accession,
-          dataset_stable_by_symbol: dataset_stable_by_symbol
+          dataset_lookup: dataset_lookup
         )
         {
           symbol: symbol,
           ensembl_id: ensembl_id,
-          stable_id: stable_id,
+          stable_id: resolved[:stable_id],
+          stable_ids: resolved[:stable_ids],
           gene_id: (gene[:gene_id].to_i > 0 ? gene[:gene_id].to_i : nil)
         }
       end.compact
@@ -12480,24 +12444,26 @@ class ProjectsController < ApplicationController
       end
     end
 
-    def manual_gene_in_dataset?(gene, dataset_stable_by_accession:, dataset_stable_by_symbol:, dataset_stable_ids:)
-      resolve_manual_gene_stable_id(
-        gene,
-        dataset_stable_by_accession: dataset_stable_by_accession,
-        dataset_stable_by_symbol: dataset_stable_by_symbol,
-        dataset_stable_ids: dataset_stable_ids
-      ).present?
+    # A "__unknown" member is not present just because the dataset has unknown genes.
+    def manual_gene_in_dataset?(gene, dataset_lookup)
+      return false unless gene.is_a?(Hash)
+      AsapData::DatasetStableLookup.member_in_dataset?(
+        dataset_lookup,
+        symbol: gene[:symbol],
+        ensembl_id: gene[:ensembl_id],
+        stable_id: gene[:stable_id]
+      )
     end
 
-    def resolve_manual_gene_stable_id(gene, dataset_stable_by_accession:, dataset_stable_by_symbol:, dataset_stable_ids:)
-      return nil unless gene.is_a?(Hash)
-      symbol = gene[:symbol].to_s.strip
-      ensembl_id = gene[:ensembl_id].to_s.strip
-      stable_id = gene[:stable_id].to_s.strip
-      return stable_id if stable_id.present? && dataset_stable_ids.include?(stable_id)
-      selected = dataset_stable_by_accession[ensembl_id.downcase] if ensembl_id.present?
-      selected ||= dataset_stable_by_symbol[symbol.downcase] if symbol.present?
-      selected.presence
+    # Every row a saved member names (see AsapData::DatasetStableLookup.resolve_stable_ids).
+    def resolve_manual_gene_stable_ids(gene, dataset_lookup)
+      return [] unless gene.is_a?(Hash)
+      AsapData::DatasetStableLookup.resolve_stable_ids(
+        dataset_lookup,
+        symbol: gene[:symbol],
+        ensembl_id: gene[:ensembl_id],
+        stable_id: gene[:stable_id]
+      )
     end
 
     def find_local_or_manual_gene_set_item(item_id_raw)

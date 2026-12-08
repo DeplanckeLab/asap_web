@@ -49,7 +49,7 @@ class GeneSetCollectionImportJob < ApplicationJob
     h_env = Basic.safe_parse_json(project.version&.env_json, {})
     db_version = h_env['asap_data_db_name'].to_s.strip
     raise ArgumentError, 'Missing asap_data_db_name in project version env_json' if db_version.blank?
-    dataset_stable_by_accession, dataset_stable_by_symbol = build_dataset_stable_lookup(project, loom_file)
+    dataset_lookup = build_dataset_stable_lookup(project, loom_file)
     timestamp = Time.now.utc.iso8601
     normalized_items = []
 
@@ -61,8 +61,7 @@ class GeneSetCollectionImportJob < ApplicationJob
         timestamp: timestamp,
         resolve_gene_ids: true,
         organism_id: project.organism_id,
-        dataset_stable_by_accession: dataset_stable_by_accession,
-        dataset_stable_by_symbol: dataset_stable_by_symbol
+        dataset_lookup: dataset_lookup
       )
 
       payload = {
@@ -262,7 +261,7 @@ class GeneSetCollectionImportJob < ApplicationJob
     token.match?(/\A(?=.{6,}$)(?=(?:.*\d){3,})[A-Za-z0-9_.-]+\z/)
   end
 
-  def normalize_uploaded_collection_items_for_storage(parsed_items, db_version:, collection_id:, timestamp:, resolve_gene_ids: true, resolve_symbol_gene_ids: true, organism_id: nil, dataset_stable_by_accession: {}, dataset_stable_by_symbol: {})
+  def normalize_uploaded_collection_items_for_storage(parsed_items, db_version:, collection_id:, timestamp:, resolve_gene_ids: true, resolve_symbol_gene_ids: true, organism_id: nil, dataset_lookup: nil)
     normalized_identifiers = Set.new
     all_genes = parsed_items.flat_map { |item| Array(item[:genes]) }
     ensembl_lookup = {}
@@ -292,8 +291,7 @@ class GeneSetCollectionImportJob < ApplicationJob
         Array(item[:genes]),
         ensembl_lookup,
         symbol_lookup,
-        dataset_stable_by_accession: dataset_stable_by_accession,
-        dataset_stable_by_symbol: dataset_stable_by_symbol
+        dataset_lookup: dataset_lookup
       )
       {
         'id' => "#{collection_id}:#{item_identifier}",
@@ -392,7 +390,7 @@ class GeneSetCollectionImportJob < ApplicationJob
     [ensembl_lookup, symbol_lookup]
   end
 
-  def resolve_manual_gene_ids_with_lookups(genes, ensembl_lookup, symbol_lookup, dataset_stable_by_accession:, dataset_stable_by_symbol:)
+  def resolve_manual_gene_ids_with_lookups(genes, ensembl_lookup, symbol_lookup, dataset_lookup: nil)
     genes.map do |gene|
       symbol = gene[:symbol].to_s.strip
       ensembl_id = gene[:ensembl_id].to_s.strip
@@ -423,11 +421,16 @@ class GeneSetCollectionImportJob < ApplicationJob
         end
       end
 
+      # Persist a row only when the member names exactly one. With make.unique copies
+      # ("Flg", "Flg.1" share an Accession) any pick would be arbitrary and, once stored,
+      # would hide the other copies: leave it blank so each read resolves every row.
       if stable_id.blank?
-        ensembl_key = ensembl_id.downcase
-        symbol_key = symbol.downcase
-        stable_id = dataset_stable_by_accession[ensembl_key].to_s if ensembl_key.present?
-        stable_id = dataset_stable_by_symbol[symbol_key].to_s if stable_id.blank? && symbol_key.present?
+        candidates = AsapData::DatasetStableLookup.resolve_stable_ids(
+          dataset_lookup,
+          symbol: symbol,
+          ensembl_id: ensembl_id
+        )
+        stable_id = candidates.length == 1 ? candidates.first : ''
       end
 
       { symbol: symbol, ensembl_id: ensembl_id, stable_id: stable_id, gene_id: gene_id }
@@ -444,44 +447,22 @@ class GeneSetCollectionImportJob < ApplicationJob
     raise ArgumentError, 'Loom file not found' unless File.exist?(loom_path)
 
     autocomplete_file = loom_path.dirname + 'autocomplete_genes.json'
-    parsed = AsapData::DatasetStableLookup.from_autocomplete_json_file(autocomplete_file.to_s)
-    if parsed
-      log_import(
-        :info,
-        'stable_lookup_built',
-        rows: parsed[:stable_ids].size,
-        accession_keys: parsed[:by_accession].length,
-        symbol_keys: parsed[:by_symbol].length,
-        source: 'autocomplete_json'
-      )
-      return [parsed[:by_accession], parsed[:by_symbol]]
-    end
-
-    stable_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/_StableID')
-    accession_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/Accession')
-    gene_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/Gene')
-    size = [stable_values.length, accession_values.length, gene_values.length].min
-
-    by_accession = {}
-    by_symbol = {}
-    size.times do |idx|
-      stable_id = stable_values[idx].to_s.strip
-      next if stable_id.blank?
-      accession = accession_values[idx].to_s.strip.downcase
-      symbol = gene_values[idx].to_s.strip.downcase
-      by_accession[accession] ||= stable_id if accession.present?
-      by_symbol[symbol] ||= stable_id if symbol.present?
+    lookup = AsapData::DatasetStableLookup.from_autocomplete_json_file(autocomplete_file.to_s)
+    source = 'autocomplete_json'
+    unless lookup
+      lookup = AsapData::DatasetStableLookup.from_loom(loom_path)
+      source = 'extract_metadata'
     end
 
     log_import(
       :info,
       'stable_lookup_built',
-      rows: size,
-      accession_keys: by_accession.length,
-      symbol_keys: by_symbol.length,
-      source: 'extract_metadata'
+      rows: lookup[:stable_ids].size,
+      accession_keys: lookup[:by_accession].length,
+      symbol_keys: lookup[:by_symbol].length,
+      source: source
     )
-    [by_accession, by_symbol]
+    lookup
   end
 
   def log_import(level, event, payload = {})

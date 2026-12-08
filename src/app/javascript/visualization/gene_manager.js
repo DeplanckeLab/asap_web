@@ -1331,28 +1331,48 @@ export class GeneManager {
     }
   }
 
+  // Stable ids an entry names: gene_set_item_genes lists every row of a member in stable_ids
+  // (make.unique copies share an Accession); other callers give one stable_id.
+  static geneEntryStableIds(entry) {
+    const list = Array.isArray(entry?.stable_ids) ? entry.stable_ids : []
+    const ids = list.map((value) => String(value ?? '').trim()).filter(Boolean)
+    if (ids.length > 0) return ids
+    const single = String(entry?.stable_id ?? entry?.stableId ?? '').trim()
+    return single ? [single] : []
+  }
+
+  // Rows a list of gene entries puts in the panel, without repeats.
+  static countGeneEntryRows(geneEntries) {
+    const seen = new Set()
+    for (const entry of Array.isArray(geneEntries) ? geneEntries : []) {
+      GeneManager.geneEntryStableIds(entry).forEach((id) => seen.add(id))
+    }
+    return seen.size
+  }
+
   async replaceGenesFromGeneSet(geneEntries, options = {}) {
     // One card per row: two entries can name the same row (a gene set listing both a symbol
     // and its alias, or an entry repeated), and duplicate cards share one stable id.
     const normalizedGenes = []
     const seenStableIds = new Set()
     for (const entry of Array.isArray(geneEntries) ? geneEntries : []) {
-      const stableRaw = entry?.stable_id ?? entry?.stableId
-      const stableId = String(stableRaw || '').trim()
-      if (!stableId || seenStableIds.has(stableId)) continue
-      seenStableIds.add(stableId)
-      const resolved = this.resolveGeneIdentity({
-        stableId,
-        symbol: entry?.symbol || entry?.name || '',
-        ensemblId: entry?.ensembl_id ?? entry?.ensemblId ?? ''
-      })
-      normalizedGenes.push({
-        stableId,
-        symbol: resolved.symbol || `Gene ${stableId}`,
-        ensemblId: resolved.ensemblId || '',
-        featureName: this.featureNameForStable(stableId),
-        query: resolved.symbol || resolved.ensemblId || String(stableId)
-      })
+      for (const stableId of GeneManager.geneEntryStableIds(entry)) {
+        if (seenStableIds.has(stableId)) continue
+        seenStableIds.add(stableId)
+        // Each copy gets its own row's symbol from the autocomplete index.
+        const resolved = this.resolveGeneIdentity({
+          stableId,
+          symbol: entry?.symbol || entry?.name || '',
+          ensemblId: entry?.ensembl_id ?? entry?.ensemblId ?? ''
+        })
+        normalizedGenes.push({
+          stableId,
+          symbol: resolved.symbol || `Gene ${stableId}`,
+          ensemblId: resolved.ensemblId || '',
+          featureName: this.featureNameForStable(stableId),
+          query: resolved.symbol || resolved.ensemblId || String(stableId)
+        })
+      }
     }
 
     const maxGenes = this.getMaxGenePanelGenes()

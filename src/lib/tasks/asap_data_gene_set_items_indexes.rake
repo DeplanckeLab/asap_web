@@ -130,15 +130,14 @@ namespace :asap_data do
     row_count = 0
     total_count = 0
 
-    lookup_key = "asap_data:benchmark_lookup:#{project.id}:#{loom_path}:#{File.mtime(loom_path).to_i}"
+    lookup_key = "asap_data:benchmark_lookup:v#{AsapData::DatasetStableLookup::CACHE_VERSION}:" \
+                 "#{project.id}:#{loom_path}:#{File.mtime(loom_path).to_i}"
 
     iterations.times do |index|
       iter_label = index + 1
       puts "Iteration #{iter_label}/#{iterations}"
 
-      dataset_stable_by_accession = {}
-      dataset_stable_by_symbol = {}
-      dataset_stable_ids = Set.new
+      dataset_lookup = nil
 
       phases[:lookup_ms] << (Benchmark.realtime do
         build_lookup = proc do
@@ -146,34 +145,14 @@ namespace :asap_data do
           parsed = AsapData::DatasetStableLookup.from_autocomplete_json_file(autocomplete_file.to_s)
           next parsed if parsed
 
-          stable_values = H5DataService.get_metadata_vector(loom_path.to_s, "/row_attrs/_StableID")
-          accession_values = H5DataService.get_metadata_vector(loom_path.to_s, "/row_attrs/Accession")
-          gene_values = H5DataService.get_metadata_vector(loom_path.to_s, "/row_attrs/Gene")
-          size = [stable_values.length, accession_values.length, gene_values.length].min
-          by_accession = {}
-          by_symbol = {}
-          ids = Set.new
-          size.times do |i|
-            stable_id = stable_values[i].to_s.strip
-            next if stable_id.blank?
-            ids.add(stable_id)
-            accession = accession_values[i].to_s.strip.downcase
-            symbol = gene_values[i].to_s.strip.downcase
-            by_accession[accession] ||= stable_id if accession.present?
-            by_symbol[symbol] ||= stable_id if symbol.present?
-          end
-          { by_accession: by_accession, by_symbol: by_symbol, stable_ids: ids }
+          AsapData::DatasetStableLookup.from_loom(loom_path)
         end
 
-        lookup = if use_cache
-                   Rails.cache.fetch(lookup_key, expires_in: 6.hours) { build_lookup.call }
-                 else
-                   build_lookup.call
-                 end
-
-        dataset_stable_by_accession = lookup[:by_accession]
-        dataset_stable_by_symbol = lookup[:by_symbol]
-        dataset_stable_ids = lookup[:stable_ids]
+        dataset_lookup = if use_cache
+                           Rails.cache.fetch(lookup_key, expires_in: 6.hours) { build_lookup.call }
+                         else
+                           build_lookup.call
+                         end
       end * 1000.0)
 
       RemoteGene.with_remote(db_version) do
@@ -229,10 +208,11 @@ namespace :asap_data do
             row["content"].to_s.split(",").map(&:to_i).select { |v| v > 0 }.count do |gene_id|
               gene_info = gene_lookup[gene_id]
               next false unless gene_info
-              accession_key = gene_info[:ensembl_id].to_s.strip.downcase
-              symbol_key = gene_info[:name].to_s.strip.downcase
-              (accession_key.present? && dataset_stable_by_accession.key?(accession_key)) ||
-                (symbol_key.present? && dataset_stable_by_symbol.key?(symbol_key))
+              AsapData::DatasetStableLookup.member_in_dataset?(
+                dataset_lookup,
+                symbol: gene_info[:name],
+                ensembl_id: gene_info[:ensembl_id]
+              )
             end
           end
         end * 1000.0)

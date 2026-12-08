@@ -14,13 +14,17 @@ class LocalGeneSetExpressionScores
     item = find_local_or_manual_gene_set_item(item_id_raw)
     raise ArgumentError, 'Gene set item not found' unless item
 
+    # Every row of every member: make.unique copies ("Flg", "Flg.1") share an Accession and all
+    # enter the score; a row named by two members counts once.
     dataset_lookup = dataset_stable_lookup(loom_path)
-    stable_ids = Array(item[:genes]).filter_map do |gene|
-      resolve_manual_gene_stable_id(
-        gene,
-        dataset_stable_by_accession: dataset_lookup[:by_accession],
-        dataset_stable_by_symbol: dataset_lookup[:by_symbol],
-        dataset_stable_ids: dataset_lookup[:stable_ids]
+    stable_ids = Array(item[:genes]).flat_map do |gene|
+      next [] unless gene.is_a?(Hash)
+
+      AsapData::DatasetStableLookup.resolve_stable_ids(
+        dataset_lookup,
+        symbol: gene[:symbol],
+        ensembl_id: gene[:ensembl_id],
+        stable_id: gene[:stable_id]
       )
     end.uniq
     raise ArgumentError, 'No genes from this gene set are present in the dataset' if stable_ids.empty?
@@ -148,38 +152,6 @@ class LocalGeneSetExpressionScores
     parsed = AsapData::DatasetStableLookup.from_autocomplete_json_file(autocomplete_file.to_s)
     return parsed.merge(source: :autocomplete_json) if parsed
 
-    stable_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/_StableID')
-    accession_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/Accession')
-    gene_values = H5DataService.get_metadata_vector(loom_path.to_s, '/row_attrs/Gene')
-    size = [stable_values.length, accession_values.length, gene_values.length].min
-    by_accession = {}
-    by_symbol = {}
-    stable_ids = Set.new
-
-    size.times do |idx|
-      stable_id = stable_values[idx].to_s.strip
-      next if stable_id.blank?
-
-      stable_ids.add(stable_id)
-      accession = accession_values[idx].to_s.strip.downcase
-      symbol = gene_values[idx].to_s.strip.downcase
-      by_accession[accession] ||= stable_id if accession.present?
-      by_symbol[symbol] ||= stable_id if symbol.present?
-    end
-
-    { by_accession: by_accession, by_symbol: by_symbol, stable_ids: stable_ids, source: :extract_metadata }
-  end
-
-  def resolve_manual_gene_stable_id(gene, dataset_stable_by_accession:, dataset_stable_by_symbol:, dataset_stable_ids:)
-    return nil unless gene.is_a?(Hash)
-
-    symbol = gene[:symbol].to_s.strip
-    ensembl_id = gene[:ensembl_id].to_s.strip
-    stable_id = gene[:stable_id].to_s.strip
-    return stable_id if stable_id.present? && dataset_stable_ids.include?(stable_id)
-
-    selected = dataset_stable_by_accession[ensembl_id.downcase] if ensembl_id.present?
-    selected ||= dataset_stable_by_symbol[symbol.downcase] if symbol.present?
-    selected.presence
+    AsapData::DatasetStableLookup.from_loom(loom_path).merge(source: :extract_metadata)
   end
 end

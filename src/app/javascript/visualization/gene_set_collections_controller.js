@@ -641,10 +641,12 @@ export class GeneSetCollectionsController {
     const maxGenes = typeof geneManager.getMaxGenePanelGenes === 'function'
       ? geneManager.getMaxGenePanelGenes()
       : (Number(geneManager.maxGenePanelGenes) > 0 ? Number(geneManager.maxGenePanelGenes) : 1000)
-    if (genes.length > maxGenes) {
+    // The panel gets one card per row, and a member can name several rows (stable_ids).
+    const rowCount = GeneManager.countGeneEntryRows(genes)
+    if (rowCount > maxGenes) {
       throw new Error(
         GeneManager.genePanelLimitMessage(
-          `This gene set has ${genes.length} genes in the dataset. You can add at most ${maxGenes} genes to the gene panel at once.`,
+          `This gene set has ${rowCount} genes in the dataset. You can add at most ${maxGenes} genes to the gene panel at once.`,
           maxGenes
         )
       )

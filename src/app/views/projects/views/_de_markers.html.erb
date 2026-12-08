@@ -419,7 +419,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 (function() {
   var container = document.getElementById('markers-results');
   if (!container) return;
@@ -1639,7 +1639,7 @@ if (typeof openAnnotationPopup !== 'function') {
 </script>
 
 <%= render 'projects/views/annotation_popup' if annotation_tool_available %>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 (function() {
   if (typeof window.scheduleAnnotEvidenceBoxplotRender !== 'function') {
     window.scheduleAnnotEvidenceBoxplotRender = function() {};

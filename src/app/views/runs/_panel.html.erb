@@ -151,7 +151,7 @@
   </div>
   <% if @run %>
 
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       // Keep sticky run-metadata flush under the compact header (same as doublet calling).
       (function() {
         const container = document.querySelector('#run_result_summary_panel');

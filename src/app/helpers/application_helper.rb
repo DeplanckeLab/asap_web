@@ -1330,8 +1330,8 @@ module ApplicationHelper
     }
     
     if h_file[:datasets] && h_file[:datasets].size > 0
-      title = "title='Added/changed datasets: " +
-        h_file[:datasets].map { |d| d[:name] + ((d[:dataset_size]) ? " [#{display_mem(d[:dataset_size])}]" : '') }.join(", ") + "'"
+      datasets_txt = h_file[:datasets].map { |d| d[:name].to_s + ((d[:dataset_size]) ? " [#{display_mem(d[:dataset_size])}]" : '') }.join(", ")
+      title = "title='#{ERB::Util.html_escape("Added/changed datasets: #{datasets_txt}")}'"
     end
     
     if h_output["size"] && h_output["size"] > 0

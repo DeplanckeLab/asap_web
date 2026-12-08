@@ -590,7 +590,7 @@
   </div>
 <% end %>
 
-<%= javascript_tag do %>
+<%= javascript_tag nonce: true do %>
 // Canvas-based chart rendering (matching CustomPlotManager style)
 var annotPlotRegistry = {};
 

@@ -1,6 +1,6 @@
 <%# Shared Import metadata modal scripts (visualization + heatmap + analysis). Requires local: loom_file %>
 <% wrap_in_script_tag = local_assigns.fetch(:wrap_in_script_tag, true) %>
-<% if wrap_in_script_tag %><script><% end %>
+<% if wrap_in_script_tag %><script nonce="<%= content_security_policy_nonce %>"><% end %>
 var IMPORT_METADATA_DEFAULT_LOOM_FILE = <%= loom_file.to_json %>
 
 function resolveImportMetadataLoomFile() {

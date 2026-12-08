@@ -193,7 +193,7 @@
   <div id="annotation-popup-gene-modal-resize-corner" style="position: absolute; bottom: 0; right: 0; width: 12px; height: 12px; cursor: nwse-resize; z-index: 1; background-color: transparent;" onmouseover="this.style.backgroundColor='#3b82f6'" onmouseout="this.style.backgroundColor='transparent'"></div>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 (function() {
   function escAttr(s) {
     return String(s || '')

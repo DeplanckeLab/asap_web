@@ -422,7 +422,7 @@
   </div>
 </div>
 
-<%= javascript_tag do %>
+<%= javascript_tag nonce: true do %>
 document.addEventListener('DOMContentLoaded', function() {
   // Add New User Button
   const addUserBtn = document.getElementById('add_user_btn');
@@ -746,7 +746,7 @@ document.addEventListener('DOMContentLoaded', function() {
   </div>
 </div>
 
-<%= javascript_tag do %>
+<%= javascript_tag nonce: true do %>
 function initUserRightsHelpModal() {
   const modal = document.getElementById('user-rights-help-modal');
   if (!modal || modal.dataset.bound === '1') return;

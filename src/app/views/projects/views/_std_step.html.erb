@@ -673,7 +673,7 @@
               <button id="runs-next" class="px-2 py-1 rounded border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed text-xs">Next &raquo;</button>
             </div>
           </div>
-          <script>
+          <script nonce="<%= content_security_policy_nonce %>">
           (function() {
             var table = document.getElementById('runs-table');
             var search = document.getElementById('runs-search');

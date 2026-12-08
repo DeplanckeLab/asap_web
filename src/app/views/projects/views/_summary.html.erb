@@ -1402,7 +1402,7 @@ summary_search_gene_url = search_gene_project_path(@project)
 </div>
 </div>
 </div>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 (function initDashboardJS() {
 const makeDraggable = (el, handleId) => {
 const handle = document.getElementById(handleId); if (!handle) return;
@@ -1440,7 +1440,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
 </script>
 
 <% if can_edit_project_title %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeProjectTitleEditor() {
       const editor = document.getElementById('project-title-editor')
       if (!editor || editor.dataset.initialized === 'true') return
@@ -1536,7 +1536,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
 <% end %>
 
 <% if summary_clone_lineage_projects.any? %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeSummaryLineagePanel() {
       const toggleButton = document.getElementById('summary-lineage-toggle-button')
       const lineagePopover = document.getElementById('summary-lineage-popover')
@@ -1648,7 +1648,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
 <% end %>
 
 <% if can_edit_collection_title %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeProjectCollectionTitleEditor() {
       const editor = document.getElementById('project-collection-title-editor')
       if (!editor || editor.dataset.initialized === 'true') return
@@ -1776,7 +1776,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
 <% end %>
 
 <% if can_manage_summary_collection %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeProjectCollectionDescriptionEditor() {
       const editor = document.getElementById('project-collection-description-editor')
       if (!editor || editor.dataset.initialized === 'true') return
@@ -1896,7 +1896,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
     })()
   </script>
 
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeSummaryCollectionAddProject() {
       const root = document.getElementById('summary-collection-add-project')
       if (!root || root.dataset.initialized === 'true') return
@@ -2141,7 +2141,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
 <% end %>
 
 <% if summary_tier3_has_collection %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeSummaryCollectionModal() {
       const overlay = document.getElementById('summary-collection-overlay')
       const panel = document.getElementById('summary-collection-panel')
@@ -2181,7 +2181,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
 <% end %>
 
 <% if summary_compliance_valid == true && summary_scfair_metadata_cards.any? %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     (function initializeSummaryScfairMetadataModal() {
       const overlay = document.getElementById('summary-scfair-metadata-overlay')
       const panel = document.getElementById('summary-scfair-metadata-panel')
@@ -2282,7 +2282,7 @@ cardLink?.addEventListener('click', () => window.location = cardLink.dataset.url
   </script>
 <% end %>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   (function initializeSummaryVisualDetailsPopover() {
     const popover = document.getElementById('summary-visual-details-popover')
     const closeButton = document.getElementById('summary-visual-details-close-button')

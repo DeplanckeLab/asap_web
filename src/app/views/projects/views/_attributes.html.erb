@@ -481,7 +481,7 @@
   <% end %>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   // Handle checkbox changes
   document.addEventListener('DOMContentLoaded', function() {
     document.querySelectorAll('.std_form_checkbox').forEach(function(checkbox) {

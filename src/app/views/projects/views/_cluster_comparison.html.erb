@@ -60,7 +60,7 @@
       <div id="cluster_comparison_results" class="mt-4">
       </div>
 
-      <script>
+      <script nonce="<%= content_security_policy_nonce %>">
       (function() {
         var url = '<%= cluster_comparison_project_path(@project) %>';
         var csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');

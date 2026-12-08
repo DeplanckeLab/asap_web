@@ -34,7 +34,7 @@
 </div>
 
 
-<%= javascript_tag do %>
+<%= javascript_tag nonce: true do %>
 
 // Make h_steps available for step card interactions
 var h_steps = <%= raw (@h_steps || {}).to_json %>;

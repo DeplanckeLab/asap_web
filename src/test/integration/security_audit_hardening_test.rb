@@ -95,6 +95,37 @@ class SecurityAuditHardeningTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'data classes can only be changed by admins' do
+    data_class = register_for_test_cleanup(DataClass.create!(name: "audit_dc_#{SecureRandom.hex(3)}"))
+    delete data_class_path(data_class)
+    assert DataClass.exists?(data_class.id), 'anonymous delete must not work'
+    patch data_class_path(data_class), params: { data_class: { name: 'renamed' } }
+    assert_not_equal 'renamed', data_class.reload.name
+    sign_in @viewer
+    delete data_class_path(data_class)
+    assert DataClass.exists?(data_class.id), 'a non-admin user must not delete'
+    get data_classes_path
+    assert_response :success
+  end
+
+  test 'creation_status needs read access to the project' do
+    sign_in @viewer
+    get creation_status_project_path(@project.id), headers: { 'HTTP_ACCEPT' => 'application/json' }
+    assert_response :forbidden
+    refute_includes response.body, @project.key
+  end
+
+  test 'ORCID association needs the OAuth state of this session' do
+    sign_in @owner
+    get associate_orcid_path, params: { code: 'attacker-code' }
+    assert_redirected_to edit_user_registration_path
+    assert_match(/did not start from this session/, flash[:alert])
+
+    get associate_orcid_path, params: { code: 'attacker-code', state: 'forged' }
+    assert_match(/did not start from this session/, flash[:alert])
+    assert_nil @owner.reload.orcid_user_id
+  end
+
   # --- project file path parameters ---
 
   test 'file path parameters must stay inside the project' do

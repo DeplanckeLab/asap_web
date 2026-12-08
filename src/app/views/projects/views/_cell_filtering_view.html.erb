@@ -137,7 +137,7 @@
     <div id="run_metadata_sticky_cell_filtering" class="sticky z-10 flex-shrink-0 bg-white" style="top: 3rem;">
       <%= render partial: 'projects/views/run_metadata', locals: { run: run_for_view, results: @h_res, queue_position: @queue_position, slurm_queue_hover: @slurm_queue_hover } %>
     </div>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       (function() {
         const container = document.querySelector('#result_summary');
         if (!container) return;
@@ -268,7 +268,7 @@
       <% if has_qc_data %>
         <script src="https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js"></script>
         <script src="https://cdn.plot.ly/plotly-2.26.0.min.js"></script>
-        <script>
+        <script nonce="<%= content_security_policy_nonce %>">
           (function() {
             window.cellFilteringData = {
               hData: <%= raw h_data_for_stimulus %>,
@@ -282,7 +282,7 @@
         <div data-controller="cell-filtering"
              data-cell-filtering-nber-cells-value="<%= @project.nber_cols || 0 %>"
              data-cell-filtering-read-only-value="true"
-             data-cell-filtering-discarded-cols-value='<%= raw discarded_indices.to_json %>'
+             data-cell-filtering-discarded-cols-value="<%= discarded_indices.to_json %>"
              class="cell-filtering-plot-col bg-white border border-gray-200 rounded-lg shadow-sm p-3 sm:p-4">
           <% plot_options = [["Ordered depth by cell", 1], ["Detected genes", 2], ["Depth", 3], ["Percent protein-coding genes", 4], ["Percent mitochondrial genes", 5], ["Percent ribosomal genes", 6], ["Depth vs. Percent mitochondrial genes", 7], ["Depth vs Detected genes", 8]] %>
           <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 mb-3 flex-shrink-0">

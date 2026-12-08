@@ -503,6 +503,11 @@ class ExternalCatalogCandidate < ApplicationRecord
   def matrix_choice_owner?(user:, sandbox_key:)
     return false unless awaiting_matrix?
 
+    import_owner?(user: user, sandbox_key: sandbox_key)
+  end
+
+  # Whoever started the import: the guest session of its sandbox key, or the signed-in user.
+  def import_owner?(user:, sandbox_key:)
     digest = import_resume['sandbox_key_digest'].to_s
     if digest.present?
       sandbox_key.present? &&

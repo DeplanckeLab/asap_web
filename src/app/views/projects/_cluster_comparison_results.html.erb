@@ -53,7 +53,7 @@
   <div id="popup_container" class="flex flex-wrap gap-1"></div>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 (function() {
   var res = <%= raw @res.to_json %>;
 

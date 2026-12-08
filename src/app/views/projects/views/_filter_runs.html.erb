@@ -23,7 +23,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 $(document).ready(function() {
   // Create a mapping of step IDs to run IDs for JavaScript filtering
   var stepRunsMap = <%= raw @runs.group_by(&:step_id).to_json %>;

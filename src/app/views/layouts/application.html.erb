@@ -11,7 +11,7 @@
     <%= csp_meta_tag %>
     <%= action_cable_meta_tag %>
     <% if ActiveModel::Type::Boolean.new.cast(ENV['SESSION_DIAGNOSTICS']) %>
-      <script>window.SESSION_DIAGNOSTICS = true</script>
+      <script nonce="<%= content_security_policy_nonce %>">window.SESSION_DIAGNOSTICS = true</script>
     <% end %>
 
     <%= yield :head %>
@@ -31,7 +31,7 @@
     <script src="https://cdn.jsdelivr.net/npm/trix@2.1.16/dist/trix.umd.min.js" data-turbo-track="reload"></script>
     
     <%# Global color palette from helper method %>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       console.log('🎨 Layout script executing...');
       try {
         console.log('🎨 Attempting to load colors from server...');

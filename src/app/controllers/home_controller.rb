@@ -141,11 +141,15 @@ class HomeController < ApplicationController
     end
 
     redirect_uri = orcid_redirect_uri
+    # OAuth state: binds the callback to this session, so a link crafted by someone else cannot
+    # attach their ORCID iD to the signed-in user's account.
+    session[:orcid_oauth_state] = SecureRandom.urlsafe_base64(24)
     query = URI.encode_www_form(
       client_id: client_id,
       response_type: 'code',
       scope: '/authenticate',
-      redirect_uri: redirect_uri
+      redirect_uri: redirect_uri,
+      state: session[:orcid_oauth_state]
     )
 
     redirect_to "https://orcid.org/oauth/authorize?#{query}", allow_other_host: true
@@ -153,6 +157,14 @@ class HomeController < ApplicationController
 
   def associate_orcid
     authenticate_user!
+    return if performed?
+
+    expected_state = session.delete(:orcid_oauth_state).to_s
+    given_state = params[:state].to_s
+    unless expected_state.present? && ActiveSupport::SecurityUtils.secure_compare(expected_state, given_state)
+      redirect_to edit_user_registration_path, alert: 'ORCID association failed: the request did not start from this session. Please try again.'
+      return
+    end
 
     code = params[:code].to_s
     if code.blank?

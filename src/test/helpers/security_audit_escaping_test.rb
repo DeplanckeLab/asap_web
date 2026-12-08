@@ -63,4 +63,12 @@ class SecurityAuditEscapingTest < ActionView::TestCase
     refute_includes errors, '<img'
     assert_includes errors, "<a href='/tutorial?t=out_of_ram'>Help</a>"
   end
+
+  test 'JSON in data attributes is escaped for the attribute' do
+    payload = { 'run' => [{ 'name' => "it's'><img src=x onerror=alert(1)>" }] }
+    attr = ERB::Util.html_escape(payload.to_json)
+    refute_includes attr, "'"
+    refute_includes attr, '<img'
+    assert_equal payload, JSON.parse(CGI.unescapeHTML(attr))
+  end
 end

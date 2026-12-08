@@ -9532,6 +9532,10 @@ class ProjectsController < ApplicationController
   # GET /projects/:id/creation_status
   def creation_status
     @project = Project.find(params[:id])
+    unless readable?(@project)
+      render json: { error: 'Not authorized' }, status: :forbidden
+      return
+    end
     
     # Determine current step based on project status and steps
     status_info = {

@@ -64,7 +64,7 @@
         </button>
         <p class="mt-1 text-xs text-gray-500">You can attach screenshots or log files. Max 10 MB per file.</p>
       </div>
-      <script>
+      <script nonce="<%= content_security_policy_nonce %>">
         (function() {
           var fileCounter = 0
           var addBtn = document.getElementById('add-file-btn')

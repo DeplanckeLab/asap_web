@@ -3,7 +3,7 @@
 <% matomo_enabled = Rails.env.production? && ENV['HOST'].to_s == 'asap.epfl.ch' %>
 
 <% if matomo_enabled && matomo_url.present? && matomo_site_id.present? %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     var _paq = window._paq = window._paq || [];
     _paq.push(['trackPageView']);
     _paq.push(['enableLinkTracking']);

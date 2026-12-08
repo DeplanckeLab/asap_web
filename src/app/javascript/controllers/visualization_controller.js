@@ -26,6 +26,7 @@ import { dataUrlToJpegThumbnail, isCheckpointThumbnailDataUrl, canvasToJpegThumb
 import { DEFAULT_NAN_COLOR_INT, nanColorToHex, parseNanColor } from "lib/nan_color"
 import { ARCHIVE_OVERLAY_EVENT } from "lib/project_archive_overlay"
 import consumer from "channels/consumer"
+import { applyCspNonce } from "lib/csp_nonce"
 
 const VISUALIZATION_ONTOP_UI_IDS = [
   'checkpoint-history-overlay',
@@ -11660,6 +11661,7 @@ export default class extends Controller {
       Array.from(oldScript.attributes).forEach((attr) => {
         newScript.setAttribute(attr.name, attr.value)
       })
+      applyCspNonce(newScript) // after the copy: browsers hide the value of a parsed nonce attribute
       if (oldScript.src) {
         newScript.src = oldScript.src
       } else {

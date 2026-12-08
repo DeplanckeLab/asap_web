@@ -1,5 +1,7 @@
 Rails.application.routes.draw do
   devise_for :users, controllers: { sessions: 'users/sessions' }
+  # Content-Security-Policy-Report-Only violation reports (see config/initializers/content_security_policy.rb)
+  post '/csp_reports', to: 'csp_reports#create'
   resources :projects do
     resources :checkpoints, only: [:index, :create, :show, :update, :destroy] do
       collection do

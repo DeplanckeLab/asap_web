@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import consumer from "channels/consumer"
+import { applyCspNonce } from "lib/csp_nonce"
 
 console.log('[StepSelectorController] File loaded')
 
@@ -1426,7 +1427,7 @@ export default class extends Controller {
         setTimeout(resolve, 0)
         return
       }
-      const script = document.createElement('script')
+      const script = applyCspNonce(document.createElement('script'))
       script.src = src
       script.onload = () => resolve()
       script.onerror = () => {
@@ -1439,7 +1440,7 @@ export default class extends Controller {
 
   _executeInlineScriptTexts(inlineTexts) {
     ;(inlineTexts || []).forEach((scriptText) => {
-      const script = document.createElement('script')
+      const script = applyCspNonce(document.createElement('script'))
       script.textContent = scriptText
       document.head.appendChild(script)
       document.head.removeChild(script)

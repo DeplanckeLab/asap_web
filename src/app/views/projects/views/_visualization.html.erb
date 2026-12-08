@@ -1034,7 +1034,7 @@ has_embeddings = embedding_groups.any? { |_path, embeddings| embeddings.present?
     }
   }
 </style>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   try {
     var colors = <%= raw category_colors.to_json %>;
     window.CATEGORY_COLORS = colors;
@@ -3203,7 +3203,7 @@ entry_checkpoint_title = entry_checkpoint&.display_title.to_s
             </button>
           </div>
         </div>
-        <script>
+        <script nonce="<%= content_security_policy_nonce %>">
           document.addEventListener('DOMContentLoaded', function() {
             const link = document.getElementById('matrix-selection-link')
             if (!link) return
@@ -4306,7 +4306,7 @@ entry_checkpoint_title = entry_checkpoint&.display_title.to_s
 
 <%= render 'projects/views/add_metadata_modal' %>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 function openAddMetadataModal() {
   var modal = document.getElementById('add-metadata-modal')
   if (!modal) return
@@ -6949,7 +6949,7 @@ window._annotPopupRenderPanel = renderAnnotationPanel
 </script>
 
 <%= render 'projects/views/annotation_popup' if annotation_tool_available %>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
 window.scheduleAnnotEvidenceBoxplotRender = function() {
   requestAnimationFrame(function() {
     requestAnimationFrame(function() {

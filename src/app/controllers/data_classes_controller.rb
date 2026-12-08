@@ -1,4 +1,6 @@
 class DataClassesController < ApplicationController
+  # Reference data: anyone may read it, only admins may change it.
+  before_action :authorize_admin, except: %i[index show]
   before_action :set_data_class, only: [:show, :edit, :update, :destroy]
 
   # GET /data_classes

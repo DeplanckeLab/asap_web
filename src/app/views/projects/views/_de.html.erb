@@ -185,7 +185,7 @@
           } %>
     </div>
   </div>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
   (function() {
     var baseUrl = '<%= base_url %>';
     var btn = document.getElementById('markers-analysis-btn');
@@ -343,7 +343,7 @@
     </div>
   </div>
 
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
   var deFilterTimer = null;
 
   function scheduleDeFilterNow() {

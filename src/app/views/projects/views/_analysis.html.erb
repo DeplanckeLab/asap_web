@@ -213,7 +213,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   function analysisSelectedLoomFile() {
     const loomSelect = document.getElementById('analysis-loom-select')
     if (loomSelect && loomSelect.value) {

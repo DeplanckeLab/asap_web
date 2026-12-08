@@ -1,4 +1,6 @@
 // DownloadManager - Handles all data export functionality
+import { applyCspNonce } from "lib/csp_nonce"
+
 export class DownloadManager {
   constructor(controller) {
     this.controller = controller
@@ -1381,7 +1383,7 @@ export class DownloadManager {
         return
       }
 
-      const script = document.createElement('script')
+      const script = applyCspNonce(document.createElement('script'))
       script.src = 'https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js'
       script.onload = () => resolve()
       script.onerror = () => reject(new Error('Failed to load SheetJS'))

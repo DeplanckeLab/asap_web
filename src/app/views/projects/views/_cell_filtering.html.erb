@@ -78,7 +78,7 @@
         </small>
       <% end %>
     </div>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       console.log("=== QC DATA NOT READY ===");
       console.log("has_qc_data:", <%= has_qc_data %>);
       console.log("@h_data keys:", <%= (@h_data&.keys || []).to_json %>);
@@ -92,7 +92,7 @@
       h_float_for_stimulus = @h_float.to_json
       list_p_for_stimulus = @list_p.map { |e| { name: e[:name], type: e[:type].to_s } }.to_json
     %>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       // Set data for Stimulus controller (avoiding HTML attribute escaping issues)
       // This must execute immediately, before Stimulus connects
       (function() {
@@ -200,8 +200,8 @@
                    data-controller="cell-filtering-metadata"
                    data-cell-filtering-metadata-project-key-value="<%= @project.key %>"
                    data-cell-filtering-metadata-nber-cells-value="<%= @project.nber_cols || 0 %>"
-                   data-cell-filtering-metadata-annots-by-run-value='<%= raw (@metadata_annots_by_run || {}).to_json %>'
-                   data-cell-filtering-metadata-runs-value='<%= raw cell_filtering_metadata_runs.to_json %>'>
+                   data-cell-filtering-metadata-annots-by-run-value="<%= (@metadata_annots_by_run || {}).to_json %>"
+                   data-cell-filtering-metadata-runs-value="<%= cell_filtering_metadata_runs.to_json %>">
                 <%= hidden_field_tag 'attrs[manual_selection]', '', {
                       id: 'attrs_manual_selection',
                       data: { 'cell-filtering-metadata-target': 'manualSelectionHidden' }

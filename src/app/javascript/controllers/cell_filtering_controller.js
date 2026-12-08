@@ -1,4 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
+import { applyCspNonce } from "lib/csp_nonce"
 
 export default class extends Controller {
   static values = {
@@ -81,12 +82,12 @@ export default class extends Controller {
           if (src.includes("pako") && typeof pako !== "undefined") return;
           if (document.querySelector(`script[data-cell-filtering-loaded-src="${src}"]`)) return;
 
-          const newScript = document.createElement("script");
+          const newScript = applyCspNonce(document.createElement("script"));
           newScript.src = src;
           newScript.setAttribute("data-cell-filtering-loaded-src", src);
           document.head.appendChild(newScript);
         } else if (typeof window.cellFilteringData === "undefined" || !window.cellFilteringData || !window.cellFilteringData.hData) {
-          const newScript = document.createElement("script");
+          const newScript = applyCspNonce(document.createElement("script"));
           newScript.textContent = script.textContent;
           document.head.appendChild(newScript);
           document.head.removeChild(newScript);

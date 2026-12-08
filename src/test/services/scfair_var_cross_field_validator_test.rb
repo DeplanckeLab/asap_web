@@ -295,4 +295,28 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }
     assert_equal 'passed', check[:status]
   end
+
+  test 'release check reports genes not found in Ensembl once and checks export repeats as their base ID' do
+    lookup = LookupStub.new(
+      remote_available: true,
+      remote_organism: Struct.new(:id).new(1),
+      gene_statuses: { 'ENSG00000141510' => :ok }
+    )
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+        'uns/ensembl_release' => ['114'],
+        'var/_index#series' => %w[ENSG00000141510 ENSG00000141510-1 __unknown __unknown-1 __unknown-2]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }
+    assert_equal 'failed', check[:status]
+    assert_match(/3 of 5 features failed/, check[:message])
+    assert_match(/3 genes not found in Ensembl \(__unknown\)/, check[:message])
+    refute_match(/__unknown-1 \(not in ASAP genes\)/, check[:message])
+    refute_match(/ENSG00000141510-1/, check[:message])
+  end
 end

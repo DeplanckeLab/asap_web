@@ -141,6 +141,8 @@ module Scfair
       name = row['feature_name'].to_s
       index_id = row[INDEX_FIELD].to_s
       return nil if name.blank?
+      # A gene not found in Ensembl has no reference name; the var index and release checks report it once
+      return nil if VarIndexValidator.unknown_id?(index_id)
 
       case biotype
       when SPIKE_IN_BIOTYPE
@@ -157,7 +159,7 @@ module Scfair
 
         expected = @lookup.expected_feature_name(
           feature_reference: reference,
-          index_id: index_id,
+          index_id: VarIndexValidator.made_unique_base(index_id) || index_id,
           biotype: biotype,
           release: release
         )
@@ -177,8 +179,11 @@ module Scfair
       gene_ids = rows.filter_map do |row|
         next unless row['feature_biotype'].to_s == GENE_BIOTYPE
 
-        row[INDEX_FIELD].to_s.presence
-      end
+        index_id = row[INDEX_FIELD].to_s
+        next if VarIndexValidator.unknown_id?(index_id)
+
+        VarIndexValidator.made_unique_base(index_id) || index_id.presence
+      end.uniq
       return if gene_ids.empty?
 
       reference = rows.map { |row| row['feature_reference'].to_s }.find(&:present?)
@@ -213,21 +218,31 @@ module Scfair
         return
       end
 
-      gene_ids = ids.reject { |feature_id| feature_id.start_with?('ERCC-') }
-      if gene_ids.empty?
+      all_gene_ids = ids.reject { |feature_id| feature_id.start_with?('ERCC-') }
+      if all_gene_ids.empty?
         record_skip(valid_checks, check_id, 'No gene var index identifiers available to verify')
         return
       end
 
+      # Genes not found in Ensembl (UNKNOWN_ID) are reported once, not as one "not in ASAP genes" line each; a repeat
+      # renamed by the H5AD export (ENSG...-1) is checked as the Ensembl ID it stands for.
+      unknown_ids, gene_ids = all_gene_ids.partition { |feature_id| VarIndexValidator.unknown_id?(feature_id) }
+      lookup_id = ->(feature_id) { VarIndexValidator.made_unique_base(feature_id) || feature_id }
+
       issues = []
-      statuses = @lookup.gene_statuses_at_release(
-        organism_id: remote_organism.id,
-        release: release,
-        ensembl_ids: gene_ids
-      )
+      issues << "#{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl (#{VarIndexValidator::UNKNOWN_ID})" if unknown_ids.any?
+      statuses = if gene_ids.any?
+                   @lookup.gene_statuses_at_release(
+                     organism_id: remote_organism.id,
+                     release: release,
+                     ensembl_ids: gene_ids.map(&lookup_id).uniq
+                   )
+                 else
+                   {}
+                 end
 
       gene_ids.each do |feature_id|
-        ensembl_id = @lookup.normalize_ensembl_id(feature_id)
+        ensembl_id = @lookup.normalize_ensembl_id(lookup_id.call(feature_id))
         status = statuses[ensembl_id] || :not_found
         case status
         when :not_found
@@ -241,10 +256,12 @@ module Scfair
       end
 
       if issues.any?
+        # The unknown genes are one summary line but count as features
+        failed_count = issues.size + (unknown_ids.any? ? unknown_ids.size - 1 : 0)
         message = build_failure_message(
           summary: "var index gene identifiers must exist for the dataset organism at ensembl_release #{release}",
-          failed_count: issues.size,
-          total_count: gene_ids.size,
+          failed_count: failed_count,
+          total_count: all_gene_ids.size,
           examples: issues
         )
         record_failure(errors, valid_checks, check_id:, message:)

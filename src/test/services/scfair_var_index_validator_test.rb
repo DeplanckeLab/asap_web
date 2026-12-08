@@ -62,4 +62,32 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     assert_empty result[:errors]
     assert result[:valid_checks].any? { |c| c[:field] == SCHEMA_FIELD && c[:status] == 'passed' }
   end
+
+  # ASAP's Accession repeats an Ensembl ID for copies of one gene (R make.unique Flg, Flg.1) and writes __unknown for
+  # every gene not found in Ensembl: the failure says which is which and what to do.
+  test 'loom uniqueness failure separates repeated Ensembl IDs from genes not found' do
+    loom_path = Scfair::Rules.var_index_file_path('loom')
+    result = validate(
+      { "#{loom_path}#series" => %w[ENSMUSG00000102439 ENSMUSG00000102439 ENSMUSG00000102439 __unknown __unknown
+                                    __unknown ENSMUSG00000025900] },
+      format: 'loom'
+    )
+
+    check = result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }
+    assert_equal 'failed', check[:status]
+    assert_match(/1 Ensembl gene ID is repeated on several rows/, check[:message])
+    assert_match(/ENSMUSG00000102439 on 3 rows/, check[:message])
+    assert_match(/3 genes were not found in Ensembl and share the placeholder __unknown/, check[:message])
+    assert_match(/one row per gene/, check[:message])
+    refute_match(/__unknown on/, check[:message])
+  end
+
+  test 'repeats renamed by the H5AD export are explained by the format check' do
+    result = validate({ 'var/_index#series' => %w[ENSG00000186092 ENSG00000186092-1 __unknown __unknown-1] })
+
+    assert_equal 'passed', result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }[:status]
+    format_check = result[:valid_checks].find { |c| c[:field] == 'var.index.format' }
+    assert_equal 'failed', format_check[:status]
+    assert_match(/ENSG00000186092-1: repeat of ENSG00000186092 renamed by the H5AD export/, format_check[:message])
+  end
 end

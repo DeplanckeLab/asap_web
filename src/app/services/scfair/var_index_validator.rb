@@ -8,6 +8,21 @@ module Scfair
     ERCC_PATTERN = /\AERCC-\d+\z/i
     ENSEMBL_ID_PATTERN = /\AENS[A-Z]*\d+\z/
     EXAMPLE_LIMIT = 3
+    # ASAP's Accession is not unique: genes not found in Ensembl all get UNKNOWN_ID, and several rows can share an
+    # Ensembl ID (e.g. R make.unique copies Flg, Flg.1). The H5AD export makes the index unique by adding -1, -2, ...
+    # (AnnData var_names_make_unique), so a repeat of ENSG00000186092 is exported as ENSG00000186092-1.
+    UNKNOWN_ID = '__unknown'
+    MADE_UNIQUE_ENSEMBL = /\A(ENS[A-Z]*\d+)-\d+\z/
+
+    def self.unknown_id?(id)
+      value = id.to_s.strip
+      value == UNKNOWN_ID || value.match?(/\A#{UNKNOWN_ID}-\d+\z/)
+    end
+
+    # The Ensembl ID a repeat renamed by the H5AD export stands for ("ENSG00000186092-1" -> "ENSG00000186092").
+    def self.made_unique_base(id)
+      id.to_s.strip[MADE_UNIQUE_ENSEMBL, 1]
+    end
 
     def initialize(field_values:, format:)
       @field_values = field_values || {}
@@ -54,20 +69,31 @@ module Scfair
 
     def validate_uniqueness(errors, valid_checks, ids)
       check_id = "#{CHECK_PREFIX}.uniqueness"
-      duplicates = ids.group_by(&:itself).select { |_id, group| group.size > 1 }.keys
+      counts = ids.tally
+      duplicates = counts.select { |_id, count| count > 1 }.keys
       if duplicates.any?
-        examples = duplicates.first(EXAMPLE_LIMIT).map { |id| "#{id} (#{ids.count(id)} occurrences)" }
-        suffix = duplicates.size > EXAMPLE_LIMIT ? '; ...' : ''
-        record_failure(
-          errors,
-          valid_checks,
-          field: check_id,
-          message: "Var index identifiers must be unique: #{duplicates.size} duplicate identifiers (examples: #{examples.join('; ')}#{suffix})"
-        )
+        record_failure(errors, valid_checks, field: check_id, message: uniqueness_failure_message(counts, duplicates))
         return
       end
 
       record_pass(valid_checks, check_id, "Var index identifiers are unique (#{ids.size} features)")
+    end
+
+    # Says what the repeats are, so the message can be acted on: Ensembl IDs carried by several rows (copies of one
+    # gene) and genes not found in Ensembl, which all share UNKNOWN_ID.
+    def uniqueness_failure_message(counts, duplicates)
+      repeated = duplicates.reject { |id| self.class.unknown_id?(id) }
+      n_unknown = counts.sum { |id, count| self.class.unknown_id?(id) ? count : 0 }
+      parts = []
+      if repeated.any?
+        examples = repeated.first(EXAMPLE_LIMIT).map { |id| "#{id} on #{counts[id]} rows" }
+        suffix = repeated.size > EXAMPLE_LIMIT ? '; ...' : ''
+        parts << "#{repeated.size} Ensembl gene #{repeated.size == 1 ? 'ID is' : 'IDs are'} repeated on several rows, " \
+                 "e.g. copies of one gene such as R make.unique names Flg, Flg.1 (#{examples.join('; ')}#{suffix})"
+      end
+      parts << "#{n_unknown} genes were not found in Ensembl and share the placeholder #{UNKNOWN_ID}" if n_unknown > 1
+      "Var index identifiers must be unique: #{parts.join('; ')}. scFAIR needs one row per gene: merge the repeated " \
+        'rows, and give the unknown genes an Ensembl ID or remove them'
     end
 
     def validate_format(errors, valid_checks, ids)
@@ -114,6 +140,10 @@ module Scfair
       end
 
       if id.start_with?(Rules.var_index_ensembl_prefix)
+        if (base = self.class.made_unique_base(id))
+          return "#{id}: repeat of #{base} renamed by the H5AD export (several rows share this Ensembl gene ID; " \
+                 'merge them into one row)'
+        end
         return "#{id}: Ensembl gene_id must not include a version suffix" if id.match?(/\.\d+\z/)
         return "#{id}: invalid Ensembl stable identifier format" unless id.match?(ENSEMBL_ID_PATTERN)
       end

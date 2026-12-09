@@ -5,12 +5,15 @@ require "fileutils"
 # Migrates Cla up/down gene fields from legacy asap_data genes.id values to loom
 # /row_attrs/_StableID values used by the modern annotation UI.
 #
-# Mapping path:
-#   1. genes.id -> genes.ensembl_id -> autocomplete stable id
-#   2. if ensembl miss: genes.name -> autocomplete symbol (exact, case-insensitive)
-#      only when that symbol maps to exactly one stable id
+# Mapping path (AsapData::DatasetStableLookup.resolve_stable_ids, as for gene sets):
+#   1. genes.id -> genes.ensembl_id -> every autocomplete row with that Accession
+#   2. if ensembl miss: genes.name -> every row whose Gene or file name (Original_Gene)
+#      equals it (case-insensitive)
+# Accession is not unique per loom row: the R make.unique copies Flg, Flg.1, Flg.2 share
+# Flg's Ensembl ID, so one legacy gene id becomes the stable ids of all its rows.
+# "__unknown" is never matched.
 #
-# Ambiguous or missing symbol matches are reported and left unchanged.
+# Missing genes are reported and their cla is left unchanged.
 class ClaLegacyGeneIdMigrator
   FIELD_NAMES = %i[up_gene_ids sorted_up_gene_ids down_gene_ids sorted_down_gene_ids].freeze
   # Loom _StableID values are row indexes; asap_data genes.id values for imported
@@ -104,8 +107,9 @@ class ClaLegacyGeneIdMigrator
         if legacy_gene_id_candidate?(gid)
           any_legacy = true
           resolution = resolve_legacy_gene_id(gid, db_name, autocomplete)
-          if resolution[:stable_id]
-            mapped << resolution[:stable_id]
+          if resolution[:stable_ids].present?
+            # Every row of the gene, each once per field.
+            resolution[:stable_ids].each { |sid| mapped << sid unless mapped.include?(sid) }
             resolved_via[resolution[:via]] += 1
           else
             field_unresolved << resolution.merge(field: field, gene_id: gid)
@@ -260,38 +264,19 @@ class ClaLegacyGeneIdMigrator
 
     ensembl = gene[:ensembl_id].to_s.strip
     gene_name = gene[:name].to_s.strip
-    symbol_hits = gene_name.present? ? (autocomplete[:by_symbol][gene_name.downcase] || []) : []
 
-    if ensembl.present?
-      stable = autocomplete[:by_ensembl][ensembl.downcase]
-      if stable
-        return {
-          stable_id: stable,
-          via: :ensembl_id,
-          ensembl_id: ensembl,
-          gene_name: gene_name
-        }
-      end
-    end
+    # The preferred autocomplete (the annotation's loom) first; the first file naming the gene wins.
+    autocomplete[:lookups].each do |lookup|
+      stable_ids = AsapData::DatasetStableLookup.resolve_stable_ids(lookup, symbol: gene_name, ensembl_id: ensembl)
+      next if stable_ids.empty?
 
-    stable_ids = symbol_hits.map { |hit| hit[:stable_id] }.uniq
-    if stable_ids.size == 1
+      accession_key = AsapData::DatasetStableLookup.accession_key(ensembl)
+      via = accession_key && lookup[:by_accession].key?(accession_key) ? :ensembl_id : :gene_name
       return {
-        stable_id: stable_ids.first,
-        via: :gene_name,
+        stable_ids: stable_ids,
+        via: via,
         ensembl_id: ensembl.presence,
-        gene_name: gene_name,
-        autocomplete_symbol_hits: symbol_hits.map { |hit| hit[:label] },
-        matched_ensembl_id: symbol_hits.first[:ensembl_id]
-      }
-    end
-
-    if stable_ids.size > 1
-      return {
-        reason: :ambiguous_gene_name,
-        ensembl_id: ensembl.presence,
-        gene_name: gene_name,
-        autocomplete_symbol_hits: symbol_hits.map { |hit| hit[:label] }
+        gene_name: gene_name
       }
     end
 
@@ -335,18 +320,20 @@ class ClaLegacyGeneIdMigrator
     return @caches[:autocomplete_by_project_annot][cache_key] if @caches[:autocomplete_by_project_annot].key?(cache_key)
 
     paths = autocomplete_paths_for(project, annot)
-    by_ensembl = {}
-    by_symbol = Hash.new { |h, k| h[k] = [] }
+    lookups = []
+    used_paths = []
     paths.each do |path|
-      merge_autocomplete_file!(by_ensembl, by_symbol, path)
+      lookup = AsapData::DatasetStableLookup.from_autocomplete_json_file(path)
+      if lookup
+        lookups << lookup
+        used_paths << path
+      else
+        Rails.logger.warn("[ClaLegacyGeneIdMigrator] No usable gene rows in #{path}")
+      end
     end
 
     @caches[:autocomplete_by_project_annot][cache_key] =
-      if by_ensembl.empty?
-        nil
-      else
-        { by_ensembl: by_ensembl, by_symbol: by_symbol, paths: paths }
-      end
+      lookups.empty? ? nil : { lookups: lookups, paths: used_paths }
   end
 
   def autocomplete_paths_for(project, annot)
@@ -387,50 +374,6 @@ class ClaLegacyGeneIdMigrator
       candidates.each { |path| roots << path if path.exist? }
     end
     roots.uniq
-  end
-
-  def merge_autocomplete_file!(by_ensembl, by_symbol, path)
-    data = JSON.parse(File.read(path.to_s))
-    Array(data["search"] || data[:search]).each do |entry|
-      parsed = parse_autocomplete_entry(entry)
-      next unless parsed
-      next if parsed[:ensembl_id].blank?
-
-      key = parsed[:ensembl_id].downcase
-      existing = by_ensembl[key]
-      if existing && existing != parsed[:stable_id]
-        # Prefer the first (preferred loom) mapping; do not overwrite with conflicts.
-      else
-        by_ensembl[key] = parsed[:stable_id]
-      end
-
-      symbol_key = parsed[:symbol].to_s.downcase
-      next if symbol_key.blank?
-
-      hit = {
-        symbol: parsed[:symbol],
-        ensembl_id: parsed[:ensembl_id],
-        stable_id: parsed[:stable_id],
-        label: "#{parsed[:symbol]} #{parsed[:ensembl_id]} {#{parsed[:stable_id]}}"
-      }
-      unless by_symbol[symbol_key].any? { |existing_hit| existing_hit[:label] == hit[:label] }
-        by_symbol[symbol_key] << hit
-      end
-    end
-  rescue StandardError => e
-    Rails.logger.warn("[ClaLegacyGeneIdMigrator] Failed reading #{path}: #{e.class} - #{e.message}")
-  end
-
-  def parse_autocomplete_entry(entry)
-    match = entry.to_s.strip.match(/\A(.+?)\s+(\S+)\s+\{([^}]+)\}\z/)
-    return nil unless match
-
-    symbol = match[1].to_s.strip
-    ensembl_id = match[2].to_s.strip
-    stable_id = match[3].to_s.strip
-    return nil if symbol.blank? || stable_id.blank?
-
-    { symbol: symbol, ensembl_id: ensembl_id, stable_id: stable_id }
   end
 
   def parse_ids(value)

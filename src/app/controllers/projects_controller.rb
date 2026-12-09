@@ -3607,6 +3607,7 @@ class ProjectsController < ApplicationController
     response = {
       fu_id: staged[:fu].id,
       duplicates: staged[:duplicates],
+      warnings: Array(built[:warnings]),
       preview_lines: final_content.first(20),
       total_lines: final_content.size,
       metadata_type_id: metadata_type_id,

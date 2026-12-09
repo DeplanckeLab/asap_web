@@ -727,7 +727,11 @@ export default class extends Controller {
         const dupBlock = (data.duplicates && data.duplicates.length > 0)
           ? `<div class="p-3 bg-yellow-50 border border-yellow-200 rounded-md text-sm text-yellow-800">${data.duplicates.length} duplicate(s) found (${data.duplicates.map((d) => this.escapeHtml(d)).join(', ')}). Only first occurrence is kept.</div>`
           : ''
-        warnings.innerHTML = dupBlock + this.buildImportValidationHtml(data.import_validation)
+        // Cross-project import: genes left out because their copies disagree (see MetadataImportMatrixFromAnnotBuilder).
+        const sourceBlock = (Array.isArray(data.warnings) ? data.warnings : [])
+          .map((w) => `<div class="p-3 bg-yellow-50 border border-yellow-200 rounded-md text-sm text-yellow-800">${this.escapeHtml(w)}</div>`)
+          .join('')
+        warnings.innerHTML = dupBlock + sourceBlock + this.buildImportValidationHtml(data.import_validation)
         if (warnings.innerHTML.trim()) {
           warnings.classList.remove('hidden')
         } else {

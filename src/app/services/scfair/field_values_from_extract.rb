@@ -4,11 +4,42 @@ module Scfair
   # Converts a minimal extract document into the flat field_values hash used by compliance validators.
   class FieldValuesFromExtract
     ARRAY_MARKER = '__array__'
-    SERIES_LIMIT = 500
-    DISTINCT_LIMIT = 200
+    # Internal per-dataset summaries (hashes) read by validators; not part of stored reports.
+    OBS_CATEGORY_COUNTS_KEY = 'obs#category_counts'
+    RAW_KEY = 'raw#info'
+    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY].freeze
+    # Validators get every value (row-level var checks pair the full series). Stored reports
+    # only need display values: see .persistable.
+    PERSISTED_VALUES_LIMIT = 200
+    PERSIST_OMIT_SUFFIXES = ['#series'].freeze
 
     def self.call(extract, format:)
       new(extract, format: format).call
+    end
+
+    # Copy of field_values for stored compliance reports (fix form, summary cards, check
+    # popups): drops per-cell combinations and full var series, and caps long value lists as
+    # before. Ontology label pairs, and the ID/label columns they fill, stay whole.
+    def self.persistable(field_values)
+      values = field_values || {}
+      paired_bases = values.keys.filter_map { |key| key.to_s.delete_suffix('#label_pairs') if key.to_s.end_with?('#label_pairs') }
+      label_paths = paired_bases.filter_map do |id_path|
+        label_field = Rules.label_pairs[id_path.split('/').last]
+        id_path.sub(%r{[^/]+\z}, label_field) if label_field.present?
+      end
+      uncapped = (paired_bases + label_paths).to_set
+
+      values.each_with_object({}) do |(key, value), out|
+        name = key.to_s
+        next if name == ObsCombinations::KEY || INTERNAL_KEYS.include?(name)
+        next if PERSIST_OMIT_SUFFIXES.any? { |suffix| name.end_with?(suffix) }
+
+        out[key] = if value.is_a?(Array) && !name.end_with?('#label_pairs') && !uncapped.include?(name)
+                     value.first(PERSISTED_VALUES_LIMIT)
+                   else
+                     value
+                   end
+      end
     end
 
     def initialize(extract, format:)
@@ -20,8 +51,11 @@ module Scfair
       out = {}
       merge_inventory!(out)
       merge_uns!(out)
+      merge_uns_entries!(out)
+      merge_raw!(out)
       merge_paired_fields!(out)
       merge_obs_columns!(out)
+      merge_obs_combinations!(out)
       merge_var!(out)
       merge_obsm!(out)
       merge_col_embeddings!(out)
@@ -93,6 +127,32 @@ module Scfair
       end
     end
 
+    # Kind ("scalar", "array", "group") and size of every uns key, as "<path>#kind" and
+    # "<path>#size"; small string lists (batch_condition, {column}_colors) also fill <path>
+    # with their values, so a list and a one-item scalar read the same way.
+    def merge_uns_entries!(out)
+      entries = inventory.dig('uns', 'entries') || {}
+      entries.each do |key, entry|
+        next unless entry.is_a?(Hash)
+
+        path = field_path(:uns, key)
+        out["#{path}#kind"] = [entry['kind'].to_s]
+        out["#{path}#size"] = [entry['size'].to_i.to_s]
+        out["#{path}#dtype"] = [entry['dtype'].to_s] if entry['dtype'].present?
+        out[path] = entry['values'].map(&:to_s) if entry['values'].is_a?(Array)
+      end
+
+      counts = inventory.dig('obs', 'category_counts')
+      out[OBS_CATEGORY_COUNTS_KEY] = counts if counts.is_a?(Hash) && counts.any?
+    end
+
+    # AnnData raw summary (H5AD only): { 'present', 'x_present', 'var' => { 'column_names',
+    # 'n_vars', 'index_matches_var' } }.
+    def merge_raw!(out)
+      raw = @extract['raw']
+      out[RAW_KEY] = raw if raw.is_a?(Hash)
+    end
+
     def merge_paired_fields!(out)
       merge_paired_layer!('obs', out)
       merge_paired_layer!('uns', out)
@@ -135,8 +195,13 @@ module Scfair
         values = Array(block['distinct_values']).map(&:to_s).reject(&:blank?)
         next if values.empty?
 
-        out[field_path(:obs, name)] = values.first(DISTINCT_LIMIT)
+        out[field_path(:obs, name)] = values
       end
+    end
+
+    def merge_obs_combinations!(out)
+      combinations = @extract.dig('obs', 'combinations')
+      out[ObsCombinations::KEY] = combinations if combinations.is_a?(Hash) && combinations.any?
     end
 
     def merge_var!(out)
@@ -144,7 +209,7 @@ module Scfair
       index_values = Array(var.dig('index', 'per_feature_values')).map(&:to_s)
       if index_values.any?
         index_path = Rules.var_index_file_path(@format)
-        out[index_path] = index_values.uniq.reject(&:blank?).first(DISTINCT_LIMIT)
+        out[index_path] = index_values.uniq.reject(&:blank?)
         # Keep the full ordered index series: uniqueness/format/release checks need all rows.
         out["#{index_path}#series"] = index_values
       end
@@ -154,8 +219,8 @@ module Scfair
         next if series.empty?
 
         path = field_path(:var, name)
-        out[path] = series.uniq.reject(&:blank?).first(DISTINCT_LIMIT)
-        out["#{path}#series"] = series.first(SERIES_LIMIT)
+        out[path] = series.uniq.reject(&:blank?)
+        out["#{path}#series"] = series
       end
     end
 
@@ -208,7 +273,9 @@ module Scfair
       return unless meta.is_a?(Hash)
 
       shape = Array(meta['shape']).map(&:to_i)
-      out[path] = [ARRAY_MARKER]
+      # Small 1-D string arrays carry their values (e.g. perturb derived_genomic_regions);
+      # other arrays are represented by the marker plus shape/dtype metadata.
+      out[path] = meta['values'].is_a?(Array) ? meta['values'].map(&:to_s) : [ARRAY_MARKER]
       out["#{path}#shape"] = [shape.join(',')] if shape.any?
       out["#{path}#dtype"] = [meta['dtype'].to_s] if meta['dtype'].present?
       out["#{path}#has_inf"] = [meta['has_inf'].to_s.downcase] if meta.key?('has_inf')

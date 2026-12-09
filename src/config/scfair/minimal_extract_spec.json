@@ -78,16 +78,31 @@
         },
         "obs": {
           "column_names": "string[] — all observation metadata column names",
-          "declared_column_names": "string[] optional — h5ad obs column-order attribute when present"
+          "declared_column_names": "string[] optional — h5ad obs column-order attribute when present",
+          "category_counts": "object optional — for each obs column that has a uns {column}_colors key: {\"n_categories\": integer (declared categories, unused ones included; distinct values for non-categorical columns), \"categorical\": boolean}"
         },
         "var": {
           "column_names": "string[] — all feature metadata column names"
         },
         "uns": {
-          "top_level_keys": "string[] — all dataset-level metadata keys"
+          "top_level_keys": "string[] — all dataset-level metadata keys",
+          "entries": "object — per key: {\"kind\": \"scalar\" | \"array\" | \"group\", \"size\": integer (0 for an empty or blank value), \"shape\": integer[] and \"dtype\": string for arrays, \"values\": string[] for 1-D string arrays of at most 10000 elements (e.g. batch_condition, {column}_colors)}. Length-1 string datasets count as scalars."
         },
         "obsm": {
           "keys": "string[] — embedding or coordinate array keys under obsm (values not stored)"
+        }
+      }
+    },
+
+    "raw": {
+      "description": "h5ad only: AnnData raw. Used for the raw.var checks (index identical to var, no feature_is_filtered, feature_* columns present) and for feature_is_filtered when no raw matrix exists.",
+      "shape": {
+        "present": "boolean — raw group exists",
+        "x_present": "boolean — present when raw exists; raw/X exists",
+        "var": {
+          "column_names": "string[] — raw.var stored columns",
+          "n_vars": "integer — raw.var index length",
+          "index_matches_var": "boolean — raw.var index identical to the var index"
         }
       }
     },
@@ -139,12 +154,21 @@
     },
 
     "obs": {
-      "description": "scFAIR schema obs columns not covered by paired_fields — distinct values only. Only fields listed in schema_fields.obs are emitted.",
+      "description": "scFAIR schema obs columns not covered by paired_fields (distinct values), plus per-cell value combinations for cross-field rules. Only fields listed in schema_fields.obs are emitted.",
       "shape": {
         "columns": {
           "field_name": {
-            "distinct_values": "string[] — unique non-empty values across all cells (first 200)",
+            "distinct_values": "string[] — every unique non-empty value across all cells, in first-seen order (safety limit 100000)",
+            "truncated": "boolean — optional; true only when distinct_values hit the safety limit",
             "value_counts": "[{\"value\": string, \"n_cells\": integer}] — uncapped; for the categorical fields without an ontology ID (tissue_type, suspension_type, donor_id, is_primary_data, perturbation_types, strain_or_genetic_background, genetic_perturbation_id, genetic_perturbation_strategy, in_tissue). Facets only, not read by validation."
+          }
+        },
+        "combinations": {
+          "_note": "Distinct per-cell tuples of small obs column groups, so validators know which values occur on the same cell. Groups (OBS_COMBINATIONS in the parser): assay_suspension [assay_ontology_term_id, suspension_type]; tissue_context [tissue_type, tissue_ontology_term_id, cell_type_ontology_term_id]; donor_context [tissue_type, donor_id, development_stage_ontology_term_id, sex_ontology_term_id, self_reported_ethnicity_ontology_term_id]; spatial_spots [in_tissue, cell_type_ontology_term_id]; experimental_condition [experimental_condition_ontology_term_id, experimental_condition, perturbation_types]; genetic_perturbation [genetic_perturbation_id, genetic_perturbation_strategy, perturbation_types]. A group is emitted when at least two of its columns are present.",
+          "group_name": {
+            "columns": "string[] — the group's columns present in the file, in group order",
+            "rows": "array[] — [value_1, ..., value_n, n_cells]: one row per distinct tuple, values in columns order (null for a blank cell value), sorted by decreasing n_cells",
+            "truncated": "boolean — optional; true only when the group hit its safety limit of 100000 distinct tuples"
           }
         }
       }
@@ -207,7 +231,8 @@
               "shape": "integer[] — array dimensions (row-major, same order as NumPy/HDF5)",
               "dtype": "string",
               "has_inf": "boolean — true if any +Inf/-Inf value is present",
-              "has_nan": "boolean — true if any NaN value is present"
+              "has_nan": "boolean — true if any NaN value is present",
+              "values": "string[] — optional; only for 1-D string arrays of at most 1000 elements (e.g. perturb derived_genomic_regions)"
             }
           }
         }

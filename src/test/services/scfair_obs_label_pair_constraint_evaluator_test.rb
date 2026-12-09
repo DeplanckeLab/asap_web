@@ -84,4 +84,61 @@ class ScfairObsLabelPairConstraintEvaluatorTest < TestBaseWithoutFixtures
     assert result[:errors].any? { |entry| entry[:field] == 'obs.label_pairs.assay_ontology_term_id' }
     assert_match(/Paired label column obs\/assay is required when obs\/assay_ontology_term_id is present/, result[:errors].first[:message])
   end
+
+  test 'validates multi-value tissue label pairs term by term' do
+    field_values = {
+      'obs/tissue_ontology_term_id' => ['FBbt:00000015 || FBbt:00000020'],
+      'obs/tissue' => ['thorax || abdomen'],
+      'obs/tissue_ontology_term_id#label_pairs' => ['FBbt:00000015 || FBbt:00000020 || thorax || abdomen']
+    }
+    lookup = {
+      'FBbt:00000015' => Struct.new(:name).new('thorax'),
+      'FBbt:00000020' => Struct.new(:name).new('abdomen')
+    }
+
+    CellOntologyTerm.stub(:active_original_by_identifier, ->(identifier) { lookup[identifier] }) do
+      result = Scfair::ObsLabelPairConstraintEvaluator.new(field_values: field_values, format: 'h5ad').call
+      label_pair = result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }
+
+      assert_equal 'passed', label_pair[:status]
+      refute result[:errors].any? { |entry| entry[:field].to_s.include?('label_pair') }
+    end
+  end
+
+  test 'fails multi-value label pairs whose labels are in the wrong order' do
+    field_values = {
+      'obs/tissue_ontology_term_id' => ['FBbt:00000015 || FBbt:00000020'],
+      'obs/tissue_ontology_term_id#label_pairs' => ['FBbt:00000015 || FBbt:00000020 || abdomen || thorax']
+    }
+    lookup = {
+      'FBbt:00000015' => Struct.new(:name).new('thorax'),
+      'FBbt:00000020' => Struct.new(:name).new('abdomen')
+    }
+
+    CellOntologyTerm.stub(:active_original_by_identifier, ->(identifier) { lookup[identifier] }) do
+      result = Scfair::ObsLabelPairConstraintEvaluator.new(field_values: field_values, format: 'h5ad').call
+      label_pair = result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }
+
+      assert_equal 'failed', label_pair[:status]
+    end
+  end
+
+  test 'fails label pairs whose id and label hold a different number of values' do
+    field_values = {
+      'obs/tissue_ontology_term_id' => ['FBbt:00000015 || FBbt:00000020'],
+      'obs/tissue_ontology_term_id#label_pairs' => ['FBbt:00000015 || FBbt:00000020 || thorax']
+    }
+
+    result = Scfair::ObsLabelPairConstraintEvaluator.new(field_values: field_values, format: 'h5ad').call
+    label_pair = result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }
+
+    assert_equal 'failed', label_pair[:status]
+  end
+
+  test 'label_pair_token_pairs splits ids and labels in half' do
+    assert_equal [%w[A a]], Scfair::Rules.label_pair_token_pairs('A || a')
+    assert_equal [%w[A a], %w[B b]], Scfair::Rules.label_pair_token_pairs('A || B || a || b')
+    assert_nil Scfair::Rules.label_pair_token_pairs('A || B || a')
+    assert_nil Scfair::Rules.label_pair_token_pairs('')
+  end
 end

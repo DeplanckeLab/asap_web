@@ -90,4 +90,99 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal 300, out['obs/cell_type'].size
     assert_equal 300, out['obs/cell_type_ontology_term_id#label_pairs'].size
   end
+
+  test 'keeps values of small string arrays in nested extensions' do
+    extract = {
+      'extensions' => {
+        'genetic_perturbations' => {
+          'type' => 'nested',
+          'arrays' => {
+            'guide_a/derived_genomic_regions' => {
+              'type' => 'array', 'shape' => [1], 'dtype' => 'object',
+              'has_inf' => false, 'has_nan' => false,
+              'values' => ['1:100-120(+)']
+            },
+            'guide_a/other' => { 'type' => 'array', 'shape' => [3], 'dtype' => 'int64' }
+          }
+        }
+      }
+    }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal ['1:100-120(+)'], out['uns/genetic_perturbations/guide_a/derived_genomic_regions']
+    assert_equal ['__array__'], out['uns/genetic_perturbations/guide_a/other']
+  end
+
+  test 'keeps every obs and var value for validators and passes combinations through' do
+    extract = {
+      'obs' => {
+        'columns' => { 'donor_id' => { 'distinct_values' => (1..300).map { |i| "D#{i}" } } },
+        'combinations' => {
+          'assay_suspension' => { 'columns' => %w[assay_ontology_term_id suspension_type], 'rows' => [['EFO:0009899', 'cell', 3]] }
+        }
+      },
+      'var' => {
+        'columns' => { 'feature_biotype' => { 'per_feature_values' => ['gene'] * 600 } },
+        'index' => { 'per_feature_values' => (1..600).map { |i| "ENSG#{i}" } }
+      }
+    }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal 300, out['obs/donor_id'].size
+    assert_equal 600, out['var/feature_biotype#series'].size
+    assert_equal 600, out['var/_index'].size
+    assert_equal ['EFO:0009899', 'cell', 3], out[Scfair::ObsCombinations::KEY].dig('assay_suspension', 'rows', 0)
+  end
+
+  test 'persistable drops combinations and series and caps plain lists' do
+    values = {
+      'obs/donor_id' => (1..300).map { |i| "D#{i}" },
+      'obs/cell_type_ontology_term_id' => (1..300).map { |i| "CL:#{i}" },
+      'obs/cell_type' => (1..300).map { |i| "type #{i}" },
+      'obs/cell_type_ontology_term_id#label_pairs' => (1..300).map { |i| "CL:#{i} || type #{i}" },
+      'var/feature_biotype#series' => ['gene'] * 600,
+      'uns/title' => ['A title'],
+      Scfair::ObsCombinations::KEY => { 'assay_suspension' => { 'columns' => [], 'rows' => [] } }
+    }
+
+    stored = Scfair::FieldValuesFromExtract.persistable(values)
+
+    assert_equal 200, stored['obs/donor_id'].size
+    assert_equal 300, stored['obs/cell_type_ontology_term_id'].size
+    assert_equal 300, stored['obs/cell_type'].size
+    assert_equal 300, stored['obs/cell_type_ontology_term_id#label_pairs'].size
+    refute stored.key?('var/feature_biotype#series')
+    refute stored.key?(Scfair::ObsCombinations::KEY)
+    assert_equal ['A title'], stored['uns/title']
+  end
+
+  test 'maps uns entries, obs category counts and raw summary' do
+    extract = {
+      'file_inventory' => {
+        'uns' => {
+          'top_level_keys' => %w[batch_condition title],
+          'entries' => {
+            'batch_condition' => { 'kind' => 'array', 'size' => 2, 'dtype' => 'object', 'values' => %w[donor_id batch] },
+            'title' => { 'kind' => 'scalar', 'size' => 1 }
+          }
+        },
+        'obs' => { 'category_counts' => { 'cell_type' => { 'n_categories' => 3, 'categorical' => true } } }
+      },
+      'uns' => { 'title' => { 'type' => 'string', 'value' => 'A title' } },
+      'raw' => { 'present' => false }
+    }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal %w[donor_id batch], out['uns/batch_condition']
+    assert_equal ['array'], out['uns/batch_condition#kind']
+    assert_equal ['2'], out['uns/batch_condition#size']
+    assert_equal ['A title'], out['uns/title']
+    assert_equal 3, out[Scfair::FieldValuesFromExtract::OBS_CATEGORY_COUNTS_KEY].dig('cell_type', 'n_categories')
+    assert_equal({ 'present' => false }, out[Scfair::FieldValuesFromExtract::RAW_KEY])
+    refute Scfair::FieldValuesFromExtract.persistable(out).key?(Scfair::FieldValuesFromExtract::RAW_KEY)
+  end
+
 end

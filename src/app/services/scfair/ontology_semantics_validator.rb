@@ -44,11 +44,16 @@ module Scfair
           end
         end
 
-        values.each do |identifier|
+        term_checks = semantic_term_checks(field_name, values, rules)
+        existence_seen = Set.new
+        term_checks.each do |identifier, term_rules|
           next if special_value?(identifier, allowed_specials)
 
           existence_check_tested = true
+          first_seen = existence_seen.add?(identifier)
           unless @resolver.exists?(identifier)
+            next unless first_seen
+
             obsolete = CellOntologyTerm.original.find_by(identifier: identifier.to_s)
             if obsolete&.obsolete?
               successor = CellOntologyTerm.successor_identifier(identifier)
@@ -65,19 +70,19 @@ module Scfair
             next
           end
 
-          if rules[:allowed_exact]&.include?(identifier)
+          if term_rules[:allowed_exact]&.include?(identifier)
             next
           end
 
           next if cellosaurus_term?(field_name, identifier)
 
-          if rules[:any_roots].present?
-            ok = rules[:any_roots].any? { |root| @resolver.descendant_of?(identifier, root) }
+          if term_rules[:any_roots].present?
+            ok = term_rules[:any_roots].any? { |root| @resolver.descendant_of?(identifier, root) }
             unless ok
-              @errors << { field: "ontology.semantics.#{field_name}.lineage", message: "#{identifier}: must be under #{rules[:any_roots].join(' or ')}" }
+              @errors << { field: "ontology.semantics.#{field_name}.lineage", message: "#{identifier}: must be under #{term_rules[:any_roots].join(' or ')}" }
               lineage_check_failed = true
             end
-          elsif rules[:allowed_exact].present?
+          elsif term_rules[:allowed_exact].present?
             @errors << {
               field: "ontology.semantics.#{field_name}.allowed_terms",
               message: "#{identifier}: not an allowed term for #{field_name}"
@@ -85,8 +90,8 @@ module Scfair
             allowed_check_failed = true
           end
 
-          if rules[:forbidden_branches].present?
-            rules[:forbidden_branches].each do |root|
+          if term_rules[:forbidden_branches].present?
+            term_rules[:forbidden_branches].each do |root|
               if @resolver.descendant_of?(identifier, root)
                 @errors << { field: "ontology.semantics.#{field_name}.lineage", message: "#{identifier}: must not be under #{root}" }
                 banned_check_failed = true
@@ -94,7 +99,7 @@ module Scfair
             end
           end
 
-          if rules[:forbidden_exact]&.include?(identifier)
+          if term_rules[:forbidden_exact]&.include?(identifier)
             @errors << { field: "ontology.semantics.#{field_name}.forbidden", message: "#{identifier}: forbidden term for #{field_name}" }
             banned_check_failed = true
           end
@@ -127,7 +132,7 @@ module Scfair
           }
         end
 
-        if rules[:forbidden_exact].present? || rules[:forbidden_branches].present?
+        if term_checks.any? { |_term, term_rules| term_rules[:forbidden_exact].present? || term_rules[:forbidden_branches].present? }
           checks << {
             field: "ontology.semantics.#{field_name}.banned_terms",
             status: banned_check_failed ? 'failed' : 'passed',
@@ -135,7 +140,7 @@ module Scfair
           }
         end
 
-        if rules[:any_roots].present?
+        if term_checks.any? { |_term, term_rules| term_rules[:any_roots].present? }
           checks << {
             field: "ontology.semantics.#{field_name}.descendants",
             status: lineage_check_failed ? 'failed' : 'passed',
@@ -176,6 +181,20 @@ module Scfair
 
     def field_names
       Rules.semantic_field_names
+    end
+
+    # [term, rules] pairs. Tissue rules depend on the tissue_type of the cells carrying each
+    # term (UBERON roots for tissue, CL roots for primary cell culture, Cellosaurus for cell line).
+    def semantic_term_checks(field_name, values, rules)
+      return values.uniq.map { |term| [term, rules] } unless TissueOntologyValidation.field?(field_name)
+
+      groups = TissueOntologyValidation.tissue_terms_by_type(@field_values, @format)
+      return values.uniq.map { |term| [term, rules] } if groups.empty?
+
+      groups.flat_map do |tissue_type, terms|
+        group_rules = TissueOntologyValidation.semantic_rules(tissue_type: tissue_type, organism: @organism) || {}
+        terms.map { |term| [term, group_rules] }
+      end.uniq
     end
 
     def semantic_rules_for(field_name)
@@ -269,12 +288,24 @@ module Scfair
     end
 
     def check_extracted_label_pairs(field_name, pair_entries, allowed_specials)
+      label_field = OntologySemanticRules.label_field_name(field_name)
       pair_entries.each do |entry|
-        id_val, label_val = entry.to_s.split(' || ', 2).map(&:strip)
-        next if id_val.blank?
+        pairs = Rules.label_pair_token_pairs(entry)
+        if pairs.nil?
+          return {
+            error: {
+              field: "ontology.semantics.#{field_name}.label_pair",
+              message: "#{field_name} and #{label_field} must contain the same number of ' || '-separated values"
+            }
+          }
+        end
 
-        pair_error = validate_label_for_identifier(field_name, id_val, label_val.to_s, allowed_specials)
-        return pair_error if pair_error
+        pairs.each do |id_val, label_val|
+          next if id_val.blank?
+
+          pair_error = validate_label_for_identifier(field_name, id_val, label_val.to_s, allowed_specials)
+          return pair_error if pair_error
+        end
       end
 
       {

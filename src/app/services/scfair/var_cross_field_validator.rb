@@ -27,11 +27,72 @@ module Scfair
       validate_feature_reference(errors, valid_checks, organism_term)
       validate_feature_name_index(errors, valid_checks)
       validate_var_index_release(errors, valid_checks, organism_term, release)
+      validate_raw_var(errors, valid_checks)
 
       { errors: errors, valid_checks: valid_checks }
     end
 
     private
+
+    FILTERED_FIELD = 'feature_is_filtered'
+
+    # schema.md var and raw.var (H5AD; Loom has no AnnData raw):
+    # - raw.var index MUST be identical to var index
+    # - feature_is_filtered MUST NOT be in raw.var; the other feature_* columns are required there
+    # - without a raw matrix, feature_is_filtered MUST be False for all features
+    def validate_raw_var(errors, valid_checks)
+      raw_check = "#{CHECK_PREFIX}.raw_var"
+      filtered_check = "#{CHECK_PREFIX}.#{FILTERED_FIELD}"
+      raw = @field_values[FieldValuesFromExtract::RAW_KEY]
+      unless @format == 'h5ad' && raw.is_a?(Hash)
+        record_skip(valid_checks, raw_check, 'raw.var checks apply to H5AD files (AnnData raw)')
+        return
+      end
+
+      unless raw['present'] && raw['x_present']
+        record_skip(valid_checks, raw_check, 'No AnnData raw matrix in this file')
+        validate_filtered_without_raw(errors, valid_checks, filtered_check)
+        return
+      end
+
+      raw_var = raw['var']
+      unless raw_var.is_a?(Hash)
+        record_failure(errors, valid_checks, check_id: raw_check, message: 'raw.X is present but raw.var is missing')
+        return
+      end
+
+      columns = Array(raw_var['column_names']).map(&:to_s)
+      issues = []
+      issues << 'raw.var index MUST be identical to the var index' unless raw_var['index_matches_var'] == true
+      issues << "#{FILTERED_FIELD} MUST NOT be present in raw.var" if columns.include?(FILTERED_FIELD)
+      missing = Rules.required_var_fields.map(&:to_s) - [FILTERED_FIELD] - columns
+      issues << "raw.var is missing required columns: #{missing.join(', ')}" if missing.any?
+
+      if issues.any?
+        record_failure(errors, valid_checks, check_id: raw_check, message: issues.join('; '))
+      else
+        record_pass(valid_checks, raw_check, "raw.var matches var (#{raw_var['n_vars']} features) and carries the required feature columns")
+      end
+    end
+
+    def validate_filtered_without_raw(errors, valid_checks, check_id)
+      values = series_values(FILTERED_FIELD)
+      if values.empty?
+        record_skip(valid_checks, check_id, "#{FILTERED_FIELD} values not available")
+        return
+      end
+
+      filtered = values.count { |value| SpatialAssayHelper.truthy?(value) }
+      if filtered.positive?
+        record_failure(
+          errors, valid_checks,
+          check_id: check_id,
+          message: "#{FILTERED_FIELD} MUST be False for all features when no raw matrix is present (#{filtered} of #{values.size} are True)"
+        )
+      else
+        record_pass(valid_checks, check_id, "#{FILTERED_FIELD} is False for all #{values.size} features (no raw matrix)")
+      end
+    end
 
     def validate_feature_reference(errors, valid_checks, organism_term)
       check_id = "#{CHECK_PREFIX}.feature_reference"

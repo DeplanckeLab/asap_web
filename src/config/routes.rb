@@ -93,6 +93,7 @@ Rails.application.routes.draw do
       post :clone
       post :export_loom_to_new_project
       post :toggle_public
+      get :publication_status
       post :transfer_ownership
       post :prepare_metadata
       post :do_import_metadata

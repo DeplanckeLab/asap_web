@@ -1500,7 +1500,7 @@ module ExternalCatalog
       end
 
       @logger.info("[ExternalCatalog] scFAIR h5ad validation project=#{project.key} path=#{h5ad_abs}")
-      result = ScfairH5adValidatorService.new(h5ad_abs.to_s, logger: @logger).validate
+      result = CompliancePipeline.validate_project_h5ad(h5ad_abs.to_s, project, logger: @logger)
       raise_if_scfair_issues!(result, kind: 'h5ad', project: project)
 
       @logger.info("[ExternalCatalog] scFAIR h5ad clean project=#{project.key}")

@@ -113,10 +113,11 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
     assert_equal 'cell_type_ontology_term_id — Banned terms', detail[:title]
     banned = detail[:constraints].find { |row| row[:label] == 'Banned terms' }
     assert_not_nil banned
-    assert_includes banned[:value], 'CL:0000003'
+    assert_includes banned[:value], 'CL:0000255'
+    refute_includes banned[:value], 'CL:0000003'
     assert_includes banned[:value], 'CL:0000257'
     refute_includes banned[:value], 'CL:0001035'
-    assert detail[:constraints].any? { |row| row[:label] == 'Banned branches' && row[:value].include?('WBbt:0006803') }
+    refute detail[:constraints].any? { |row| row[:label] == 'Banned branches' }
     refute detail[:constraints].any? { |row| row[:label] == 'Must descend from' }
   end
 
@@ -244,7 +245,8 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
     )
 
     assert detail[:checks_performed].any? { |check| check_text(check).include?('HANCESTRO') }
-    assert detail[:checks_performed].any? { |check| check_text(check).include?('multiethnic') }
+    assert detail[:checks_performed].any? { |check| check_text(check).include?('unknown') }
+    refute detail[:checks_performed].any? { |check| check_text(check).include?('multiethnic') }
     refute detail[:checks_performed].any? { |check| check_text(check).match?(/CVCL|EFO only|CL,/i) }
   end
 
@@ -544,7 +546,7 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
     assert_match(/Placeholder values/, generic[:value])
 
     allowed = detail[:constraints].find { |row| row[:label] == 'Allowed special values' }
-    assert_equal 'na, unknown, multiethnic', allowed[:value]
+    assert_equal 'na, unknown', allowed[:value]
     assert_equal 'semantic_rules.self_reported_ethnicity_ontology_term_id.allowed_special_values', allowed[:rules_path]
 
     na_rule = detail[:constraints].find { |row| row[:label] == 'Requirement' && row[:value].include?('forbidden') }

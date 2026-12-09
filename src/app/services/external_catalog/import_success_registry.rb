@@ -281,7 +281,7 @@ module ExternalCatalog
         h5ad_abs = Basic.project_user_dir(project) + Basic.h5ad_rel_path_for_loom(loom_rel)
         return false unless h5ad_abs.exist? && h5ad_abs.size.positive?
 
-        result = ScfairH5adValidatorService.new(h5ad_abs.to_s).validate
+        result = CompliancePipeline.validate_project_h5ad(h5ad_abs.to_s, project)
         result.valid? && Array(result.errors).empty?
       rescue StandardError
         false

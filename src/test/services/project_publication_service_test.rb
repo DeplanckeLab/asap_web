@@ -4,6 +4,8 @@ require 'test_helper'
 require 'minitest/mock'
 
 class ProjectPublicationServiceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     @tmp_root = Dir.mktmpdir('project_publication')
     @prev_user_data_dir = ENV['USER_DATA_DIR']
@@ -38,23 +40,40 @@ class ProjectPublicationServiceTest < ActiveSupport::TestCase
     FileUtils.rm_rf(@tmp_root) if @tmp_root && File.exist?(@tmp_root)
   end
 
-  test 'start finalizes when h5ads are already ready and valid' do
+  test 'start only marks the project as publishing and enqueues the preparation job' do
     @project.stub(:can_be_public?, [true, nil]) do
-      Basic.stub(:ensure_h5ad_exports_for_project, lambda { |*_args|
-        [{ loom_rel: @loom_rel, run: nil, h5ad_status: 'ready', error: nil }]
-      }) do
-        Basic.stub(:anndata_mapping_needs_update?, false) do
-          fake_result = Struct.new(:valid?, :errors, :warnings).new(true, [], [])
-          ScfairH5adValidatorService.stub(:new, ->(*) { Object.new.tap { |o| o.define_singleton_method(:validate) { fake_result } } }) do
-            ExternalCatalogCandidate.stub(:sync_catalog_links_for_public_project!, ->(*) {}) do
-              result = ProjectPublicationService.start!(@project, user_id: @user.id, logger: Rails.logger)
-              assert_equal 'finalized', result[:status]
-              @project.reload
-              assert @project.public?
-              refute @project.publishing?
-              assert_nil @project.publication_error
-              assert @project.public_id.present?
-              assert @project.public_at.present?
+      Basic.stub(:ensure_h5ad_exports_for_project, ->(*) { flunk 'exports must not start in the request' }) do
+        assert_enqueued_with(job: StartProjectPublicationJob, args: [@project.id, @user.id]) do
+          result = ProjectPublicationService.start!(@project, user_id: @user.id, logger: Rails.logger)
+          assert_equal 'started', result[:status]
+        end
+      end
+    end
+    @project.reload
+    assert @project.publishing?
+    refute @project.public?
+  end
+
+  test 'prepare finalizes when h5ads are already ready and valid' do
+    @project.start_publishing!
+    Basic.stub(:ensure_h5ad_exports_for_project, lambda { |*_args|
+      [{ loom_rel: @loom_rel, run: nil, h5ad_status: 'ready', error: nil }]
+    }) do
+      Basic.stub(:anndata_mapping_needs_update?, false) do
+        fake_result = Struct.new(:valid?, :errors, :warnings).new(true, [], [])
+        Basic.stub(:h5ad_export_status, 'ready') do
+          Basic.stub(:latest_h5ad_export_run, nil) do
+            CompliancePipeline.stub(:validate_project_h5ad, fake_result) do
+              ExternalCatalogCandidate.stub(:sync_catalog_links_for_public_project!, ->(*) {}) do
+                result = ProjectPublicationService.prepare!(@project, user_id: @user.id, logger: Rails.logger)
+                assert_equal 'finalized', result[:status]
+                @project.reload
+                assert @project.public?
+                refute @project.publishing?
+                assert_nil @project.publication_error
+                assert @project.public_id.present?
+                assert @project.public_at.present?
+              end
             end
           end
         end
@@ -62,20 +81,99 @@ class ProjectPublicationServiceTest < ActiveSupport::TestCase
     end
   end
 
-  test 'start leaves being_published when exports are still pending' do
-    @project.stub(:can_be_public?, [true, nil]) do
-      Basic.stub(:ensure_h5ad_exports_for_project, lambda { |*_args|
-        [{ loom_rel: @loom_rel, run: nil, h5ad_status: 'pending', error: nil }]
-      }) do
-        Basic.stub(:h5ad_export_status, 'pending') do
-          result = ProjectPublicationService.start!(@project, user_id: @user.id, logger: Rails.logger)
-          assert_equal 'waiting', result[:status]
-          @project.reload
-          refute @project.public?
-          assert @project.publishing?
+  test 'prepare leaves being_published when exports are still pending' do
+    @project.start_publishing!
+    Basic.stub(:ensure_h5ad_exports_for_project, lambda { |*_args|
+      [{ loom_rel: @loom_rel, run: nil, h5ad_status: 'pending', error: nil }]
+    }) do
+      Basic.stub(:h5ad_export_status, 'pending') do
+        result = ProjectPublicationService.prepare!(@project, user_id: @user.id, logger: Rails.logger)
+        assert_equal 'waiting', result[:status]
+        @project.reload
+        refute @project.public?
+        assert @project.publishing?
+      end
+    end
+  end
+
+  test 'prepare aborts with the reason when an export cannot be started' do
+    @project.start_publishing!
+    Basic.stub(:ensure_h5ad_exports_for_project, lambda { |*_args|
+      [{ loom_rel: @loom_rel, run: nil, h5ad_status: 'missing', error: 'Project version is required to start export_h5ad' }]
+    }) do
+      result = ProjectPublicationService.prepare!(@project, user_id: @user.id, logger: Rails.logger)
+      assert_equal 'aborted', result[:status]
+    end
+    @project.reload
+    refute @project.publishing?
+    assert_match(/parsing\/output.loom: Project version is required/, @project.publication_error)
+  end
+
+  test 'prepare is a no-op when the project is no longer being published' do
+    Basic.stub(:ensure_h5ad_exports_for_project, ->(*) { flunk 'must not export' }) do
+      assert_equal 'noop', ProjectPublicationService.prepare!(@project, logger: Rails.logger)[:status]
+    end
+  end
+
+  test 'prepare reports the checksum and export steps' do
+    @project.start_publishing!
+    steps = []
+    recorder = lambda do |step:, progress:, message:, current: nil, total: nil|
+      steps << [step, progress.round, current, total]
+      true
+    end
+    @project.stub(:report_publication_progress!, recorder) do
+      Project.stub(:find, @project) do
+        InputFileSha256.stub(:ensure_for_project!, 'abc') do
+          Basic.stub(:ensure_h5ad_exports_for_project, lambda { |*_args|
+            [{ loom_rel: @loom_rel, run: nil, h5ad_status: 'pending', error: nil }]
+          }) do
+            Basic.stub(:h5ad_export_status, 'pending') do
+              service = ProjectPublicationService.new(@project, user_id: @user.id, logger: Rails.logger)
+              @project.stub(:reload, @project) do
+                assert_equal 'waiting', service.prepare![:status]
+              end
+            end
+          end
         end
       end
     end
+
+    assert_equal [['checksum', 5, nil, nil], ['export', 10, nil, nil], ['export', 10, 0, 1]], steps
+  end
+
+  test 'validation progress maps the validator callbacks into the validation range' do
+    @project.start_publishing!
+    reported = []
+    recorder = lambda do |step:, progress:, message:, current: nil, total: nil|
+      reported << [step, progress.round, message]
+      true
+    end
+    fake_result = Struct.new(:valid?, :errors, :warnings).new(true, [], [])
+    validator = lambda do |*_args, **_kwargs, &cb|
+      cb.call(stage: 'extract', message: 'Extracting metadata from file', progress: 50)
+      fake_result
+    end
+
+    @project.stub(:report_publication_progress!, recorder) do
+      Basic.stub(:h5ad_export_status, 'ready') do
+        Basic.stub(:latest_h5ad_export_run, nil) do
+          CompliancePipeline.stub(:validate_project_h5ad, validator) do
+            ExternalCatalogCandidate.stub(:sync_catalog_links_for_public_project!, ->(*) {}) do
+              service = ProjectPublicationService.new(@project, user_id: @user.id, logger: Rails.logger)
+              @project.stub(:reload, @project) do
+                assert_equal 'finalized', service.continue![:status]
+              end
+            end
+          end
+        end
+      end
+    end
+
+    assert_equal ['validation', 60, 'Validating the H5AD file against scFAIR'], reported[0]
+    # Throttled: the 50% callback arrives within a second of the first validation update.
+    refute reported.any? { |step, progress, _| step == 'validation' && progress == 78 }
+    assert_equal ['publish', 98, 'Making the project public'], reported.last
   end
 
   test 'continue aborts when h5ad validation fails' do
@@ -88,7 +186,7 @@ class ProjectPublicationServiceTest < ActiveSupport::TestCase
 
     Basic.stub(:h5ad_export_status, 'ready') do
       Basic.stub(:latest_h5ad_export_run, nil) do
-        ScfairH5adValidatorService.stub(:new, ->(*) { Object.new.tap { |o| o.define_singleton_method(:validate) { fake_result } } }) do
+        CompliancePipeline.stub(:validate_project_h5ad, fake_result) do
           result = ProjectPublicationService.continue!(@project, logger: Rails.logger)
           assert_equal 'aborted', result[:status]
           @project.reload

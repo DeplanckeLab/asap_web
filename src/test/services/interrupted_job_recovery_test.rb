@@ -44,14 +44,14 @@ class InterruptedJobRecoveryTest < ActiveSupport::TestCase
     end
   end
 
-  test 're-enqueues publication continue for being_published projects' do
+  test 're-enqueues publication preparation for being_published projects' do
     user = register_for_test_cleanup(
       User.create!(email: "recovp_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
     )
     project = create_test_project!(user_id: user.id, input_filename: 'input_file.loom', public: false)
     project.start_publishing!
 
-    assert_enqueued_with(job: FinalizeProjectPublicationJob, args: [project.id]) do
+    assert_enqueued_with(job: StartProjectPublicationJob, args: [project.id]) do
       InterruptedJobRecovery.call
     end
   end

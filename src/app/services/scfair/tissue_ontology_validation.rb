@@ -19,6 +19,25 @@ module Scfair
       first_value(field_values, path)
     end
 
+    # { tissue_type => [tissue terms] } from the cells carrying them: a dataset may mix tissue
+    # types (e.g. tissue and organoid), and each term follows the rules of its own cell's
+    # tissue_type. Without per-cell combinations (older extracts, stored reports), every term
+    # is grouped under the first distinct tissue_type, as before.
+    def tissue_terms_by_type(field_values, format)
+      rows = ObsCombinations.rows_with(field_values, 'tissue_context', 'tissue_type', FIELD)
+      if rows
+        grouped = Hash.new { |hash, key| hash[key] = [] }
+        rows.each do |row|
+          grouped[row['tissue_type'].to_s].concat(Rules.split_multi_value(row[FIELD]))
+        end
+        return grouped.transform_values(&:uniq).reject { |_type, terms| terms.empty? }
+      end
+
+      path = Rules.field_path(format.to_s, :obs, FIELD)
+      terms = Array(field_values[path] || field_values[path.to_sym]).flat_map { |value| Rules.split_multi_value(value) }.uniq
+      terms.empty? ? {} : { tissue_type_from(field_values, format).to_s => terms }
+    end
+
     def organism_from(field_values, format)
       uns_path = Rules.field_path(format.to_s, :uns, 'organism_ontology_term_id')
       obs_path = Rules.field_path(format.to_s, :obs, 'organism_ontology_term_id')

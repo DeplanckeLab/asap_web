@@ -93,9 +93,6 @@ module Scfair
     def label_pairs_for(field_values, term_path)
       return [] if term_path.blank?
 
-      delimiter = @rules.multi_value_delimiter.to_s
-      delimiter = ' || ' if delimiter.blank?
-
       pair_keys = ["#{term_path}#label_pairs"]
       if term_path.start_with?('/col_attrs/')
         pair_keys << "#{term_path.sub(%r{\A/col_attrs/}, 'obs/')}#label_pairs"
@@ -108,11 +105,8 @@ module Scfair
       end
 
       tokens = pair_keys.flat_map { |key| Array(field_values[key]) }
-      tokens.filter_map do |token|
-        parts = token.to_s.split(delimiter, 2).map(&:strip)
-        next if parts.size < 2 || parts[0].blank? || parts[1].blank?
-
-        [parts[0], parts[1]]
+      tokens.flat_map do |token|
+        Array(@rules.label_pair_token_pairs(token)).reject { |id, label| id.blank? || label.blank? }
       end.uniq
     end
 

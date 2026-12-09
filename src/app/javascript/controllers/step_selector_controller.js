@@ -524,7 +524,7 @@ export default class extends Controller {
           console.error(`[StepSelectorController] Subscription rejected for project ${this.projectIdValue}`)
         },
         received: (data) => {
-          if (data && data.event === 'queue_position_changed') {
+          if (data && (data.event === 'queue_position_changed' || data.event === 'publication_progress')) {
             return
           }
           console.log('[RSC.received] event=', data && data.event, 'has_run_status=', !!(data && data.run_status), 'step_id=', data && data.step_id)

@@ -1,0 +1,89 @@
+# frozen_string_literal: true
+
+require_relative 'test_base_without_fixtures'
+
+class ScfairUnsOptionalKeysValidatorTest < TestBaseWithoutFixtures
+  def validate(uns, obs_columns: %w[cell_type donor_id], counts: {}, obsm: [], format: 'h5ad')
+    values = {
+      Scfair::Rules.metadata_column_list_key('uns') => uns.keys,
+      Scfair::Rules.metadata_column_list_key('obs') => obs_columns
+    }
+    uns.each do |key, entry|
+      values["uns/#{key}"] = Array(entry[:values])
+      values["uns/#{key}#size"] = [entry.fetch(:size, Array(entry[:values]).size).to_s]
+      values["uns/#{key}#kind"] = [entry.fetch(:kind, 'array')]
+    end
+    values[Scfair::FieldValuesFromExtract::OBS_CATEGORY_COUNTS_KEY] = counts if counts.any?
+    obsm.each { |key| values["obsm/#{key}"] = ['__array__'] }
+    Scfair::UnsOptionalKeysValidator.new(field_values: values, format: format).call
+  end
+
+  def check(result, name)
+    result[:valid_checks].find { |c| c[:field] == "uns.optional.#{name}" }
+  end
+
+  test 'reports empty uns values' do
+    result = validate({ 'title' => { values: ['T'] }, 'citation' => { values: [], size: 0, kind: 'scalar' } })
+
+    assert_equal 'failed', check(result, 'non_empty')[:status]
+    assert_match(/citation/, check(result, 'non_empty')[:message])
+  end
+
+  test 'batch_condition must name obs columns' do
+    assert_equal 'passed', check(validate({ 'batch_condition' => { values: %w[donor_id] } }), 'batch_condition')[:status]
+
+    bad = validate({ 'batch_condition' => { values: %w[donor_id patient] } })
+    assert_match(/not found in obs: patient/, check(bad, 'batch_condition')[:message])
+  end
+
+  test 'colors need one color per category, a single model and a categorical column' do
+    counts = { 'cell_type' => { 'n_categories' => 3, 'categorical' => true }, 'donor_id' => { 'n_categories' => 2, 'categorical' => false } }
+
+    ok = validate({ 'cell_type_colors' => { values: %w[#ff0000 #00FF00 #0000ff] } }, counts: counts)
+    assert_equal 'passed', check(ok, 'colors')[:status], ok[:errors].inspect
+
+    named = validate({ 'cell_type_colors' => { values: %w[aqua BlueViolet red] } }, counts: counts)
+    assert_equal 'passed', check(named, 'colors')[:status], named[:errors].inspect
+
+    bad = validate({
+      'cell_type_colors' => { values: %w[#ff0000 red] },
+      'donor_id_colors' => { values: %w[notacolor #00ff00] },
+      'missing_colors' => { values: %w[red] }
+    }, counts: counts)
+    message = check(bad, 'colors')[:message]
+    assert_includes message, 'cell_type_colors: 2 colors for 3 categories'
+    assert_includes message, 'cell_type_colors: all colors MUST use the same color model'
+    assert_includes message, 'donor_id_colors: donor_id MUST be a categorical obs column'
+    assert_includes message, 'donor_id_colors: not a CSS4 color name or #rrggbb hex color: notacolor'
+    assert_includes message, 'missing_colors: missing is not an obs column'
+  end
+
+  test 'default_embedding must be an obsm key' do
+    assert_equal 'passed', check(validate({ 'default_embedding' => { values: ['X_umap'] } }, obsm: %w[X_umap]), 'default_embedding')[:status]
+
+    bad = validate({ 'default_embedding' => { values: ['X_tsne'] } }, obsm: %w[X_umap])
+    assert_match(/MUST match an obsm key \(available: X_umap\)/, check(bad, 'default_embedding')[:message])
+  end
+
+  test 'X_approximate_distribution, analysis_pipeline and citation values' do
+    result = validate({
+      'X_approximate_distribution' => { values: ['poisson'] },
+      'analysis_pipeline' => { values: ['{not json'] },
+      'citation' => { values: ['see paper'] }
+    })
+
+    assert_equal 'failed', check(result, 'X_approximate_distribution')[:status]
+    assert_equal 'failed', check(result, 'analysis_pipeline')[:status]
+    assert_equal 'warning', check(result, 'citation')[:status]
+
+    ok = validate({
+      'X_approximate_distribution' => { values: ['count'] },
+      'analysis_pipeline' => { values: ['{"schema_version": "7.1.0+scfair1.0"}'] },
+      'citation' => { values: ['https://doi.org/10.1038/s41586-020-2157-4'] }
+    })
+    %w[X_approximate_distribution analysis_pipeline citation].each { |name| assert_equal 'passed', check(ok, name)[:status], name }
+
+    cellxgene = validate({ 'citation' => { values: ['Publication: https://doi.org/10.1002/path.70067 Dataset Version: https://example.org/x.h5ad'] } })
+    assert_equal 'passed', check(cellxgene, 'citation')[:status]
+  end
+end

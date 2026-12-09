@@ -35,6 +35,21 @@ module CompliancePipeline
     )
   end
 
+  # Publication and catalog-import gate: validates a project's exported H5AD with the same
+  # extract-based rule set as the project compliance view (ComplianceValidationCore with
+  # project_compliance and the project's asap_data DB). The export already carries
+  # analysis_pipeline / anndata_mapping, so no attrs refresh is done here.
+  def validate_project_h5ad(h5ad_path, project = nil, logger: Rails.logger, schema_id: nil, &progress_cb)
+    validate_loom_file_check(
+      h5ad_path,
+      logger: logger,
+      schema_id: schema_id || DEFAULT_SCHEMA_ID,
+      project_compliance: true,
+      remote_db: asap_data_db_name_for_project(project),
+      &progress_cb
+    )
+  end
+
   # Kept for callers/tests that still use the old name.
   def ensure_anndata_mapping_before_project_validation!(loom_path, project, logger)
     ensure_loom_attrs_before_project_validation!(loom_path, project, logger)
@@ -114,7 +129,7 @@ module CompliancePipeline
       validated_at: Time.current.iso8601,
       field_values: {},
       check_groups: [],
-      format: 'loom',
+      format: File.extname(loom_path.to_s).casecmp?('.h5ad') ? 'h5ad' : 'loom',
       schema_id: schema_id
     )
   end

@@ -12,43 +12,39 @@ module Scfair
       errors = []
       warnings = []
       valid_checks = []
-      @tissue_type = TissueOntologyValidation.tissue_type_from(@field_values, @format)
       @organism_term_id = TissueOntologyValidation.organism_from(@field_values, @format)
 
       Rules.ontology_paths(@format).each do |path, prefixes|
         values = distinct_values(path)
         next if values.empty?
 
-        prefixes = effective_prefixes(path, prefixes)
         issues = 0
-        values.each do |value|
-          value.split(' || ').map(&:strip).reject(&:blank?).each do |term|
-            next if special_value?(path, term)
+        term_checks(path, values, prefixes).each do |term, term_prefixes|
+          next if special_value?(path, term)
 
-            unless Rules.valid_ontology_term_identifier_format?(term, field_name(path))
-              errors << CheckResult.ontology_format(
-                field: path,
-                format: @format,
-                status: 'failed',
-                code: Rules.cellosaurus_ontology_term?(term) ? 'cellosaurus_disallowed' : 'invalid_obo',
-                message: Rules.ontology_format_error_message(term, field_name(path))
-              )
-              issues += 1
-              next
-            end
-
-            prefix = Rules.ontology_term_prefix(term)
-            next if Rules.ontology_term_matches_prefixes?(term, prefixes)
-
+          unless Rules.valid_ontology_term_identifier_format?(term, field_name(path))
             errors << CheckResult.ontology_format(
               field: path,
               format: @format,
               status: 'failed',
-              code: 'unexpected_prefix',
-              message: "Unexpected ontology prefix '#{prefix}' for #{path}"
+              code: Rules.cellosaurus_ontology_term?(term) ? 'cellosaurus_disallowed' : 'invalid_obo',
+              message: Rules.ontology_format_error_message(term, field_name(path))
             )
             issues += 1
+            next
           end
+
+          prefix = Rules.ontology_term_prefix(term)
+          next if Rules.ontology_term_matches_prefixes?(term, term_prefixes)
+
+          errors << CheckResult.ontology_format(
+            field: path,
+            format: @format,
+            status: 'failed',
+            code: 'unexpected_prefix',
+            message: "Unexpected ontology prefix '#{prefix}' for #{path}"
+          )
+          issues += 1
         end
 
         next unless issues.zero?
@@ -81,14 +77,21 @@ module Scfair
       specials.include?(term)
     end
 
-    def effective_prefixes(path, default_prefixes)
-      return default_prefixes unless TissueOntologyValidation.field?(field_name(path))
+    # [term, allowed prefixes] pairs. Tissue prefixes depend on the tissue_type of the cells
+    # carrying each term (UBERON for tissue, CVCL for cell line, CL for primary cell culture).
+    def term_checks(path, values, default_prefixes)
+      unless TissueOntologyValidation.field?(field_name(path))
+        return values.flat_map { |value| Rules.split_multi_value(value) }.uniq.map { |term| [term, default_prefixes] }
+      end
 
-      TissueOntologyValidation.format_prefixes(
-        tissue_type: @tissue_type,
-        organism: @organism_term_id,
-        default_prefixes: default_prefixes
-      )
+      TissueOntologyValidation.tissue_terms_by_type(@field_values, @format).flat_map do |tissue_type, terms|
+        prefixes = TissueOntologyValidation.format_prefixes(
+          tissue_type: tissue_type,
+          organism: @organism_term_id,
+          default_prefixes: default_prefixes
+        )
+        terms.map { |term| [term, prefixes] }
+      end.uniq
     end
   end
 end

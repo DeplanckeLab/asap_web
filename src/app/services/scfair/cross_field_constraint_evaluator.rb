@@ -4,6 +4,9 @@ module Scfair
   class CrossFieldConstraintEvaluator
     include ScfairSchemaRules
 
+    # Violating value combinations reported per rule; the rest are summarized as a count.
+    VIOLATION_EXAMPLES_PER_RULE = 3
+
     def initialize(field_values:, format:)
       @field_values = field_values || {}
       @format = format
@@ -15,27 +18,13 @@ module Scfair
       prefix = @format == 'h5ad' ? 'obs/' : '/col_attrs/'
       organism_key = @format == 'h5ad' ? 'uns/organism_ontology_term_id' : '/attrs/organism_ontology_term_id'
       organism = first(@field_values[organism_key])
-      tissue_type = first(@field_values["#{prefix}tissue_type"])
-      assay = first(@field_values["#{prefix}assay_ontology_term_id"])
-      suspension = first(@field_values["#{prefix}suspension_type"])
-      ethnicity = first(@field_values["#{prefix}self_reported_ethnicity_ontology_term_id"])
-      sex = first(@field_values["#{prefix}sex_ontology_term_id"])
-      dev_stage = first(@field_values["#{prefix}development_stage_ontology_term_id"])
-      donor = first(@field_values["#{prefix}donor_id"])
-      tissue = first(@field_values["#{prefix}tissue_ontology_term_id"])
+      tissue_types = Array(@field_values["#{prefix}tissue_type"]).map(&:to_s).reject(&:blank?).uniq
 
-      violations = check_cross_field_constraints(
-        format: @format,
-        organism_tax_id: organism,
-        assay_term_id: assay,
-        tissue_type: tissue_type,
-        suspension_type: suspension,
-        ethnicity_term_id: ethnicity,
-        sex_term_id: sex,
-        dev_stage_term_id: dev_stage,
-        donor_id_val: donor,
-        tissue_term_id: tissue
-      )
+      # Each rule is evaluated on the values of the same cell: one context per distinct tuple.
+      violations = cross_field_contexts(prefix).flat_map do |context|
+        check_cross_field_constraints(format: @format, organism_tax_id: organism, **context)
+      end
+      violations = limit_violations(violations)
 
       errors = []
       warnings = []
@@ -55,9 +44,9 @@ module Scfair
         violated_keys.include?('CF-1'),
         Rules.cross_field_rule_message_for_key('CF-1', :pass)
       )
-      add_cell_line_checks(rule_checks, tissue_type: tissue_type, violated_keys: violated_keys)
+      add_cell_line_checks(rule_checks, cell_line: tissue_types.include?('cell line'), violated_keys: violated_keys)
 
-      donor_bad = tissue_type != 'cell line' && donor == 'na'
+      donor_bad = donor_na_outside_cell_line?(prefix)
       rule_checks << {
         field: Rules.cross_field_rule_field('CF-3'),
         status: donor_bad ? 'failed' : 'passed',
@@ -66,10 +55,11 @@ module Scfair
 
       cf4 = Rules.cross_field_rule_by_key('CF-4')
       organoid_bad = violated_keys.include?('CF-4')
+      organoid = tissue_types.include?('organoid')
       rule_checks << {
         field: Rules.cross_field_rule_field('CF-4'),
-        status: tissue_type == 'organoid' ? (organoid_bad ? 'failed' : 'passed') : 'skipped',
-        message: tissue_type == 'organoid' ? Rules.cross_field_rule_message_for_key('CF-4', organoid_bad ? :fail : :pass) : Rules.cross_field_not_applicable_message
+        status: organoid ? (organoid_bad ? 'failed' : 'passed') : 'skipped',
+        message: organoid ? Rules.cross_field_rule_message_for_key('CF-4', organoid_bad ? :fail : :pass) : Rules.cross_field_not_applicable_message
       }
 
       assays = SpatialAssayHelper.assay_terms(@field_values, @format)
@@ -81,12 +71,14 @@ module Scfair
         message: spatial_assays.any? ? Rules.cross_field_rule_message_for_key('CF-5', mixed_spatial ? :fail : :pass) : Rules.cross_field_not_applicable_message
       }
 
-      is_primary = first(@field_values["#{prefix}is_primary_data"])
+      # Extract writes booleans as "True"/"False" (Python), "TRUE" (R) or 1/0 (Loom); every cell
+      # must be False, so any truthy distinct value violates CF-6.
+      is_primary_values = Array(@field_values["#{prefix}is_primary_data"])
       is_single_present = SpatialAssayHelper.present_values?(
         @field_values[SpatialAssayHelper.spatial_is_single_key(@format)]
       )
       is_single_false = is_single_present && !SpatialAssayHelper.spatial_is_single?(@field_values, @format)
-      cf6_bad = is_single_false && is_primary == 'true'
+      cf6_bad = is_single_false && is_primary_values.any? { |value| SpatialAssayHelper.truthy?(value) }
       rule_checks << {
         field: Rules.cross_field_rule_field('CF-6'),
         status: is_single_present ? (cf6_bad ? 'failed' : 'passed') : 'skipped',
@@ -95,6 +87,8 @@ module Scfair
 
       rule_checks << cf8_visium_in_tissue_check(prefix, assays)
       rule_checks << cf9_spatial_metadata_presence_check
+      append_rule_result(rule_checks, errors, cf10_na_outside_cell_line(prefix, organism, tissue_types))
+      append_rule_result(rule_checks, errors, cf11_cell_type_na(prefix, tissue_types))
 
       { errors: errors, warnings: warnings, valid_checks: rule_checks }
     end
@@ -105,9 +99,70 @@ module Scfair
       Array(v).first.to_s
     end
 
-    def add_cell_line_checks(rule_checks, tissue_type:, violated_keys:)
-      cell_line = tissue_type == 'cell line'
+    def combinations?
+      @field_values.key?(ObsCombinations::KEY) || @field_values.key?(ObsCombinations::KEY.to_sym)
+    end
 
+    # Inputs for check_cross_field_constraints, one hash per distinct per-cell tuple of the
+    # columns a rule needs. Extracts without combinations (older files, stored reports) fall
+    # back to a single context built from the first distinct value of each column.
+    def cross_field_contexts(prefix)
+      return [legacy_context(prefix)] unless combinations?
+
+      contexts = []
+      Array(ObsCombinations.rows(@field_values, 'assay_suspension')).each do |row|
+        contexts << { assay_term_id: row['assay_ontology_term_id'], suspension_type: row['suspension_type'] }
+      end
+      Array(ObsCombinations.rows(@field_values, 'donor_context')).each do |row|
+        contexts << {
+          tissue_type: row['tissue_type'],
+          ethnicity_term_id: row['self_reported_ethnicity_ontology_term_id'],
+          sex_term_id: row['sex_ontology_term_id'],
+          dev_stage_term_id: row['development_stage_ontology_term_id'],
+          donor_id_val: row['donor_id']
+        }
+      end
+      Array(ObsCombinations.rows(@field_values, 'tissue_context')).each do |row|
+        Rules.split_multi_value(row['tissue_ontology_term_id']).each do |tissue|
+          contexts << { tissue_type: row['tissue_type'], tissue_term_id: tissue }
+        end
+      end
+      contexts.uniq
+    end
+
+    def legacy_context(prefix)
+      {
+        assay_term_id: first(@field_values["#{prefix}assay_ontology_term_id"]),
+        tissue_type: first(@field_values["#{prefix}tissue_type"]),
+        suspension_type: first(@field_values["#{prefix}suspension_type"]),
+        ethnicity_term_id: first(@field_values["#{prefix}self_reported_ethnicity_ontology_term_id"]),
+        sex_term_id: first(@field_values["#{prefix}sex_ontology_term_id"]),
+        dev_stage_term_id: first(@field_values["#{prefix}development_stage_ontology_term_id"]),
+        donor_id_val: first(@field_values["#{prefix}donor_id"]),
+        tissue_term_id: first(@field_values["#{prefix}tissue_ontology_term_id"])
+      }
+    end
+
+    # Keeps the first few distinct violations per rule and summarizes the rest.
+    def limit_violations(violations)
+      violations.uniq { |v| [v[:rule_key], v[:message]] }.group_by { |v| v[:rule_key] }.flat_map do |_key, list|
+        kept = list.first(VIOLATION_EXAMPLES_PER_RULE)
+        extra = list.size - kept.size
+        next kept unless extra.positive?
+
+        kept + [kept.last.merge(message: "#{extra} more cell value combination#{'s' if extra > 1} violate this rule")]
+      end
+    end
+
+    # CF-3: donor_id may be "na" only for cell lines, checked per cell when possible.
+    def donor_na_outside_cell_line?(prefix)
+      rows = ObsCombinations.rows_with(@field_values, 'donor_context', 'tissue_type', 'donor_id')
+      return rows.any? { |row| row['donor_id'] == 'na' && row['tissue_type'] != 'cell line' } if rows
+
+      first(@field_values["#{prefix}tissue_type"]) != 'cell line' && first(@field_values["#{prefix}donor_id"]) == 'na'
+    end
+
+    def add_cell_line_checks(rule_checks, cell_line:, violated_keys:)
       Rules.cross_field_cell_line_checks.each do |rule|
         field = Rules.cross_field_rule_field(rule[:key])
 
@@ -189,6 +244,9 @@ module Scfair
         }
       end
 
+      spots = ObsCombinations.rows_with(@field_values, 'spatial_spots', 'in_tissue', 'cell_type_ontology_term_id')
+      return cf8_from_spots(field, spots) if spots
+
       in_tissue_vals = Array(@field_values["#{prefix}in_tissue"]).map(&:to_s).uniq
       cell_type_vals = Array(@field_values["#{prefix}cell_type_ontology_term_id"]).map(&:to_s).uniq
 
@@ -222,6 +280,93 @@ module Scfair
         status: cf8_bad ? 'failed' : 'passed',
         message: Rules.cross_field_cf8_message(cf8_bad ? 'fail' : 'pass')
       }
+    end
+  
+    # A rule result is { check:, issues: [] }: issues become error items (with examples), so the
+    # failed check is not promoted again with its generic message.
+    def append_rule_result(rule_checks, errors, result)
+      rule_checks << result[:check]
+      field = result[:check][:field]
+      result[:issues].first(VIOLATION_EXAMPLES_PER_RULE).each { |issue| errors << { field: field, message: issue } }
+      extra = result[:issues].size - VIOLATION_EXAMPLES_PER_RULE
+      errors << { field: field, message: "#{extra} more cell value combination#{'s' if extra > 1} violate this rule" } if extra.positive?
+    end
+
+    def rule_result(key, issues, applicable: true)
+      field = Rules.cross_field_rule_field(key)
+      issues = [] unless applicable
+      check = if !applicable
+                { field: field, status: 'skipped', message: Rules.cross_field_not_applicable_message }
+              else
+                { field: field, status: issues.any? ? 'failed' : 'passed', message: Rules.cross_field_rule_message_for_key(key, issues.any? ? :fail : :pass) }
+              end
+      { check: check, issues: issues }
+    end
+
+    # CF-10: development stage and sex may be "na" only on cell line cells (sex also for
+    # Viridiplantae, Porifera and Ctenophora).
+    def cf10_na_outside_cell_line(prefix, organism, tissue_types)
+      sex_na_allowed = Rules.sex_na_allowed_organism?(organism)
+      fields = { 'development_stage_ontology_term_id' => true, 'sex_ontology_term_id' => !sex_na_allowed }
+      rows = ObsCombinations.rows_with(@field_values, 'donor_context', 'tissue_type')
+      issues = []
+
+      fields.each do |field, enforced|
+        next unless enforced
+
+        if rows && ObsCombinations.columns(@field_values, 'donor_context').include?(field)
+          bad = rows.select { |row| row[field] == 'na' && row['tissue_type'] != 'cell line' }
+          bad.map { |row| row['tissue_type'] }.uniq.each do |tissue_type|
+            issues << "#{field} is \"na\" for cells with tissue_type \"#{tissue_type}\"; \"na\" is only allowed for cell lines"
+          end
+        elsif !rows && !tissue_types.include?('cell line') && Array(@field_values["#{prefix}#{field}"]).include?('na')
+          # Older extracts: only a dataset without any cell line can be judged.
+          issues << "#{field} is \"na\" but no observation has tissue_type \"cell line\""
+        end
+      end
+
+      applicable = tissue_types.any? || rows.present?
+      rule_result('CF-10', issues, applicable: applicable)
+    end
+
+    # CF-11: cell type "na" only on cell line cells, and then on all of them.
+    def cf11_cell_type_na(prefix, tissue_types)
+      field = 'cell_type_ontology_term_id'
+      rows = ObsCombinations.rows_with(@field_values, 'tissue_context', 'tissue_type', field)
+      issues = []
+
+      if rows
+        outside = rows.select { |row| row[field] == 'na' && row['tissue_type'] != 'cell line' }
+        outside.map { |row| row['tissue_type'] }.uniq.each do |tissue_type|
+          issues << "#{field} is \"na\" for cells with tissue_type \"#{tissue_type}\"; \"na\" is only allowed for cell lines"
+        end
+        cell_lines = rows.select { |row| row['tissue_type'] == 'cell line' }
+        na_lines, typed_lines = cell_lines.partition { |row| row[field] == 'na' }
+        if na_lines.any? && typed_lines.any?
+          examples = typed_lines.map { |row| row[field] }.uniq.first(VIOLATION_EXAMPLES_PER_RULE).join(', ')
+          issues << "#{field} is \"na\" for some cell line observations but not others (found: #{examples}); use \"na\" for all cell line observations or none"
+        end
+      elsif !tissue_types.include?('cell line') && Array(@field_values["#{prefix}#{field}"]).include?('na')
+        issues << "#{field} is \"na\" but no observation has tissue_type \"cell line\""
+      end
+
+      applicable = tissue_types.any? || rows.present?
+      rule_result('CF-11', issues, applicable: applicable)
+    end
+
+    # CF-8 per spot: every out-of-tissue spot (in_tissue 0) must have cell type "unknown".
+    def cf8_from_spots(field, spots)
+      out_of_tissue = spots.select { |row| zero_value?(row['in_tissue']) }
+      if out_of_tissue.empty?
+        return { field: field, status: 'passed', message: Rules.cross_field_cf8_message('pass') }
+      end
+
+      bad = out_of_tissue.reject { |row| row['cell_type_ontology_term_id'] == 'unknown' }
+      { field: field, status: bad.any? ? 'failed' : 'passed', message: Rules.cross_field_cf8_message(bad.any? ? 'fail' : 'pass') }
+    end
+
+    def zero_value?(value)
+      value.to_s.strip.match?(/\A0+(\.0+)?\z/)
     end
   end
 end

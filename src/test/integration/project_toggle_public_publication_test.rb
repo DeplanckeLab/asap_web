@@ -4,14 +4,7 @@ require 'test_helper'
 
 class ProjectTogglePublicPublicationTest < ActionDispatch::IntegrationTest
   include Devise::Test::IntegrationHelpers
-
-  def with_replaced_singleton(mod, method_name, impl)
-    original = mod.method(method_name)
-    mod.define_singleton_method(method_name, &impl)
-    yield
-  ensure
-    mod.define_singleton_method(method_name, original)
-  end
+  include ActiveJob::TestHelper
 
   setup do
     @user = register_for_test_cleanup(
@@ -21,18 +14,11 @@ class ProjectTogglePublicPublicationTest < ActionDispatch::IntegrationTest
     sign_in @user
   end
 
-  test 'toggle_public start does not set public immediately when waiting on exports' do
+  test 'toggle_public start enqueues preparation and does not set public immediately' do
     original = Project.instance_method(:can_be_public?)
     Project.define_method(:can_be_public?) { [true, nil] }
     begin
-      with_replaced_singleton(
-        ProjectPublicationService,
-        :start!,
-        lambda { |project, **|
-          project.start_publishing!
-          { status: 'waiting' }
-        }
-      ) do
+      assert_enqueued_with(job: StartProjectPublicationJob, args: [@project.id, @user.id]) do
         post toggle_public_project_path(@project),
              params: { public: true },
              as: :json
@@ -68,5 +54,30 @@ class ProjectTogglePublicPublicationTest < ActionDispatch::IntegrationTest
     @project.reload
     refute @project.publishing?
     refute @project.public?
+  end
+
+  test 'publication_status returns the publication progress to the owner' do
+    @project.start_publishing!
+    @project.report_publication_progress!(step: 'validation', progress: 70, message: 'Validating')
+
+    get publication_status_project_path(@project), as: :json
+
+    assert_response :success
+    body = JSON.parse(response.body)
+    assert body['being_published']
+    assert_equal 'validation', body.dig('progress', 'step')
+    assert_equal Project::PUBLICATION_STEPS.size, body['steps'].size
+  end
+
+  test 'publication_status is forbidden to other users' do
+    other = register_for_test_cleanup(
+      User.create!(email: "togpub_other_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
+    )
+    sign_out @user
+    sign_in other
+
+    get publication_status_project_path(@project), as: :json
+
+    assert_response :forbidden
   end
 end

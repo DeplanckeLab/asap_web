@@ -73,6 +73,43 @@ class CompliancePipelineTest < TestBaseWithoutFixtures
     assert_equal 1, result.errors.size
   end
 
+  test 'validate_project_h5ad runs the project compliance rule set on the h5ad' do
+    captured = nil
+    fake_service = Object.new
+    fake_service.define_singleton_method(:validate) do
+      {
+        valid: true, errors: [], warnings: [], info: [], valid_checks: [],
+        schema_version: '7.1.0+scfair1.0', validated_at: '2026-01-01T00:00:00Z',
+        field_values: {}, check_groups: [], format: 'h5ad', schema_id: 'scfair_7_1_0'
+      }
+    end
+    project = Object.new
+
+    CompliancePipeline.stub(:asap_data_db_name_for_project, ->(p) { p.equal?(project) ? 'asap_data_v9' : nil }) do
+      ScfairComplianceService.stub(:new, ->(**kwargs, &_blk) { captured = kwargs; fake_service }) do
+        result = CompliancePipeline.validate_project_h5ad('/tmp/p/parsing/output.h5ad', project)
+
+        assert result.valid?
+        assert_equal 'h5ad', result.format
+      end
+    end
+
+    assert_equal '/tmp/p/parsing/output.h5ad', captured[:file_path]
+    assert_equal CompliancePipeline::DEFAULT_SCHEMA_ID, captured[:schema_id]
+    assert_equal true, captured[:project_compliance]
+    assert_equal 'asap_data_v9', captured[:remote_db]
+  end
+
+  test 'validate_project_h5ad fails closed when validation raises' do
+    ScfairComplianceService.stub(:new, ->(**_kwargs, &_blk) { raise 'extract crashed' }) do
+      result = CompliancePipeline.validate_project_h5ad('/tmp/p/parsing/output.h5ad', nil)
+
+      refute result.valid?
+      assert_equal 'h5ad', result.format
+      assert_match(/extract crashed/, result.errors.first[:message])
+    end
+  end
+
   test 'ensure_loom_attrs_before_project_validation refreshes analysis_pipeline and anndata_mapping' do
     user_data = Dir.mktmpdir('compliance_pipeline_user_data')
     project_dir = File.join(user_data, '9', 'ABCD')

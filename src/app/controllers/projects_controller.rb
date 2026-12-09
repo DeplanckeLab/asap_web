@@ -22,7 +22,7 @@ class ProjectsController < ApplicationController
   # triggering an unarchive job.
   METADATA_ONLY_PROJECT_VIEWS = %w[summary settings access annotations].freeze
 
-  before_action :set_project, only: %i[ show edit update destroy clone clone_status export_loom_to_new_project metadata_coordinates metadata_vectors gene_expression annotation_summary_stats heatmap_data heatmap_metadata_catalog heatmap_track get_file step_results refresh_steps_panel restart_step stop_parsing delete_all_runs_from_step reset_parsing queue_position get_attributes upd_pred data_content run_status run_counts run_list unarchive_status graph pipeline_runs instructions get_commands get_loom_files_json export_h5ad data_file_metadata_catalog project_data_files toggle_public transfer_ownership cluster_comparison filter_de_results viz_de_results filter_ge_results filter_doublet_results search_gene search_gene_memberships search_gene_membership_items search_gene_set_overlaps search_gene_set_items gene_set_collection_items gene_set_collection_status gene_set_item_genes gene_set_item_module_score cancel_gene_set_item_module_score download_gene_set_collection save_manual_gene_set create_gene_set_collection save_de_gene_set import_gene_set_collection delete_manual_gene_set prepare_metadata prepare_metadata_from_project_annot do_import_metadata export_consensus_annotation preview_consensus_annotation related_clone_projects federated_annotations consensus_annotation_support sample_identifiers get_autocomplete_genes get_annot_info create_cla get_annot_evidences search_visualization_metadata get_cell_set_annotations discover_metadata_import_sources discover_metadata_import_from_project metadata_import_cell_sets save_metadata_from_selection save_batch_compose_metadata stage_de_cell_universe delete_selection rename_selection rename_gene_set_collection selection_states delete_gene_set_collection collection_owned_project_autocomplete collection_add_project spatial_data spatial_image]
+  before_action :set_project, only: %i[ show edit update destroy clone clone_status export_loom_to_new_project metadata_coordinates metadata_vectors gene_expression annotation_summary_stats heatmap_data heatmap_metadata_catalog heatmap_track get_file step_results refresh_steps_panel restart_step stop_parsing delete_all_runs_from_step reset_parsing queue_position get_attributes upd_pred data_content run_status run_counts run_list unarchive_status graph pipeline_runs instructions get_commands get_loom_files_json export_h5ad data_file_metadata_catalog project_data_files toggle_public publication_status transfer_ownership cluster_comparison filter_de_results viz_de_results filter_ge_results filter_doublet_results search_gene search_gene_memberships search_gene_membership_items search_gene_set_overlaps search_gene_set_items gene_set_collection_items gene_set_collection_status gene_set_item_genes gene_set_item_module_score cancel_gene_set_item_module_score download_gene_set_collection save_manual_gene_set create_gene_set_collection save_de_gene_set import_gene_set_collection delete_manual_gene_set prepare_metadata prepare_metadata_from_project_annot do_import_metadata export_consensus_annotation preview_consensus_annotation related_clone_projects federated_annotations consensus_annotation_support sample_identifiers get_autocomplete_genes get_annot_info create_cla get_annot_evidences search_visualization_metadata get_cell_set_annotations discover_metadata_import_sources discover_metadata_import_from_project metadata_import_cell_sets save_metadata_from_selection save_batch_compose_metadata stage_de_cell_universe delete_selection rename_selection rename_gene_set_collection selection_states delete_gene_set_collection collection_owned_project_autocomplete collection_add_project spatial_data spatial_image]
   before_action :forbid_bot_html_access_to_public_project_show, only: %i[show]
   before_action :authorize_project_read_access, only: %i[show clone_status metadata_coordinates metadata_vectors gene_expression annotation_summary_stats heatmap_data heatmap_metadata_catalog heatmap_track get_file step_results refresh_steps_panel queue_position get_attributes upd_pred data_content run_status run_counts run_list unarchive_status graph pipeline_runs instructions get_commands get_loom_files_json export_h5ad data_file_metadata_catalog project_data_files cluster_comparison filter_de_results viz_de_results filter_ge_results filter_doublet_results search_gene search_gene_memberships search_gene_membership_items search_gene_set_overlaps search_gene_set_items gene_set_collection_items gene_set_collection_status gene_set_item_genes gene_set_item_module_score cancel_gene_set_item_module_score download_gene_set_collection sample_identifiers get_autocomplete_genes get_annot_info get_annot_evidences search_visualization_metadata get_cell_set_annotations discover_metadata_import_sources discover_metadata_import_from_project metadata_import_cell_sets related_clone_projects federated_annotations consensus_annotation_support selection_states spatial_data spatial_image]
   before_action :authorize_project_edit_access, only: %i[edit update destroy restart_step stop_parsing delete_all_runs_from_step reset_parsing save_manual_gene_set create_gene_set_collection save_de_gene_set import_gene_set_collection delete_manual_gene_set prepare_metadata prepare_metadata_from_project_annot do_import_metadata delete_selection rename_selection rename_gene_set_collection delete_gene_set_collection collection_owned_project_autocomplete collection_add_project transfer_ownership]
@@ -1824,6 +1824,17 @@ class ProjectsController < ApplicationController
     }
   end
 
+  # GET /projects/:id/publication_status
+  # Polling fallback for the publication progress bar (live updates come over ProjectChannel).
+  def publication_status
+    unless @project.user_id == current_user&.id || admin?
+      render json: { success: false, error: 'Permission denied' }, status: :forbidden
+      return
+    end
+
+    render json: @project.publication_client_state
+  end
+
   # POST /projects/:id/toggle_public
   # Start publication (being_published), cancel in-progress publication, or unpublish.
   # public/public_at flip only after H5AD exports + scFAIR H5AD validation succeed.
@@ -1878,20 +1889,13 @@ class ProjectsController < ApplicationController
       end
 
       begin
-        result = ProjectPublicationService.start!(@project, user_id: user_id, logger: Rails.logger)
-        if result[:status] == 'finalized'
-          respond_publication_json_or_html(
-            success: true,
-            message: 'Project is now public.',
-            notice: 'Project is now public.'
-          )
-        else
-          respond_publication_json_or_html(
-            success: true,
-            message: 'Publication started. Exporting and validating H5AD files…',
-            notice: 'Publication started. Exporting and validating H5AD files…'
-          )
-        end
+        # Export + scFAIR validation run in StartProjectPublicationJob; the page polls the status.
+        ProjectPublicationService.start!(@project, user_id: user_id, logger: Rails.logger)
+        respond_publication_json_or_html(
+          success: true,
+          message: 'Publication started. Exporting and validating H5AD files…',
+          notice: 'Publication started. Exporting and validating H5AD files…'
+        )
       rescue ProjectPublicationService::Error => e
         respond_to do |format|
           format.html { redirect_to project_path(@project, view: 'settings'), alert: e.message }
@@ -2054,6 +2058,7 @@ class ProjectsController < ApplicationController
       public: @project.public?,
       being_published: @project.publishing?,
       publication_error: @project.publication_error,
+      publication_progress: @project.publication_progress,
       public_id: @project.public_id,
       message: message,
       error: error

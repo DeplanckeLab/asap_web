@@ -75,12 +75,32 @@ module Scfair
       )
     end
 
+    # Tissue prefixes depend on tissue_type; each group of terms is checked against the
+    # tissue_type of the cells carrying it, then the group results are merged.
     def evaluate_tissue
+      groups = TissueOntologyValidation.tissue_terms_by_type(@field_values, @format)
+      return skipped_check('tissue', :field_missing) if groups.empty?
+
+      results = groups.map { |tissue_type, values| evaluate_tissue_group(tissue_type.presence, values) }
+      return results.first if results.size == 1
+
+      merge_rule_results(results)
+    end
+
+    def merge_rule_results(results)
+      statuses = results.flat_map { |result| result[:valid_checks].map { |check| check[:status] } }
+      chosen = if statuses.include?('failed')
+                 results.find { |result| result[:valid_checks].any? { |check| check[:status] == 'failed' } }
+               elsif statuses.include?('passed')
+                 results.find { |result| result[:valid_checks].any? { |check| check[:status] == 'passed' } }
+               else
+                 results.first
+               end
+      { errors: results.flat_map { |result| result[:errors] }.uniq, valid_checks: chosen[:valid_checks] }
+    end
+
+    def evaluate_tissue_group(tissue_type, tissue_values)
       organism = organism_term_id
-      tissue_type = first_value('tissue_type')
-      tissue_key = obs_path('tissue_ontology_term_id')
-      tissue_values = split_values(@field_values[tissue_key])
-      return skipped_check('tissue', :field_missing) if tissue_values.empty?
 
       if tissue_type == @cfg[:cell_line_tissue_type]
         invalid = tissue_values.reject { |value| Rules.cellosaurus_ontology_term?(value) }
@@ -134,12 +154,9 @@ module Scfair
 
     def evaluate_ethnicity
       organism = organism_term_id
-      tissue_type = first_value('tissue_type')
-      ethnicity_key = obs_path('self_reported_ethnicity_ontology_term_id')
-      ethnicity_values = split_values(@field_values[ethnicity_key])
-
-      return skipped_check('ethnicity', :field_missing) if ethnicity_values.empty?
-      return skipped_check('ethnicity', :cell_line) if tissue_type == @cfg[:cell_line_tissue_type]
+      ethnicity_values = ethnicity_values_outside_cell_lines
+      return skipped_check('ethnicity', :field_missing) if ethnicity_values.nil?
+      return skipped_check('ethnicity', :cell_line) if ethnicity_values.empty?
       return skipped_check('ethnicity', :organism_missing) if organism.blank?
 
       if human_organism?(organism)
@@ -199,6 +216,23 @@ module Scfair
         fail_message: Rules.organism_specific_fail_message('celegans_sex_template', invalid: invalid.join(', ')),
         invalid: invalid
       )
+    end
+
+    # Ethnicity values of cells that are not cell lines (cell lines are covered by CF-2a), or
+    # nil when the column is absent. Uses per-cell combinations when available; otherwise all
+    # values are skipped only if the first tissue_type is a cell line, as before.
+    def ethnicity_values_outside_cell_lines
+      field = 'self_reported_ethnicity_ontology_term_id'
+      all_values = split_values(@field_values[obs_path(field)])
+      return nil if all_values.empty?
+
+      cell_line = @cfg[:cell_line_tissue_type]
+      rows = ObsCombinations.rows_with(@field_values, 'donor_context', 'tissue_type', field)
+      if rows
+        return rows.reject { |row| row['tissue_type'] == cell_line }.flat_map { |row| split_values(row[field]) }.uniq
+      end
+
+      first_value('tissue_type') == cell_line ? [] : all_values
     end
 
     def build_prefix_result(rule:, label:, organism:, allowed_prefixes:, invalid:, special_values:)

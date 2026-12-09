@@ -1,0 +1,38 @@
+<%# Publication pipeline progress (settings page). Live updates: publication_progress_controller.js %>
+<% state = @project.publication_client_state %>
+<% progress = state[:progress] || {} %>
+<% percent = progress['progress'].to_f.round %>
+<div class="text-sm bg-blue-50 border border-blue-200 rounded px-4 py-3 space-y-3"
+     data-controller="publication-progress"
+     data-publication-progress-project-id-value="<%= @project.id %>"
+     data-publication-progress-status-url-value="<%= publication_status_project_path(@project) %>"
+     data-publication-progress-state-value="<%= state.to_json %>">
+  <div class="flex items-center justify-between">
+    <span class="font-medium text-blue-900">Publishing…</span>
+    <span class="text-xs text-blue-700 tabular-nums" data-publication-progress-target="percent"><%= percent %>%</span>
+  </div>
+
+  <ol class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" data-publication-progress-target="steps">
+    <% Project::PUBLICATION_STEPS.each_with_index do |step, index| %>
+      <li class="flex items-center gap-1.5 text-gray-500" data-step-key="<%= step[:key] %>">
+        <span class="inline-flex h-5 w-5 items-center justify-center rounded-full border border-gray-300 bg-white text-[10px] font-semibold"
+              data-role="badge"><%= index + 1 %></span>
+        <span data-role="label"><%= step[:label] %></span>
+      </li>
+    <% end %>
+  </ol>
+
+  <div class="w-full h-2 bg-blue-100 rounded-full overflow-hidden"
+       role="progressbar" aria-label="Publication progress" aria-valuemin="0" aria-valuemax="100"
+       aria-valuenow="<%= percent %>" data-publication-progress-target="track">
+    <div class="h-2 bg-blue-600 rounded-full transition-all duration-500 ease-out"
+         style="width: <%= percent %>%" data-publication-progress-target="bar"></div>
+  </div>
+
+  <p class="text-blue-800" data-publication-progress-target="message" aria-live="polite">
+    <%= progress['message'].presence || 'Waiting for a worker to start the publication' %>
+  </p>
+  <p class="text-xs text-blue-700">
+    The project stays private until every step succeeds. Toggle Public Access off to cancel.
+  </p>
+</div>

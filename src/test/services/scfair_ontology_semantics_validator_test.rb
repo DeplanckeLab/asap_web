@@ -9,7 +9,6 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     resolver = Minitest::Mock.new
     resolver.expect :exists?, true, ['CL:0000001']
     resolver.expect :descendant_of?, true, ['CL:0000001', 'CL:0000000']
-    resolver.expect :descendant_of?, false, ['CL:0000001', 'WBbt:0006803']
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -69,7 +68,6 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     resolver = Minitest::Mock.new
     resolver.expect :exists?, true, ['CL:0000084']
     resolver.expect :descendant_of?, true, ['CL:0000084', 'CL:0000000']
-    resolver.expect :descendant_of?, false, ['CL:0000084', 'WBbt:0006803']
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -151,7 +149,6 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     resolver = Minitest::Mock.new
     resolver.expect :exists?, true, ['CL:0000001']
     resolver.expect :descendant_of?, true, ['CL:0000001', 'CL:0000000']
-    resolver.expect :descendant_of?, false, ['CL:0000001', 'WBbt:0006803']
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call

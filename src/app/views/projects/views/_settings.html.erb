@@ -75,7 +75,7 @@
             <p class="text-sm text-gray-600">Allow other users to view and clone this project</p>
             <% if @project.publishing? %>
               <p class="text-xs text-blue-600 mt-1">
-                Publishing in progress: exporting and validating H5AD files. Toggle off to cancel.
+                Publishing in progress. Toggle off to cancel.
               </p>
             <% elsif !@project.compliance_valid? %>
               <%
@@ -108,9 +108,7 @@
         </div>
 
         <% if @project.publishing? %>
-          <div class="text-sm text-blue-700 bg-blue-50 border border-blue-200 rounded px-3 py-2">
-            Publishing… H5AD export and scFAIR validation are running. The project stays private until they succeed.
-          </div>
+          <%= render 'projects/views/publication_progress' %>
         <% elsif @project.publication_error.present? %>
           <div class="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
             Last publication attempt failed: <%= @project.publication_error %>

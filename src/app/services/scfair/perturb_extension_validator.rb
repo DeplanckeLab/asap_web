@@ -6,6 +6,9 @@ module Scfair
     PROTOSPACER_SEQUENCE = /\A[ACGT]+\z/.freeze
     PAM_VALUE = /\A3' [ABCDGHKMNRSTVWY]+\z/.freeze
     DERIVED_REGION = /\A[^:]+:\d+-\d+\([+-]\)\z/.freeze
+    NA_VALUE = 'na'
+    GENETIC_TYPE = 'genetic'
+    EXAMPLE_LIMIT = 3
 
     def initialize(field_values:, format:)
       @field_values = field_values || {}
@@ -115,15 +118,19 @@ module Scfair
       path = PerturbAssayHelper.obs_field_path(@format, 'genetic_perturbation_id')
       values = Array(@field_values[path]).map(&:to_s).reject(&:blank?)
 
-      if values.include?('na')
+      # Schema: each cell is "na" or one or more identifiers; "All observations MUST NOT contain
+      # 'na'" means the column must not be "na" for every cell, so mixed datasets are valid.
+      if values.any? && values.all? { |value| value == NA_VALUE }
         errors << {
           field: 'extension.perturb.obs.id',
-          message: 'genetic_perturbation_id must not contain "na" in any observation'
+          message: 'genetic_perturbation_id must not be "na" for all observations'
         }
       end
 
       known_ids = @structure[:perturbation_ids].to_set
       values.each do |value|
+        next if value == NA_VALUE
+
         ids = split_ids(value)
         if ids.empty?
           errors << { field: 'extension.perturb.obs.id', message: 'genetic_perturbation_id value must not be empty' }
@@ -155,6 +162,7 @@ module Scfair
       end
 
       validate_control_role_consistency(errors, values)
+      validate_genetic_perturbation_type(errors, values)
 
       id_issues = errors.length - before
       valid_checks << {
@@ -170,17 +178,33 @@ module Scfair
                         .reject(&:blank?)
       return unless strategy_values.include?('control')
 
-      id_values.each do |value|
-        split_ids(value).each do |id|
-          role = entry_scalar(id, 'role').first.to_s
-          next if role == 'control'
-
+      rows = perturbation_rows('genetic_perturbation_strategy')
+      if rows
+        # Per cell: every identifier of a cell whose strategy is "control" must have role "control".
+        offending = rows.select { |row| row['genetic_perturbation_strategy'] == 'control' }
+                        .flat_map { |row| split_ids(row['genetic_perturbation_id']).reject { |id| id == NA_VALUE } }
+                        .uniq
+                        .reject { |id| entry_scalar(id, 'role').first.to_s == 'control' }
+        offending.first(EXAMPLE_LIMIT).each do |id|
           errors << {
             field: 'extension.perturb.obs.id',
-            message: "genetic_perturbations[#{id}]/role must be control when genetic_perturbation_strategy is control"
+            message: "genetic_perturbations[#{id}]/role must be control: cells with genetic_perturbation_strategy \"control\" reference it"
           }
         end
+        append_more(errors, 'extension.perturb.obs.id', offending.size, 'identifier')
+        return
       end
+
+      # Older extracts (no per-cell pairing): check what holds regardless of pairing, i.e. some
+      # referenced identifier must have role "control".
+      referenced_ids = id_values.reject { |value| value == NA_VALUE }.flat_map { |value| split_ids(value) }.uniq
+      return if referenced_ids.empty?
+      return if referenced_ids.any? { |id| entry_scalar(id, 'role').first.to_s == 'control' }
+
+      errors << {
+        field: 'extension.perturb.obs.id',
+        message: 'genetic_perturbation_strategy is "control" for some observations, but no referenced genetic_perturbations entry has role "control"'
+      }
     end
 
     def validate_genetic_perturbation_strategy(errors, valid_checks)
@@ -204,19 +228,107 @@ module Scfair
         end
       end
 
-      if id_values.include?('na') && strategy_values.any? { |v| v != @rules[:strategy_no_perturbations] }
+      no_perturbations = @rules[:strategy_no_perturbations]
+      rows = perturbation_rows('genetic_perturbation_strategy')
+      if rows
+        strategy_issues += per_cell_no_perturbation_issues(errors, rows, no_perturbations)
+        valid_checks << strategy_check(strategy_issues)
+        return
+      end
+
+      # Older extracts (no per-cell pairing): "na" id <=> "no perturbations" strategy, checked as
+      # each side appearing exactly when the other does.
+      has_na_id = id_values.include?(NA_VALUE)
+      has_no_perturbations = strategy_values.include?(no_perturbations)
+      if has_na_id && !has_no_perturbations
         errors << {
           field: 'extension.perturb.strategy',
-          message: 'genetic_perturbation_strategy must be "no perturbations" when genetic_perturbation_id is "na"'
+          message: "genetic_perturbation_strategy must be \"#{no_perturbations}\" for observations whose genetic_perturbation_id is \"na\""
+        }
+        strategy_issues += 1
+      elsif has_no_perturbations && id_values.any? && !has_na_id
+        errors << {
+          field: 'extension.perturb.strategy',
+          message: "genetic_perturbation_strategy may be \"#{no_perturbations}\" only for observations whose genetic_perturbation_id is \"na\""
         }
         strategy_issues += 1
       end
 
-      valid_checks << {
+      valid_checks << strategy_check(strategy_issues)
+    end
+
+    def strategy_check(issue_count)
+      {
         field: 'extension.perturb.strategy',
-        status: strategy_issues.positive? ? 'failed' : 'passed',
-        message: strategy_issues.positive? ? 'genetic_perturbation_strategy value checks failed' : 'genetic_perturbation_strategy value checks passed'
+        status: issue_count.positive? ? 'failed' : 'passed',
+        message: issue_count.positive? ? 'genetic_perturbation_strategy value checks failed' : 'genetic_perturbation_strategy value checks passed'
       }
+    end
+
+    # Per cell: genetic_perturbation_id "na" <=> strategy "no perturbations". Returns the number
+    # of errors added.
+    def per_cell_no_perturbation_issues(errors, rows, no_perturbations)
+      before = errors.length
+      na_mismatch = rows.select { |row| row['genetic_perturbation_id'] == NA_VALUE && row['genetic_perturbation_strategy'] != no_perturbations }
+      if na_mismatch.any?
+        found = na_mismatch.map { |row| row['genetic_perturbation_strategy'].inspect }.uniq.first(EXAMPLE_LIMIT).join(', ')
+        errors << {
+          field: 'extension.perturb.strategy',
+          message: "genetic_perturbation_strategy must be \"#{no_perturbations}\" for observations whose genetic_perturbation_id is \"na\" (found: #{found})"
+        }
+      end
+
+      perturbed_mismatch = rows.select do |row|
+        row['genetic_perturbation_id'].present? && row['genetic_perturbation_id'] != NA_VALUE &&
+          row['genetic_perturbation_strategy'] == no_perturbations
+      end
+      if perturbed_mismatch.any?
+        found = perturbed_mismatch.map { |row| row['genetic_perturbation_id'] }.uniq.first(EXAMPLE_LIMIT).join(', ')
+        errors << {
+          field: 'extension.perturb.strategy',
+          message: "genetic_perturbation_strategy may be \"#{no_perturbations}\" only for observations whose genetic_perturbation_id is \"na\" (found ids: #{found})"
+        }
+      end
+      errors.length - before
+    end
+
+    # schema.md perturbation_types: cells with a genetic perturbation (genetic_perturbation_id not
+    # "na") MUST include "genetic".
+    def validate_genetic_perturbation_type(errors, id_values)
+      types_path = PerturbAssayHelper.obs_field_path(@format, 'perturbation_types')
+      return unless @field_values.key?(types_path) || @field_values.key?(types_path.to_sym)
+
+      rows = perturbation_rows('perturbation_types')
+      missing = if rows
+                  rows.select { |row| row['genetic_perturbation_id'].present? && row['genetic_perturbation_id'] != NA_VALUE }
+                      .map { |row| row['perturbation_types'].to_s }
+                      .reject { |types| split_ids(types).include?(GENETIC_TYPE) }
+                      .uniq
+                else
+                  # Older extracts: fail only when no perturbation_types value includes "genetic".
+                  types = Array(@field_values[types_path]).map(&:to_s).reject(&:blank?)
+                  perturbed = id_values.any? { |value| value != NA_VALUE }
+                  perturbed && types.none? { |value| split_ids(value).include?(GENETIC_TYPE) } ? types.uniq : []
+                end
+      return if missing.empty?
+
+      errors << {
+        field: 'extension.perturb.obs.id',
+        message: "perturbation_types must include \"#{GENETIC_TYPE}\" for observations with a genetic_perturbation_id " \
+                 "(found: #{missing.first(EXAMPLE_LIMIT).map(&:inspect).join(', ')})"
+      }
+    end
+
+    # Per-cell (genetic_perturbation_id, other column) tuples, or nil without combinations.
+    def perturbation_rows(other_field)
+      ObsCombinations.rows_with(@field_values, 'genetic_perturbation', 'genetic_perturbation_id', other_field)
+    end
+
+    def append_more(errors, field, total, noun)
+      extra = total - EXAMPLE_LIMIT
+      return unless extra.positive?
+
+      errors << { field: field, message: "#{extra} more #{noun}#{'s' if extra > 1} with the same issue" }
     end
 
     def validate_uns_structure(errors, valid_checks)
@@ -297,7 +409,9 @@ module Scfair
     end
 
     def validate_derived_genomic_regions(errors, id, entry)
-      regions = entry_scalar(id, 'derived_genomic_regions')
+      # Extracts made before array values were kept only hold the array marker: the regions are
+      # present but their values are unknown, so the format cannot be checked.
+      regions = entry_scalar(id, 'derived_genomic_regions').reject { |region| region == FieldValuesFromExtract::ARRAY_MARKER }
       return if regions.empty?
 
       regions.each do |region|

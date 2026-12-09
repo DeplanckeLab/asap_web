@@ -167,9 +167,7 @@ class ExternalCatalogScfairGateTest < ActiveSupport::TestCase
             File.write(h5ad_abs, 'h5ad-bytes')
             ['ok', '', status_ok]
           }) do
-            validator = Object.new
-            validator.define_singleton_method(:validate) { h5ad_bad }
-            with_replaced_singleton(ScfairH5adValidatorService, :new, ->(*) { validator }) do
+            with_replaced_singleton(CompliancePipeline, :validate_project_h5ad, ->(*) { h5ad_bad }) do
               err = assert_raises(ExternalCatalog::ProjectImporter::Error) do
                 @importer.send(:validate_loom_or_raise!, @project)
                 @importer.send(:export_h5ad_chunked_or_raise!, @project)
@@ -196,9 +194,7 @@ class ExternalCatalogScfairGateTest < ActiveSupport::TestCase
             File.write(h5ad_abs, 'h5ad-bytes')
             ['ok', '', status_ok]
           }) do
-            validator = Object.new
-            validator.define_singleton_method(:validate) { h5ad_warn }
-            with_replaced_singleton(ScfairH5adValidatorService, :new, ->(*) { validator }) do
+            with_replaced_singleton(CompliancePipeline, :validate_project_h5ad, ->(*) { h5ad_warn }) do
               err = assert_raises(ExternalCatalog::ProjectImporter::Error) do
                 @importer.send(:validate_loom_or_raise!, @project)
                 @importer.send(:export_h5ad_chunked_or_raise!, @project)
@@ -238,9 +234,7 @@ class ExternalCatalogScfairGateTest < ActiveSupport::TestCase
             File.write(h5ad_abs, 'h5ad-bytes')
             ['ok', '', status_ok]
           }) do
-            validator = Object.new
-            validator.define_singleton_method(:validate) { h5ad_warn }
-            with_replaced_singleton(ScfairH5adValidatorService, :new, ->(*) { validator }) do
+            with_replaced_singleton(CompliancePipeline, :validate_project_h5ad, ->(*) { h5ad_warn }) do
               importer.send(:validate_loom_or_raise!, @project)
               importer.send(:export_h5ad_chunked_or_raise!, @project)
               importer.send(:validate_h5ad_or_raise!, @project)
@@ -264,9 +258,7 @@ class ExternalCatalogScfairGateTest < ActiveSupport::TestCase
             File.write(h5ad_abs, 'h5ad-bytes')
             ['ok', '', status_ok]
           }) do
-            validator = Object.new
-            validator.define_singleton_method(:validate) { h5ad_ok }
-            with_replaced_singleton(ScfairH5adValidatorService, :new, ->(*) { validator }) do
+            with_replaced_singleton(CompliancePipeline, :validate_project_h5ad, ->(*) { h5ad_ok }) do
               @importer.send(:validate_loom_or_raise!, @project)
               @importer.send(:export_h5ad_chunked_or_raise!, @project)
               @importer.send(:validate_h5ad_or_raise!, @project)

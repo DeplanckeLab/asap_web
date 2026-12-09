@@ -73,11 +73,18 @@ module Scfair
 
     def validate_extracted_pairs(pair_entries)
       pair_entries.each do |entry|
-        id_val, label_val = entry.to_s.split(' || ', 2).map(&:strip)
-        next if id_val.blank?
+        pairs = Rules.label_pair_token_pairs(entry)
+        if pairs.nil?
+          message = Rules.label_pair_count_mismatch_message(@id_field, @label_field, format: @format)
+          return result(status: 'failed', message: message, errors: [{ field: @check_field, message: message }])
+        end
 
-        pair_error = validate_label_for_identifier(id_val, label_val.to_s)
-        return pair_error if pair_error
+        pairs.each do |id_val, label_val|
+          next if id_val.blank?
+
+          pair_error = validate_label_for_identifier(id_val, label_val.to_s)
+          return pair_error if pair_error
+        end
       end
 
       result(

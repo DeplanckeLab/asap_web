@@ -88,6 +88,7 @@ module Scfair
         return 'uns.ensembl' if field.start_with?('uns.ensembl') ||
                                 field.match?(/\A(uns\/ensembl_|\/attrs\/ensembl_)/)
       end
+      return 'uns.optional' if field.start_with?('uns.optional')
       return 'obs.experimental_condition' if field.start_with?('obs.experimental_condition') ||
                                             experimental_condition_obs_path?(field) ||
                                             experimental_condition_obs_path?(field)

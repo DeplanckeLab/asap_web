@@ -930,8 +930,37 @@ class Project < ApplicationRecord
     public? && public_at.present?
   end
 
+  # Publication pipeline steps shown on the settings page (publication_progress['step']).
+  PUBLICATION_STEPS = [
+    { key: 'queued', label: 'Queued' },
+    { key: 'checksum', label: 'Input checksum' },
+    { key: 'export', label: 'H5AD export' },
+    { key: 'validation', label: 'scFAIR validation' },
+    { key: 'publish', label: 'Publish' }
+  ].freeze
+
   def start_publishing!
-    update!(being_published: true, publication_error: nil)
+    update!(
+      being_published: true,
+      publication_error: nil,
+      publication_progress: publication_progress_entry(
+        step: 'queued', progress: 2, message: 'Waiting for a worker to start the publication'
+      )
+    )
+    broadcast_publication_state
+  end
+
+  # Records the current publication step and broadcasts it. Written only while the project is
+  # still being published, so a job cannot resurrect progress after a cancel or abort.
+  def report_publication_progress!(step:, progress:, message:, current: nil, total: nil)
+    entry = publication_progress_entry(step: step, progress: progress, message: message, current: current, total: total)
+    updated = Project.where(id: id, being_published: true).update_all(publication_progress: entry)
+    return false if updated.zero?
+
+    self[:publication_progress] = entry
+    clear_attribute_changes([:publication_progress])
+    broadcast_publication_state
+    true
   end
 
   def finalize_publication!
@@ -942,20 +971,62 @@ class Project < ApplicationRecord
     self.public_at = Time.current
     self.being_published = false
     self.publication_error = nil
+    self.publication_progress = nil
     save!
+    broadcast_publication_state(finished: 'public')
   end
 
   def abort_publishing!(reason:)
     update!(
       being_published: false,
       public: false,
-      publication_error: reason.to_s.presence
+      publication_error: reason.to_s.presence,
+      publication_progress: nil
     )
+    broadcast_publication_state(finished: 'aborted')
   end
 
   def cancel_publishing!
-    update!(being_published: false, publication_error: nil)
+    update!(being_published: false, publication_error: nil, publication_progress: nil)
+    broadcast_publication_state(finished: 'cancelled')
   end
+
+  # Publication state for the settings page (initial render, status endpoint, broadcasts).
+  def publication_client_state
+    {
+      being_published: publishing?,
+      public: public?,
+      public_id: public_id,
+      error: publication_error,
+      progress: publication_progress,
+      steps: PUBLICATION_STEPS
+    }
+  end
+
+  def broadcast_publication_state(finished: nil)
+    ActionCable.server.broadcast(
+      "project_#{id}",
+      {
+        project_id: id,
+        event: 'publication_progress',
+        publication: publication_client_state.merge(finished: finished).compact
+      }
+    )
+  rescue StandardError => e
+    Rails.logger.warn("[Project] publication broadcast failed project=#{key}: #{e.class}: #{e.message}")
+  end
+
+  def publication_progress_entry(step:, progress:, message:, current: nil, total: nil)
+    {
+      'step' => step.to_s,
+      'progress' => progress.to_f.clamp(0, 100).round(1),
+      'message' => message.to_s,
+      'current' => current,
+      'total' => total,
+      'updated_at' => Time.current.iso8601
+    }.compact
+  end
+  private :publication_progress_entry
 
   def locked_from_publication?(record_or_time)
     return false unless publication_lock_active?

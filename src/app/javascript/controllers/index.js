@@ -240,6 +240,9 @@ console.log('Unarchive status controller registered')
 
 import ArchivingStatusController from "controllers/archiving_status_controller"
 application.register("archiving-status", ArchivingStatusController)
+
+import PublicationProgressController from "controllers/publication_progress_controller"
+application.register("publication-progress", PublicationProgressController)
 console.log('Archiving status controller registered')
 
 import IntegrationStatusController from "controllers/integration_status_controller"

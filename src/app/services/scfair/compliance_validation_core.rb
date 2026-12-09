@@ -72,6 +72,7 @@ module Scfair
         fragment_assets_dir: fragment_assets_dir_for_validation
       ).call
       metadata_general = MetadataGeneralValidator.new(field_values: field_values, format: format).call
+      uns_optional = UnsOptionalKeysValidator.new(field_values: field_values, format: format).call
       consensus_official = ConsensusOfficialMetadataValidator.new(
         file_path: @file_path,
         field_values: field_values,
@@ -99,6 +100,7 @@ module Scfair
         organism_specific[:errors] +
         extensions[:errors] +
         metadata_general[:errors] +
+        uns_optional[:errors] +
         schema_version_check[:errors] +
         uns_ensembl_check[:errors] +
         experimental_condition_check[:errors] +
@@ -114,6 +116,7 @@ module Scfair
         cross_field[:warnings] +
         organism_specific[:warnings] +
         extensions[:warnings] +
+        uns_optional[:warnings] +
         schema_version_check[:warnings] +
         schema_reference_check[:warnings] +
         consensus_official[:warnings]
@@ -126,6 +129,7 @@ module Scfair
         organism_specific[:valid_checks] +
         extensions[:valid_checks] +
         metadata_general[:valid_checks] +
+        uns_optional[:valid_checks] +
         schema_version_check[:valid_checks] +
         schema_reference_check[:valid_checks] +
         uns_ensembl_check[:valid_checks] +
@@ -161,7 +165,8 @@ module Scfair
         schema_version: schema[:schema_version],
         source_url: schema[:source_url],
         validated_at: Time.current.iso8601,
-        field_values: base_result.field_values || {},
+        # Validators above used the full values; the report keeps a display-sized copy.
+        field_values: FieldValuesFromExtract.persistable(base_result.field_values || {}),
         errors: errors,
         warnings: warnings,
         info: base_result.info,

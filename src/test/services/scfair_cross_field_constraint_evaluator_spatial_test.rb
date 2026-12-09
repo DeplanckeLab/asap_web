@@ -99,4 +99,32 @@ class ScfairCrossFieldConstraintEvaluatorSpatialTest < TestBaseWithoutFixtures
     cf5 = result[:valid_checks].find { |check| check[:field] == 'cross-field.CF-5-spatial-assay-uniformity' }
     assert_equal 'failed', cf5[:status]
   end
+
+  test 'CF-6 fails on Python-style True when any cell is primary data' do
+    result = Scfair::CrossFieldConstraintEvaluator.new(
+      field_values: {
+        'obs/assay_ontology_term_id' => ['EFO:0022857'],
+        'uns/spatial/is_single' => ['False'],
+        'obs/is_primary_data' => %w[False True]
+      },
+      format: 'h5ad'
+    ).call
+
+    cf6 = result[:valid_checks].find { |check| check[:field] == 'cross-field.CF-6-spatial-primary-data' }
+    assert_equal 'failed', cf6[:status]
+  end
+
+  test 'CF-6 passes when every cell has is_primary_data False' do
+    result = Scfair::CrossFieldConstraintEvaluator.new(
+      field_values: {
+        'obs/assay_ontology_term_id' => ['EFO:0022857'],
+        'uns/spatial/is_single' => ['False'],
+        'obs/is_primary_data' => ['False']
+      },
+      format: 'h5ad'
+    ).call
+
+    cf6 = result[:valid_checks].find { |check| check[:field] == 'cross-field.CF-6-spatial-primary-data' }
+    assert_equal 'passed', cf6[:status]
+  end
 end

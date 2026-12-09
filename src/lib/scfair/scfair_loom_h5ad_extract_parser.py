@@ -22,8 +22,45 @@ import h5py
 import numpy as np
 
 SPEC_REFERENCE = "src/config/scfair/minimal_extract_spec.json"
-# Cap for plain obs columns (donor_id, ...). Ontology label pairs are never capped.
-MAX_DISTINCT = 200
+# Safety limit for plain obs columns (donor_id, ...): validators need every distinct value,
+# so this only guards against pathological columns (e.g. a per-cell barcode). A column that
+# hits it is flagged "truncated". Ontology label pairs are never capped.
+MAX_DISTINCT = 100_000
+
+# Distinct per-cell tuples of obs columns, each with the number of cells carrying it.
+# Per-column distinct values lose which values occur on the same cell, which cross-field rules
+# need (e.g. suspension_type allowed for the cell's assay). Each group stays small (2-5 columns)
+# so the number of distinct tuples remains manageable on large atlases. Keys are referenced by
+# the Rails validators (Scfair::ObsCombinations); see minimal_extract_spec.json.
+OBS_COMBINATIONS = {
+    # CF-1: suspension_type allowed for the assay.
+    "assay_suspension": ["assay_ontology_term_id", "suspension_type"],
+    # CF-2f, CF-4 and tissue/cell type prefix and root rules, which depend on tissue_type.
+    "tissue_context": ["tissue_type", "tissue_ontology_term_id", "cell_type_ontology_term_id"],
+    # CF-2a-d (cell line forced values), CF-3 (donor_id) and ethnicity rules.
+    "donor_context": [
+        "tissue_type",
+        "donor_id",
+        "development_stage_ontology_term_id",
+        "sex_ontology_term_id",
+        "self_reported_ethnicity_ontology_term_id",
+    ],
+    # CF-8: Visium spots outside the tissue have cell type "unknown".
+    "spatial_spots": ["in_tissue", "cell_type_ontology_term_id"],
+    # experimental_condition label and perturbation_types per condition term.
+    "experimental_condition": [
+        "experimental_condition_ontology_term_id",
+        "experimental_condition",
+        "perturbation_types",
+    ],
+    # Perturb extension: strategy (and perturbation_types) per genetic_perturbation_id.
+    "genetic_perturbation": ["genetic_perturbation_id", "genetic_perturbation_strategy", "perturbation_types"],
+}
+# Safety limit per combination group; a group that hits it is flagged "truncated".
+MAX_COMBINATION_ROWS = 100_000
+# uns string lists kept by value (batch_condition, {column}_colors); longer ones keep shape only.
+MAX_UNS_LIST_VALUES = 10_000
+COLORS_SUFFIX = "_colors"
 
 LABEL_PAIRS_OBS = {
     "assay_ontology_term_id": "assay",
@@ -103,6 +140,11 @@ SCHEMA_VAR_FIELDS = [
 ]
 
 STRING_ARRAY_ENCODINGS = ("string-array", "ascii", "string", "nullable-string-array")
+MAX_NESTED_STRING_VALUES = 1000
+
+
+def is_string_dtype(dtype: np.dtype) -> bool:
+    return h5py.check_string_dtype(dtype) is not None or dtype.kind in ("S", "U")
 
 
 def decode_attr(value: Any) -> Any:
@@ -201,7 +243,8 @@ def normalize_hwc_shape(shape: tuple[int, ...]) -> tuple[int, ...]:
     return shape
 
 
-def truncate_unique(values: list[str | None], max_n: int = MAX_DISTINCT) -> list[str]:
+def truncate_unique(values: list[str | None], max_n: int = MAX_DISTINCT) -> tuple[list[str], bool]:
+    """Distinct non-blank values in first-seen order, and whether max_n cut the list short."""
     seen: set[str] = set()
     out: list[str] = []
     for raw in values:
@@ -210,10 +253,44 @@ def truncate_unique(values: list[str | None], max_n: int = MAX_DISTINCT) -> list
         val = str(raw).strip()
         if not val or val in seen:
             continue
+        if len(out) >= max_n:
+            return out, True
         seen.add(val)
         out.append(val)
-        if len(out) >= max_n:
-            break
+    return out, False
+
+
+def build_obs_combinations(obs_series: dict[str, list[str | None]], obs_cols: list[str]) -> dict[str, Any]:
+    """Distinct per-cell tuples for each OBS_COMBINATIONS group with at least two present columns.
+
+    Rows are [value_1, ..., value_n, n_cells] in the order of "columns"; a blank or missing cell
+    value is null. Rows are sorted by decreasing n_cells.
+    """
+    out: dict[str, Any] = {}
+    for name, wanted in OBS_COMBINATIONS.items():
+        columns = [col for col in wanted if col in obs_cols and obs_series.get(col)]
+        if len(columns) < 2:
+            continue
+        series = [obs_series[col] for col in columns]
+        n = min(len(values) for values in series)
+        counts: dict[tuple, int] = {}
+        truncated = False
+        for i in range(n):
+            key = tuple(
+                (str(values[i]).strip() or None) if values[i] is not None else None
+                for values in series
+            )
+            if key not in counts and len(counts) >= MAX_COMBINATION_ROWS:
+                truncated = True
+                continue
+            counts[key] = counts.get(key, 0) + 1
+        if not counts:
+            continue
+        rows = [list(key) + [n_cells] for key, n_cells in sorted(counts.items(), key=lambda kv: -kv[1])]
+        block: dict[str, Any] = {"columns": columns, "rows": rows}
+        if truncated:
+            block["truncated"] = True
+        out[name] = block
     return out
 
 
@@ -328,6 +405,90 @@ def read_dataset_scalar(group: h5py.Group, key: str) -> Any | None:
 
 
 STRUCTURAL_DATAFRAME_KEYS = {"_index", "index", "__categories"}
+
+
+def describe_uns_entries(group: h5py.Group) -> dict[str, Any]:
+    """Kind and size of every top-level uns key, with the values of small 1-D string lists.
+
+    "uns" keeps scalar values only; this also covers lists, arrays and groups, and records
+    empty values (the schema forbids an empty value for a present uns key). Length-1 string
+    datasets count as scalars, as ASAP stores many Loom global attributes that way.
+    """
+    out: dict[str, Any] = {}
+    for key in list_group_columns(group):
+        node = group[key]
+        if isinstance(node, h5py.Group):
+            enc = decode_attr(node.attrs.get("encoding-type", ""))
+            if enc in STRING_ARRAY_ENCODINGS and "values" in node:
+                values = read_h5py_encoded_string_series(node, enc)
+                entry: dict[str, Any] = {"kind": "array", "size": len(values), "dtype": "str"}
+                if len(values) <= MAX_UNS_LIST_VALUES:
+                    entry["values"] = [v or "" for v in values]
+            else:
+                entry = {"kind": "group", "size": len(node.keys())}
+        elif isinstance(node, h5py.Dataset):
+            if node.ndim == 0 or node.size == 1:
+                val = read_dataset_scalar(group, key)
+                blank = val is None or (isinstance(val, str) and not val.strip())
+                entry = {"kind": "scalar", "size": 0 if blank else 1}
+            else:
+                entry = {"kind": "array", "size": int(node.size), "shape": [int(x) for x in node.shape], "dtype": str(node.dtype)}
+                if node.ndim == 1 and node.size <= MAX_UNS_LIST_VALUES and is_string_dtype(node.dtype):
+                    entry["values"] = [decode_obs_value(v) or "" for v in node[()].tolist()]
+        else:
+            continue
+        out[key] = entry
+    return out
+
+
+def obs_category_count(group: h5py.Group, key: str, series: list[str | None] | None) -> dict[str, Any] | None:
+    """Number of categories of an obs column (anndata cat.categories.size), for {column}_colors.
+
+    Categorical columns report their declared categories, unused ones included; other columns
+    (e.g. Loom col_attrs) report their distinct non-blank values.
+    """
+    if key not in group:
+        return None
+    node = group[key]
+    if isinstance(node, h5py.Group) and decode_attr(node.attrs.get("encoding-type", "")) == "categorical" and "categories" in node:
+        return {"n_categories": len(read_h5py_category_values(node["categories"])), "categorical": True}
+    if series is None:
+        return None
+    return {"n_categories": len({v for v in series if v is not None and str(v).strip()}), "categorical": False}
+
+
+def build_obs_category_counts(
+    group: h5py.Group | None,
+    obs_series: dict[str, list[str | None]],
+    uns_keys: list[str],
+) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if group is None:
+        return out
+    for key in uns_keys:
+        if not key.endswith(COLORS_SUFFIX):
+            continue
+        column = key[: -len(COLORS_SUFFIX)]
+        info = obs_category_count(group, column, obs_series.get(column))
+        if info is not None:
+            out[column] = info
+    return out
+
+
+def describe_raw(f: h5py.File, var_index: list[str] | None) -> dict[str, Any]:
+    """AnnData raw: whether it exists, raw.var columns, and whether its index equals var's."""
+    if "raw" not in f or not isinstance(f["raw"], h5py.Group):
+        return {"present": False}
+    raw = f["raw"]
+    out: dict[str, Any] = {"present": True, "x_present": "X" in raw}
+    if "var" in raw and isinstance(raw["var"], h5py.Group):
+        raw_index = resolve_var_index_series(raw["var"])
+        out["var"] = {
+            "column_names": dataframe_stored_column_names(raw["var"]),
+            "n_vars": len(raw_index) if raw_index is not None else None,
+            "index_matches_var": raw_index is not None and var_index is not None and raw_index == var_index,
+        }
+    return out
 
 
 def list_group_columns(group: h5py.Group) -> list[str]:
@@ -460,7 +621,12 @@ def walk_nested_extension(group: h5py.Group, prefix_parts: list[str], scalars: d
             if node.size > 0 and np.issubdtype(node.dtype, np.floating):
                 sample = np.asarray(node[()])
                 has_inf, has_nan = array_stats(sample)
-            arrays[rel] = array_meta(shape, str(node.dtype), has_inf, has_nan)
+            meta = array_meta(shape, str(node.dtype), has_inf, has_nan)
+            # Small 1-D string lists (e.g. perturb derived_genomic_regions) are validated by
+            # value, so keep them; numeric arrays (images, coordinates) stay shape/dtype only.
+            if node.ndim == 1 and node.size <= MAX_NESTED_STRING_VALUES and is_string_dtype(node.dtype):
+                meta["values"] = [decode_obs_value(v) or "" for v in node[()].tolist()]
+            arrays[rel] = meta
 
 
 def build_nested_extension(f: h5py.File, prefix: str) -> dict[str, Any] | None:
@@ -540,9 +706,11 @@ def build_obs_columns(
         series = obs_series.get(col)
         if not series:
             continue
-        distinct = truncate_unique(series)
+        distinct, truncated = truncate_unique(series)
         if distinct:
             columns[col] = obs_column(distinct)
+            if truncated:
+                columns[col]["truncated"] = True
             if col in COUNTED_OBS_FIELDS:
                 columns[col]["value_counts"] = value_counts(series)
     return columns
@@ -689,6 +857,7 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
 
         paired_obs = build_paired_obs(obs_series, obs_cols)
         obs_columns = build_obs_columns(obs_series, obs_cols, paired_obs)
+        obs_combinations = build_obs_combinations(obs_series, obs_cols)
 
         uns: dict[str, Any] = {}
         uns_scalars: dict[str, Any] = {}
@@ -701,6 +870,8 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
 
         paired_uns = build_paired_uns(uns_scalars)
         facet_pairs = build_facet_pairs(obs_series, obs_cols, uns_scalars, paired_uns)
+        uns_entries = describe_uns_entries(f["uns"]) if "uns" in f else {}
+        obs_category_counts = build_obs_category_counts(f["obs"] if "obs" in f else None, obs_series, uns_keys)
 
         var_series: dict[str, list[str | None]] = {}
         if "var" in f:
@@ -711,10 +882,12 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
         var_columns = build_var_columns(var_series, var_cols)
 
         var_index = None
+        var_index_series = None
         if "var" in f:
-            series = resolve_var_index_series(f["var"])
-            if series:
-                var_index = var_column(series)
+            var_index_series = resolve_var_index_series(f["var"])
+            if var_index_series:
+                var_index = var_column(var_index_series)
+        raw_doc = describe_raw(f, var_index_series)
 
         obsm_keys = list(f["obsm"].keys()) if "obsm" in f else []
         obsm: dict[str, Any] = {}
@@ -739,6 +912,8 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
         obs_inventory: dict[str, Any] = {"column_names": obs_cols}
         if declared_obs:
             obs_inventory["declared_column_names"] = declared_obs
+        if obs_category_counts:
+            obs_inventory["category_counts"] = obs_category_counts
 
         var_doc: dict[str, Any] = {"columns": var_columns}
         if var_index is not None:
@@ -752,13 +927,14 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
                 "structure": {"groups_present": groups_present},
                 "obs": obs_inventory,
                 "var": {"column_names": var_cols},
-                "uns": {"top_level_keys": uns_keys},
+                "uns": {"top_level_keys": uns_keys, "entries": uns_entries},
                 "obsm": {"keys": obsm_keys},
             },
+            "raw": raw_doc,
             "uns": uns,
             "paired_fields": {"obs": paired_obs, "uns": paired_uns},
             "facet_pairs": facet_pairs,
-            "obs": {"columns": obs_columns},
+            "obs": {"columns": obs_columns, "combinations": obs_combinations},
             "var": var_doc,
             "extensions": extensions or None,
             "obsm": obsm or None,
@@ -788,6 +964,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
 
         paired_obs = build_paired_obs(obs_series, col_attrs)
         obs_columns = build_obs_columns(obs_series, col_attrs, paired_obs)
+        obs_combinations = build_obs_combinations(obs_series, col_attrs)
 
         uns: dict[str, Any] = {}
         uns_scalars: dict[str, Any] = {}
@@ -800,6 +977,10 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
 
         paired_uns = build_paired_uns(uns_scalars)
         facet_pairs = build_facet_pairs(obs_series, col_attrs, uns_scalars, paired_uns)
+        uns_entries = describe_uns_entries(f["attrs"]) if "attrs" in f else {}
+        obs_category_counts = build_obs_category_counts(
+            f["col_attrs"] if "col_attrs" in f else None, obs_series, global_attrs
+        )
 
         groups_present = top_level_groups(f, ["matrix", "col_attrs", "row_attrs", "attrs"])
         anndata_mapping_present = "attrs" in f and "anndata_mapping" in f["attrs"]
@@ -848,15 +1029,15 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
                     "groups_present": groups_present,
                     "anndata_mapping_present": bool(anndata_mapping_present),
                 },
-                "obs": {"column_names": col_attrs},
+                "obs": {"column_names": col_attrs, **({"category_counts": obs_category_counts} if obs_category_counts else {})},
                 "var": {"column_names": row_attrs},
-                "uns": {"top_level_keys": global_attrs},
+                "uns": {"top_level_keys": global_attrs, "entries": uns_entries},
                 "obsm": {"keys": []},
             },
             "uns": uns,
             "paired_fields": {"obs": paired_obs, "uns": paired_uns},
             "facet_pairs": facet_pairs,
-            "obs": {"columns": obs_columns},
+            "obs": {"columns": obs_columns, "combinations": obs_combinations},
             "var": var_doc,
             "extensions": extensions or None,
             "obsm": None,
@@ -988,6 +1169,55 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         == [{"id": "UBERON:0002048", "label": None, "n_cells": 2}],
         "facet_pairs cover a missing label column",
     )
+    combo_obs = {
+        "assay_ontology_term_id": ["EFO:0009899", "EFO:0009899", "EFO:0008931", "EFO:0009899"],
+        "suspension_type": ["cell", "cell", "nucleus", None],
+        "tissue_type": ["tissue"] * 4,
+    }
+    combos = build_obs_combinations(combo_obs, list(combo_obs))
+    assert_true(
+        combos["assay_suspension"] == {
+            "columns": ["assay_ontology_term_id", "suspension_type"],
+            "rows": [["EFO:0009899", "cell", 2], ["EFO:0008931", "nucleus", 1], ["EFO:0009899", None, 1]],
+        },
+        "obs combinations keep per-cell tuples with counts",
+    )
+    assert_true("tissue_context" not in combos, "combination groups need at least two present columns")
+    many, cut = truncate_unique([str(i) for i in range(5)] + ["0"], max_n=3)
+    assert_true(many == ["0", "1", "2"] and cut, "truncate_unique flags a cut list")
+    few, cut = truncate_unique(["a", "b", "a"], max_n=3)
+    assert_true(few == ["a", "b"] and not cut, "truncate_unique keeps short lists whole")
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "uns_raw.h5ad"
+        with h5py.File(path, "w") as h:
+            uns_g = h.create_group("uns")
+            uns_g.create_dataset("batch_condition", data=np.array(["donor_id", "batch"], dtype=object), dtype=h5py.string_dtype())
+            uns_g.create_dataset("title", data="A title")
+            uns_g.create_dataset("citation", data="")
+            uns_g.create_dataset("cell_type_colors", data=np.array([b"#ff0000", b"blue"]))
+            uns_g.create_group("empty_group")
+            obs_g = h.create_group("obs")
+            cat = obs_g.create_group("cell_type")
+            cat.attrs["encoding-type"] = "categorical"
+            cat.create_dataset("categories", data=np.array(["B cell", "T cell", "NK cell"], dtype=object), dtype=h5py.string_dtype())
+            cat.create_dataset("codes", data=np.array([0, 1, 0], dtype=np.int8))
+            h.create_dataset("var/_index", data=np.array(["G1", "G2"], dtype=object), dtype=h5py.string_dtype())
+            h.create_dataset("raw/var/_index", data=np.array(["G1", "G2"], dtype=object), dtype=h5py.string_dtype())
+            h.create_dataset("raw/var/feature_is_filtered", data=np.array([False, False]))
+        with h5py.File(path, "r") as h:
+            entries = describe_uns_entries(h["uns"])
+            assert_true(entries["batch_condition"] == {"kind": "array", "size": 2, "shape": [2], "dtype": "object", "values": ["donor_id", "batch"]}, "uns string list keeps values")
+            assert_true(entries["title"] == {"kind": "scalar", "size": 1}, "uns scalar entry")
+            assert_true(entries["citation"]["size"] == 0, "blank uns scalar has size 0")
+            assert_true(entries["empty_group"] == {"kind": "group", "size": 0}, "empty uns group")
+            assert_true(entries["cell_type_colors"]["values"] == ["#ff0000", "blue"], "fixed-width strings decoded")
+            counts = build_obs_category_counts(h["obs"], {"cell_type": ["B cell", "T cell", "B cell"]}, list(entries))
+            assert_true(counts == {"cell_type": {"n_categories": 3, "categorical": True}}, "category count includes unused categories")
+            raw = describe_raw(h, ["G1", "G2"])
+            assert_true(raw["var"]["index_matches_var"] and raw["var"]["column_names"] == ["feature_is_filtered"], "raw.var described")
+            assert_true(not raw["x_present"], "raw without X")
+            assert_true(describe_raw(h, ["G1", "G3"])["var"]["index_matches_var"] is False, "raw index mismatch detected")
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

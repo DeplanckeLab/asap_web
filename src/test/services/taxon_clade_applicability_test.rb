@@ -140,8 +140,8 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
 
       plant_cell = Scfair::Rules.semantic_rules_for('cell_type_ontology_term_id', organism: 'NCBITaxon:3702')
       assert_equal %w[PO:0009002], plant_cell[:any_roots]
-      assert_empty plant_cell[:forbidden_branches]
-      assert_includes plant_cell[:forbidden_exact], 'CL:0000003'
+      assert_empty Array(plant_cell[:forbidden_branches])
+      assert_includes plant_cell[:forbidden_exact], 'CL:0000255'
       assert_equal %w[na unknown], plant_cell[:allowed_special_values]
 
       plant_stage = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:3702')

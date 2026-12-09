@@ -30,7 +30,7 @@ class ScfairFixFieldGroupRulesEnricherTest < TestBaseWithoutFixtures
 
     Scfair::FixFieldGroupRulesEnricher.call(groups)
 
-    assert_includes groups.first[:group][:banned_term_ids], 'CL:0000003'
+    assert_includes groups.first[:group][:banned_term_ids], 'CL:0000255'
   end
 
   test 'injects multi_value flag from rules.yaml multi_value_fields' do

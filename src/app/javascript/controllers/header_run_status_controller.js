@@ -59,7 +59,7 @@ export default class extends Controller {
   }
 
   handleStatusUpdate(data) {
-    if (data && data.event === 'queue_position_changed') {
+    if (data && (data.event === 'queue_position_changed' || data.event === 'publication_progress')) {
       return
     }
     console.log('[HeaderRunStatus] handleStatusUpdate payload:', {

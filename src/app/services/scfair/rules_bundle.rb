@@ -164,6 +164,19 @@ module Scfair
       raw.to_s.split(multi_value_delimiter).map(&:strip).reject(&:blank?)
     end
 
+    # Extract "#label_pairs" tokens are "<id value> || <label value>", where both values may
+    # themselves be multi-valued with the same delimiter (e.g. "A || B || a || b"). A token for
+    # N terms therefore has 2N parts: the first N are the IDs, the last N their labels in the
+    # same order. Returns [[id, label], ...], or nil when the parts cannot be paired evenly
+    # (ID and label columns hold a different number of values).
+    def label_pair_token_pairs(token)
+      parts = token.to_s.split(multi_value_delimiter).map(&:strip)
+      return nil if parts.empty? || parts.size.odd?
+
+      half = parts.size / 2
+      parts.first(half).zip(parts.last(half))
+    end
+
     def join_multi_value(values)
       Array(values).map(&:to_s).reject(&:blank?).join(multi_value_delimiter)
     end
@@ -396,6 +409,36 @@ module Scfair
         na_value: raw[:na_value].to_s,
         no_perturbations_value: raw[:no_perturbations_value].to_s,
         delimiter: raw[:delimiter].to_s
+      }.freeze
+    end
+
+    def uns_optional_rules
+      raw = data[:uns_optional_rules] || {}
+      {
+        check_prefix: (raw[:check_prefix] || 'uns.optional').to_s,
+        batch_condition_key: raw[:batch_condition_key].to_s,
+        colors_suffix: raw[:colors_suffix].to_s,
+        default_embedding_key: raw[:default_embedding_key].to_s,
+        approximate_distribution_key: raw[:approximate_distribution_key].to_s,
+        approximate_distribution_values: Array(raw[:approximate_distribution_values]).map(&:to_s).freeze,
+        analysis_pipeline_key: raw[:analysis_pipeline_key].to_s,
+        citation_key: raw[:citation_key].to_s,
+        citation_pattern: Regexp.new(raw[:citation_pattern].to_s),
+        hex_color_pattern: Regexp.new(raw[:hex_color_pattern].to_s)
+      }.freeze
+    end
+
+    def experimental_condition_term_rules
+      raw = data.dig(:experimental_condition_rules, :terms) || {}
+      {
+        chemical_prefix: raw[:chemical_prefix].to_s,
+        protein_prefixes: Array(raw[:protein_prefixes]).map(&:to_s).freeze,
+        uniprot_accession_pattern: Regexp.new(raw[:uniprot_accession_pattern].to_s),
+        efo_prefix: raw[:efo_prefix].to_s,
+        diet_root: raw[:diet_root].to_s,
+        temperature_term: raw[:temperature_term].to_s,
+        chemical_forbidden_exact: Array(raw[:chemical_forbidden_exact]).map(&:to_s).freeze,
+        chemical_forbidden_branches: Array(raw[:chemical_forbidden_branches]).map(&:to_s).freeze
       }.freeze
     end
 
@@ -785,7 +828,7 @@ module Scfair
     end
 
     def organism_ethnicity_special_values
-      Array(data.dig(:cross_field, :organism_ethnicity_special_values) || %w[unknown na multiethnic]).map(&:to_s).freeze
+      Array(data.dig(:cross_field, :organism_ethnicity_special_values) || %w[unknown na]).map(&:to_s).freeze
     end
 
     def organism_celegans_sex_organism
@@ -801,6 +844,17 @@ module Scfair
     end
 
     # True when organism is Viridiplantae or a descendant (clade matching as organism_taxon_match).
+    def organism_sex_na_clades
+      Array(data.dig(:cross_field, :organism_sex_na_clades)).map(&:to_s).freeze
+    end
+
+    # True when sex may be "na" outside cell lines for this organism (taxon or descendant).
+    def sex_na_allowed_organism?(organism)
+      return false if organism.blank?
+
+      !organism_mapping_key_for(organism_sex_na_clades.index_with { true }, organism).nil?
+    end
+
     def plant_organism?(organism)
       !organism_mapping_key_for({ organism_plant_clade => true }, organism).nil?
     end
@@ -1720,54 +1774,6 @@ module Scfair
         rules[:label_field],
         rules[:perturbation_types_field]
       ].reject(&:blank?).freeze
-    end
-
-    def h5ad_validator_config
-      fmt = 'h5ad'
-      enum_fields = (data[:enum_fields] || {}).each_with_object({}) do |(field_name, cfg), out|
-        layer = %w[feature_biotype].include?(field_name.to_s) ? :var : :obs
-        out[field_path(fmt, layer, field_name.to_s)] = Array(cfg[:values]).map(&:to_s)
-      end
-      {
-        'required_obs' => required_obs_fields,
-        'required_uns' => required_uns_fields,
-        'required_var' => required_var_fields,
-        'experimental_obs' => experimental_condition_obs_fields,
-        'ontology_fields' => ontology_paths(fmt),
-        'special_values' => allowed_special_values(fmt),
-        'enum_fields' => enum_fields,
-        'label_pairs' => label_pairs,
-        'optional_uns' => optional_uns_fields,
-        'ontology_term_formats' => {
-          'obo_pattern' => data.dig(:ontology_term_formats, :obo, :pattern).to_s,
-          'cellosaurus_prefix' => ontology_term_format_config[:cellosaurus_prefix],
-          'obo_invalid_message' => ontology_term_format_config[:obo_invalid_message],
-          'cellosaurus_disallowed_message' => ontology_term_format_config[:cellosaurus_disallowed_message],
-          'obo_example' => ontology_term_format_config[:obo_example]
-        },
-        'ontology_format_examples' => ontology_fields.each_with_object({}) do |(field_name, _cfg), out|
-          out[field_name.to_s] = ontology_format_example(field_name.to_s)
-        end,
-        'check_messages' => validator_check_messages,
-        'tissue_ontology_validation' => {
-          'cell_line_tissue_type' => organism_specific_validation_config[:cell_line_tissue_type],
-          'primary_cell_culture_tissue_type' => organism_specific_validation_config[:primary_cell_culture_tissue_type],
-          'cellosaurus_prefix' => cellosaurus_ontology_tag,
-          'organism_cell_type_mapping' => organism_cell_type_mapping,
-          'organism_cell_type_default_prefixes' => organism_cell_type_default_prefixes,
-          'organism_tissue_mapping' => organism_tissue_mapping,
-          'organism_tissue_default_prefixes' => organism_tissue_default_prefixes,
-          'organism_taxon_match' => organism_taxon_match
-        }
-      }
-    end
-
-    def validator_check_messages
-      checks_registry.values.each_with_object({}) do |entry, out|
-        next if entry[:messages].blank?
-
-        out[entry[:id]] = entry[:messages]
-      end
     end
 
     def resolve_constant_ref(value)

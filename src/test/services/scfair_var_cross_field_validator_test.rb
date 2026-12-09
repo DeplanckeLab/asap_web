@@ -319,4 +319,36 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     refute_match(/__unknown-1 \(not in ASAP genes\)/, check[:message])
     refute_match(/ENSG00000141510-1/, check[:message])
   end
+
+  test 'raw.var must match var and carry the required feature columns' do
+    raw_key = Scfair::FieldValuesFromExtract::RAW_KEY
+    good_columns = %w[feature_biotype feature_length feature_name feature_reference feature_type feature_chromosome]
+    run = lambda do |raw|
+      Scfair::VarCrossFieldValidator.new(field_values: { raw_key => raw }, format: 'h5ad', lookup: Object.new).call
+    end
+    raw_check = ->(result) { result[:valid_checks].find { |c| c[:field] == 'var.cross_field.raw_var' } }
+
+    ok = run.call('present' => true, 'x_present' => true, 'var' => { 'column_names' => good_columns, 'n_vars' => 2, 'index_matches_var' => true })
+    assert_equal 'passed', raw_check.call(ok)[:status]
+
+    bad = run.call('present' => true, 'x_present' => true,
+                   'var' => { 'column_names' => %w[feature_is_filtered feature_biotype], 'n_vars' => 2, 'index_matches_var' => false })
+    message = raw_check.call(bad)[:message]
+    assert_includes message, 'raw.var index MUST be identical to the var index'
+    assert_includes message, 'feature_is_filtered MUST NOT be present in raw.var'
+    assert_includes message, 'raw.var is missing required columns: feature_length'
+  end
+
+  test 'feature_is_filtered must be False everywhere without a raw matrix' do
+    raw_key = Scfair::FieldValuesFromExtract::RAW_KEY
+    run = lambda do |series|
+      values = { raw_key => { 'present' => false }, 'var/feature_is_filtered#series' => series }
+      result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: Object.new).call
+      result[:valid_checks].find { |c| c[:field] == 'var.cross_field.feature_is_filtered' }
+    end
+
+    assert_equal 'passed', run.call(%w[False False])[:status]
+    assert_match(/1 of 2 are True/, run.call(%w[False True])[:message])
+  end
+
 end

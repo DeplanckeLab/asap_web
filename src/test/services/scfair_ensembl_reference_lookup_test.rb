@@ -26,6 +26,8 @@ class ScfairEnsemblReferenceLookupTest < TestBaseWithoutFixtures
   test 'expected_feature_name uses ensembl release gene names when available' do
     lookup = Scfair::EnsemblReferenceLookup.new
     skip 'ASAP reference genes unavailable' unless lookup.remote_available?
+    # The asap_data test database is structure-only unless reference data was loaded into it.
+    skip 'Homo sapiens reference organism unavailable' unless lookup.remote_organism_for_tax_id(9606)
 
     resolver = Scfair::EnsemblReleaseGeneNameResolver.new
     skip 'Local Ensembl data unavailable' unless resolver.available?
@@ -78,12 +80,22 @@ class ScfairEnsemblReferenceLookupTest < TestBaseWithoutFixtures
   test 'resolve_release_for_gene_reference uses latest local release when release and assembly missing' do
     lookup = Scfair::EnsemblReferenceLookup.new
     skip 'Local Ensembl data unavailable' unless Scfair::EnsemblReleaseGeneNameResolver.new.available?
+    # The asap_data test database is structure-only unless reference data was loaded into it.
+    skip 'Homo sapiens reference organism unavailable' unless lookup.remote_organism_for_tax_id(9606)
+
+    # Expected: the highest release folder on disk holding homo_sapiens, listed directly here rather
+    # than hard-coded, so the test follows new Ensembl downloads (115 when written, 116 in Dec 2026).
+    newest_on_disk = AsapData::EnsemblAssembliesLoader.all_ensembl_base_dirs.flat_map do |base|
+      Dir.glob(File.join(base.to_s, 'vertebrates', '*', 'homo_sapiens')).map { |dir| File.basename(File.dirname(dir)) }
+    end.grep(/\A\d+\z/).map(&:to_i).max
+    skip 'No homo_sapiens release folder on disk' unless newest_on_disk
 
     release = lookup.resolve_release_for_gene_reference(
       feature_reference: 'NCBITaxon:9606'
     )
 
-    assert_equal 115, release
+    assert_equal newest_on_disk, release
+    assert_operator release, :>=, 115
     assert_equal 'GRCh38.p14', lookup.assembly_for_gene_reference(feature_reference: 'NCBITaxon:9606')
   end
 

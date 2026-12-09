@@ -69,7 +69,8 @@ class InterruptedJobRecovery
 
   def recover_publications
     Project.where(being_published: true).find_each do |project|
-      enqueue(FinalizeProjectPublicationJob, project.id)
+      # Safe to repeat: preparation reuses ready or in-flight export runs, then continues.
+      enqueue(StartProjectPublicationJob, project.id)
     end
   end
 

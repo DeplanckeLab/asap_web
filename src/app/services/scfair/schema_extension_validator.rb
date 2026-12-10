@@ -230,6 +230,7 @@ module Scfair
         structure: structure_result[:structure]
       ).call
       errors.concat(obs_result[:errors])
+      warnings.concat(Array(obs_result[:warnings]))
       valid_checks.concat(obs_result[:valid_checks])
 
       spatial_failed = errors.any?

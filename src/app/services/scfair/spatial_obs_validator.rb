@@ -3,7 +3,8 @@
 module Scfair
   # Spatial obs columns per assay family (schema_spatial.md obs):
   # - array_row, array_col, in_tissue: REQUIRED for a Visium spot-based assay with is_single true,
-  #   MUST NOT be present otherwise; array ranges per slide, in_tissue 0 or 1.
+  #   MUST NOT be present otherwise; array ranges per slide, in_tissue 0 or 1. array_row and array_col are
+  #   integer columns in .h5ad and AnnData-Zarr (by the stored dtype); Loom keeps integer-valued floats.
   # - spatial_library_id: REQUIRED for other spatial assays; otherwise MAY be present only when
   #   uns/spatial holds a library. Each value MUST be a library_id of uns/spatial.
   # - segment_id: REQUIRED when a library has a segmentation, MUST NOT be present otherwise; "na" or
@@ -12,6 +13,7 @@ module Scfair
   class SpatialObsValidator
     FIELD = 'extension.spatial.obs'
     EXAMPLES = 3
+    INTEGER_DTYPE = /\A(u?int)(8|16|32|64)\z/
 
     # Errors for a dataset whose assay is not spatial: no spatial obs column may be present.
     def self.non_spatial_errors(field_values:, format:)
@@ -30,6 +32,7 @@ module Scfair
 
     def call
       errors = []
+      @warnings = []
       family = SpatialAssayHelper.dataset_spatial_family(@field_values, @format, resolver: @resolver)
 
       if family.nil?
@@ -56,7 +59,7 @@ module Scfair
                 else
                   skipped_message || 'Spatial observation checks passed'
                 end
-      { errors: errors, valid_checks: [{ field: FIELD, status: status, message: message }] }
+      { errors: errors, warnings: @warnings || [], valid_checks: [{ field: FIELD, status: status, message: message }] }
     end
 
     def visium_columns
@@ -103,6 +106,7 @@ module Scfair
           errors << { field: FIELD, message: "Spatial extension missing required observation fields: #{missing.join(', ')}" }
         end
         validate_array_values(errors)
+        validate_array_dtypes(errors)
       elsif !(family == SpatialAssayHelper::VISIUM_SPOT_BASED && is_single.nil?)
         errors.concat(absent_column_errors(visium_columns, 'only for Visium spot-based assays with is_single true'))
       end
@@ -134,6 +138,24 @@ module Scfair
         field: FIELD,
         message: "#{obs_path('in_tissue')} values must be #{allowed.join(' or ')} (found: #{bad.first(EXAMPLES).join(', ')})"
       }
+    end
+
+    # Type int (schema_spatial.md array_row, array_col; maintainer decision 3): judged by the storage dtype the
+    # extractor records for .h5ad and AnnData-Zarr ("obs/<column>#dtype"). Loom stores floats: values only.
+    def validate_array_dtypes(errors)
+      return unless @format == 'h5ad'
+
+      %w[array_row array_col].each do |column|
+        next if column_values(column).empty?
+
+        dtype = Array(@field_values["#{obs_path(column)}#dtype"]).first.to_s
+        if dtype.blank?
+          @warnings << { field: FIELD, message: "Not verified: the stored dtype of #{obs_path(column)} was not extracted; " \
+                                                're-run the check to verify that it is an integer column' }
+        elsif !dtype.match?(INTEGER_DTYPE)
+          errors << { field: FIELD, message: "#{obs_path(column)} must be an integer column (type int), found dtype #{dtype}" }
+        end
+      end
     end
 
     def visium_assays

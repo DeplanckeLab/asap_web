@@ -79,6 +79,11 @@ module SpatialTestHelpers
       fields["#{obs_prefix}/array_row"] = ['1']
       fields["#{obs_prefix}/array_col"] = ['2']
       fields["#{obs_prefix}/in_tissue"] = ['1']
+      # Stored dtype recorded by the extractor for .h5ad and AnnData-Zarr (integer columns required there).
+      if format == 'h5ad'
+        fields["#{obs_prefix}/array_row#dtype"] = ['int64']
+        fields["#{obs_prefix}/array_col#dtype"] = ['int64']
+      end
     end
 
     fields

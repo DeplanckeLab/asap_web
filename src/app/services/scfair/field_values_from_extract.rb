@@ -203,6 +203,8 @@ module Scfair
         next if values.empty?
 
         out[field_path(:obs, name)] = values
+        # Storage dtype of the int-typed spatial columns (array_row, array_col, in_tissue).
+        out["#{field_path(:obs, name)}#dtype"] = [block['dtype'].to_s] if block['dtype'].present?
       end
     end
 

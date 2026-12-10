@@ -2644,6 +2644,8 @@ checks:
       spatial.is_single true (col_attrs on Loom), must not be present otherwise'
     - 'array_row 0-77 and array_col 0-127 (V1, CytAssist 6.5mm), array_row 0-127 and
       array_col 0-223 (CytAssist 11mm); in_tissue 0 or 1'
+    - 'array_row, array_col: integer columns (numpy int dtype, not float or categorical) in .h5ad and
+      AnnData-Zarr; Loom accepts integer-valued floats'
     - 'spatial_library_id: required for other spatial assays, otherwise only when uns/spatial
       holds a library; each value must be a library identifier of uns/spatial'
     - 'segment_id: required when a library has a segmentation, must not be present otherwise;

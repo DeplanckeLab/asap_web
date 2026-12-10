@@ -1273,6 +1273,28 @@ def build_obs_columns(
     return columns
 
 
+# obs columns whose type is int (schema_spatial.md): their storage dtype is recorded (.h5ad, Zarr), since the
+# distinct values are strings and "12.0" from a float column would read as an integer.
+TYPED_OBS_FIELDS = ("array_row", "array_col", "in_tissue")
+
+
+def obs_column_dtype(obs_group: Any, column: str) -> str | None:
+    """Storage dtype of an obs column: the numpy dtype ("int64", "float64"), "str" for strings,
+    "categorical[<categories dtype>]", or the encoding-type of another group (e.g. "nullable-integer")."""
+    if obs_group is None or column not in obs_group:
+        return None
+    node = obs_group[column]
+    if is_array(node):
+        return "str" if is_string_dtype(node.dtype) else str(node.dtype)
+    if not is_group(node):
+        return None
+    encoding = str(decode_attr(node.attrs.get("encoding-type")) or "group")
+    if encoding == "categorical" and "categories" in node and is_array(node["categories"]):
+        categories = node["categories"].dtype
+        return f"categorical[{'str' if is_string_dtype(categories) else categories}]"
+    return encoding
+
+
 def build_var_columns(var_series: dict[str, list[str | None]], var_cols: list[str]) -> dict[str, Any]:
     columns: dict[str, Any] = {}
     for col in var_cols:
@@ -1416,6 +1438,11 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
 
     paired_obs = build_paired_obs(obs_series, obs_cols)
     obs_columns = build_obs_columns(obs_series, obs_cols, paired_obs)
+    for column in TYPED_OBS_FIELDS:
+        if column in obs_columns:
+            dtype = obs_column_dtype(f["obs"], column)
+            if dtype:
+                obs_columns[column]["dtype"] = dtype
     obs_combinations = build_obs_combinations(obs_series, obs_cols)
 
     uns: dict[str, Any] = {}
@@ -2136,6 +2163,28 @@ def run_segmentation_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(summary["lib2"] == {"is_group": False}, "segmentation that is not a dict")
 
 
+def run_obs_dtype_self_tests(tmp: Path, assert_true: Any) -> None:
+    """Storage dtype of the int-typed spatial obs columns."""
+    path = tmp / "obs_dtypes.h5ad"
+    with h5py.File(path, "w") as h:
+        write_test_anndata(h, lambda group, key, values: group.create_dataset(
+            key, data=np.array(values, dtype=object), dtype=h5py.string_dtype()))
+        obs = h["obs"]
+        obs.attrs["column-order"] = list(obs.attrs["column-order"]) + ["array_row", "array_col", "in_tissue"]
+        obs.create_dataset("array_row", data=np.array([0, 1, 2], dtype=np.int64))
+        obs.create_dataset("array_col", data=np.array([0.0, 2.0, 4.0]))
+        in_tissue = obs.create_group("in_tissue")
+        in_tissue.attrs["encoding-type"] = "categorical"
+        in_tissue.create_dataset("categories", data=np.array([0, 1], dtype=np.int64))
+        in_tissue.create_dataset("codes", data=np.array([1, 1, 0], dtype=np.int8))
+    columns = parse_file(path)["obs"]["columns"]
+    assert_true(columns["array_row"]["dtype"] == "int64" and columns["array_row"]["distinct_values"] == ["0", "1", "2"],
+                "int obs column dtype")
+    assert_true(columns["array_col"]["dtype"] == "float64", "float obs column dtype")
+    assert_true(columns["in_tissue"]["dtype"] == "categorical[int64]", "categorical obs column dtype")
+    assert_true("dtype" not in columns["donor_id"], "dtype recorded for the int-typed spatial columns only")
+
+
 def run_self_tests(fixture_path: Path | None = None) -> None:
     print("Running scfair_loom_h5ad_extract_parser self-tests...")
     errors: list[str] = []
@@ -2337,6 +2386,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         run_h5mu_self_tests(Path(tmp), assert_true)
         run_matrix_self_tests(Path(tmp), assert_true)
         run_segmentation_self_tests(Path(tmp), assert_true)
+        run_obs_dtype_self_tests(Path(tmp), assert_true)
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

@@ -215,6 +215,16 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal %w[libA libB], Scfair::SpatialStructureParser.new(field_values: out, format: 'h5ad').parse[:library_ids].sort
   end
 
+  test 'stores the dtype of int-typed obs columns' do
+    extract = { 'obs' => { 'columns' => { 'array_row' => { 'distinct_values' => %w[0 1], 'dtype' => 'int64' },
+                                          'donor_id' => { 'distinct_values' => %w[d1] } } } }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal ['int64'], out['obs/array_row#dtype']
+    refute out.key?('obs/donor_id#dtype')
+  end
+
   test 'keeps the segmentation summary internal' do
     summary = { 'libB' => { 'is_group' => true, 'compartments' => { 'cell' => { 'is_group' => true, 'keys' => [] } } } }
     extract = { 'extensions' => { 'spatial' => { 'type' => 'nested', 'groups' => %w[libB libB/segmentation], 'segmentation' => summary } } }

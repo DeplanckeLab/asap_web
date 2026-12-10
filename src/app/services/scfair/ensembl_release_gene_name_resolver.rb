@@ -7,18 +7,17 @@ module Scfair
   # Resolves Ensembl display gene names for a specific release from local Ensembl dumps.
   # Mirrors update_genes.rake: gene_name when display_xref is assigned, otherwise stable_id.
   # Also keeps each gene's type (gene.biotype) and Ensembl sequence name (seq_region.name), and reads the
-  # sequence names and lengths of the release's assembly (seq_region of the default coord_system versions).
+  # sequence names and lengths of the release's genome FASTA (AsapData::EnsemblGenomeSequences).
   class EnsemblReleaseGeneNameResolver
     GENE_BIOTYPE_COLUMN = 1
     GENE_SEQ_REGION_COLUMN = 3
     GENE_STABLE_ID_COLUMN = 12
     DISPLAY_XREF_COLUMN = 7
-    DEFAULT_VERSION_ATTRIB = 'default_version'
 
     def initialize
       @names_by_cache_key = {}
       @annotations_by_cache_key = {}
-      @sequence_lengths_by_cache_key = {}
+      @genome_sequences_by_cache_key = {}
       @loaded_keys = Set.new
     end
 
@@ -101,20 +100,27 @@ module Scfair
       @annotations_by_cache_key.dig(key, stable_id)
     end
 
-    # { sequence name => length } of the release's assembly: seq_region rows of the coord_system versions marked
-    # default_version (all rows when coord_system.txt is not in the dump). The local dumps do not hold the
-    # toplevel attribute, so contig and patch names are also listed. nil when seq_region.txt is not available.
-    def sequence_lengths(db_type:, ensembl_db_name:, release:)
+    # Sequence names and lengths of the release's genome FASTA (dna.primary_assembly if Ensembl provides one for the
+    # species, otherwise dna.toplevel), as loaded by rake asap_data:load_genome_sequences
+    # (AsapData::EnsemblGenomeSequences::List), or nil when ASAP holds no list for this species and release.
+    def genome_sequences(db_type:, ensembl_db_name:, release:)
       release = release.to_i
       return nil if release <= 0
 
       key = cache_key(db_type, ensembl_db_name, release)
-      return @sequence_lengths_by_cache_key[key] if @sequence_lengths_by_cache_key.key?(key)
+      return @genome_sequences_by_cache_key[key] if @genome_sequences_by_cache_key.key?(key)
 
-      @sequence_lengths_by_cache_key[key] = read_sequence_lengths(db_type:, ensembl_db_name:, release:)
+      @genome_sequences_by_cache_key[key] = AsapData::EnsemblGenomeSequences.find(
+        division: db_type, release: release, ensembl_db_name: ensembl_db_name
+      )
     rescue StandardError => e
-      Rails.logger.warn("[EnsemblReleaseGeneNameResolver] sequence lengths failed: #{e.class}: #{e.message}")
+      Rails.logger.warn("[EnsemblReleaseGeneNameResolver] genome sequences failed: #{e.class}: #{e.message}")
       nil
+    end
+
+    # { sequence name => length } of the release's genome FASTA, or nil (see genome_sequences).
+    def sequence_lengths(db_type:, ensembl_db_name:, release:)
+      genome_sequences(db_type:, ensembl_db_name:, release:)&.lengths
     end
 
     private
@@ -168,34 +174,6 @@ module Scfair
         names[parts[0]] = parts[1] if ids.include?(parts[0])
       end
       names
-    end
-
-    def read_sequence_lengths(db_type:, ensembl_db_name:, release:)
-      seq_region_path = organism_table_path(db_type:, ensembl_db_name:, release:, table_name: 'seq_region.txt')
-      return nil unless seq_region_path
-
-      coord_system_path = organism_table_path(db_type:, ensembl_db_name:, release:, table_name: 'coord_system.txt')
-      default_coord_systems = coord_system_path && default_coord_system_ids(coord_system_path)
-      lengths = {}
-      File.foreach(seq_region_path) do |line|
-        parts = line.force_encoding('iso-8859-1').encode('utf-8').chomp.split("\t")
-        next if parts.size < 4
-        next if default_coord_systems && !default_coord_systems.include?(parts[2])
-
-        length = parts[3].to_i
-        lengths[parts[1]] = [lengths[parts[1]].to_i, length].max
-      end
-      lengths
-    end
-
-    # coord_system columns: coord_system_id, species_id, name, version, rank, attrib
-    def default_coord_system_ids(path)
-      ids = Set.new
-      File.foreach(path) do |line|
-        parts = line.force_encoding('iso-8859-1').encode('utf-8').chomp.split("\t")
-        ids << parts[0] if parts[5].to_s.split(',').include?(DEFAULT_VERSION_ATTRIB)
-      end
-      ids.presence
     end
 
     def organism_table_path(db_type:, ensembl_db_name:, release:, table_name:)

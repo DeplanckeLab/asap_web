@@ -48,11 +48,6 @@ class ScfairEnsemblReleaseGeneNameResolverTest < TestBaseWithoutFixtures
         gene.call('2', 'Mt_tRNA', '12', '\\N', 'ENSG00000210049')
       ].join("\n") + "\n")
       File.write(File.join(dir, 'xref.txt'), "501\t1\tTP53\tTP53\t1\tdesc\n")
-      File.write(File.join(dir, 'coord_system.txt'), [
-        "1\t1\tchromosome\tGRCh38\t1\tdefault_version",
-        "2\t1\tchromosome\tGRCh37\t3\t",
-        "3\t1\tcontig\t\\N\t4\tdefault_version,sequence_level"
-      ].join("\n") + "\n")
       File.write(File.join(dir, 'seq_region.txt'), [
         "10\t17\t1\t83257441",
         "11\t17\t2\t81195210",
@@ -81,13 +76,27 @@ class ScfairEnsemblReleaseGeneNameResolverTest < TestBaseWithoutFixtures
     end
   end
 
-  test 'reads sequence names and lengths of the default assembly version' do
+  # Decision 7: the names and lengths of the release's genome FASTA come from the list loaded by
+  # rake asap_data:load_genome_sequences, not from the seq_region table of the dump.
+  test 'reads the genome sequence list of a release' do
     with_fake_ensembl_dump do
+      path = AsapData::EnsemblGenomeSequences.path_in(
+        ENV.fetch('ENSEMBL_DATA_DIR'), division: :vertebrates, release: 114, ensembl_db_name: 'homo_sapiens'
+      )
+      AsapData::EnsemblGenomeSequences.write!(path, AsapData::EnsemblGenomeSequences::List.new(
+        assembly: 'GRCh38', fasta: 'Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz', source: 'test',
+        division: 'vertebrates', release: 114, lengths: { '17' => 83_257_441, 'MT' => 16_569, 'KI270728.1' => 1_872_759 }
+      ))
       resolver = Scfair::EnsemblReleaseGeneNameResolver.new
-      lengths = resolver.sequence_lengths(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: 114)
 
-      assert_equal({ '17' => 83_257_441, 'MT' => 16_569, 'AC000001.1' => 40_000 }, lengths)
+      list = resolver.genome_sequences(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: 114)
+      assert_equal 'GRCh38', list.assembly
+      assert_equal 'Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz', list.fasta
+      assert_equal({ '17' => 83_257_441, 'MT' => 16_569, 'KI270728.1' => 1_872_759 },
+                   resolver.sequence_lengths(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: '114'))
+      # the seq_region table of the dump is no longer read: no list, no lengths
       assert_nil resolver.sequence_lengths(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: 113)
+      assert_nil resolver.genome_sequences(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: nil)
     end
   end
 end

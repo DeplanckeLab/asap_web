@@ -2,11 +2,13 @@
 
 module Scfair
   class SchemaExtensionValidator
-    def initialize(field_values:, format:, project_compliance: false, fragment_assets_dir: nil)
+    # lookup: the Ensembl reference lookup (sequence lists of derived_genomic_regions)
+    def initialize(field_values:, format:, project_compliance: false, fragment_assets_dir: nil, lookup: nil)
       @field_values = field_values || {}
       @format = format
       @project_compliance = project_compliance
       @fragment_assets_dir = fragment_assets_dir
+      @lookup = lookup
       @resolver = OntologyLineageResolver.new
     end
 
@@ -23,7 +25,8 @@ module Scfair
       if perturb_enabled?
         perturb_result = PerturbExtensionValidator.new(
           field_values: @field_values,
-          format: @format
+          format: @format,
+          lookup: @lookup
         ).call
         errors.concat(perturb_result[:errors])
         warnings.concat(Array(perturb_result[:warnings]))

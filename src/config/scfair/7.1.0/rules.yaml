@@ -2066,8 +2066,10 @@ checks:
           CHROM:START-END (e.g. 1:9768-10660), 0-based half-open.'
         checks_performed:
         - START and END are unsigned integers without leading zeros, END greater than START
-        - CHROM is an Ensembl sequence name of the assembly and END at most its length, when ASAP holds the
-          sequence table of ensembl_release for the organism
+        - CHROM is a sequence name of the Ensembl genome FASTA of the organism, ensembl_release and ensembl_assembly
+          (dna.primary_assembly if Ensembl provides one, otherwise dna.toplevel; an Ensembl name starting with
+          "chr" may be written without it) and END at most its length
+        - 'Not verified (a warning) when ASAP holds no sequence list for them (rake asap_data:load_genome_sequences)'
         - Uniqueness is checked under var.index
       atac.feature_chromosome:
         title: ATAC feature_chromosome
@@ -2281,7 +2283,9 @@ checks:
     - 'Strategy "control" exactly when needed: a control strategy references only role "control"
       perturbations, and an observation whose perturbations all have role "control" has strategy "control"'
     - 'derived_genomic_regions: unique SEQUENCE_ID:START-END(STRAND) regions, START >= 1, END > START,
-      no leading zeros'
+      no leading zeros; SEQUENCE_ID a sequence name of the Ensembl genome FASTA of the organism, ensembl_release
+      and ensembl_assembly and END at most its length (extension.perturb.derived_genomic_regions: a warning when
+      ASAP holds no sequence list for them)'
     - 'intended_features (optional): feature_id => gene name; no version on ENS gene_ids; gene and
       gene_name checked against ASAP reference genes at an integer ensembl_release when available,
       otherwise a "not verified" warning'
@@ -2488,8 +2492,13 @@ checks:
       and "control" for observations whose perturbations all have role "control".
   extension.perturb.uns:
     summary: uns genetic_perturbations dictionary structure, curator-required fields, region format
-      and intended_features (a warning when a targeting perturbation has none, or when ASAP cannot
-      verify it against the declared annotation).
+      and reference sequences, and intended_features (a warning when a targeting perturbation has none, or when
+      ASAP cannot verify it against the declared annotation).
+  extension.perturb.derived_genomic_regions:
+    summary: derived_genomic_regions SEQUENCE_ID and END checked against the sequence names and lengths of the
+      Ensembl genome FASTA of the declared organism, ensembl_release and ensembl_assembly (an Ensembl name
+      starting with "chr" may be written without it; a warning when ASAP holds no sequence list for them); the
+      regions that fail are reported under extension.perturb.uns.
   metadata.other.reserved_prefix:
     label: Reserved name prefix
     summary: Metadata field names must not start with "__".

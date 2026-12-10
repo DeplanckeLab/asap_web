@@ -75,7 +75,8 @@ module Scfair
         field_values: field_values,
         format: format,
         project_compliance: @project_compliance,
-        fragment_assets_dir: fragment_assets_dir_for_validation
+        fragment_assets_dir: fragment_assets_dir_for_validation,
+        lookup: ensembl_lookup
       ).call
       metadata_general = MetadataGeneralValidator.new(field_values: field_values, format: format).call
       uns_optional = UnsOptionalKeysValidator.new(field_values: field_values, format: format).call

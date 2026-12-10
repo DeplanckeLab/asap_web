@@ -132,6 +132,72 @@ class ScfairPerturbExtensionValidatorTest < TestBaseWithoutFixtures
     refute errors.any? { |m| m.include?('MT:1-20(-)') }
   end
 
+  # schema_perturb.md derived_genomic_regions: "SEQUENCE_ID MUST be one of the sequence names of the Ensembl
+  # assembly" (the genome FASTA of the declared release); END beyond the sequence length cannot be a region of it.
+  SequenceLookupStub = Struct.new(:list, :calls, keyword_init: true) do
+    def genome_sequences_at_release(organism_term:, release:, assembly: nil)
+      calls << [organism_term, release, assembly]
+      list
+    end
+  end
+
+  def validate_regions(regions, list)
+    calls = []
+    values = perturb_field_values(format: 'h5ad').merge(
+      'uns/ensembl_release' => ['115'], 'uns/ensembl_assembly' => ['GRCh38'],
+      "#{UNS}/guide_a/derived_genomic_regions" => regions
+    )
+    result = Scfair::PerturbExtensionValidator.new(
+      field_values: values, format: 'h5ad', lookup: SequenceLookupStub.new(list: list, calls: calls)
+    ).call
+    [result, calls]
+  end
+
+  def human_sequences
+    AsapData::EnsemblGenomeSequences::List.new(assembly: 'GRCh38', fasta: 'Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz',
+                                               lengths: { '1' => 248_956_422, 'MT' => 16_569 })
+  end
+
+  test 'checks region SEQUENCE_ID and END against the sequences of the declared assembly' do
+    result, calls = validate_regions(['1:12345-12364(+)', 'MT:16500-16569(-)', 'chr1:5-24(+)', 'MT:16560-16570(+)',
+                                      '1:100-100(+)'], human_sequences)
+
+    errors = messages(result, 'extension.perturb.uns')
+    assert_equal [%w[NCBITaxon:9606 115 GRCh38]], calls
+    assert_includes errors, 'genetic_perturbations[guide_a]/derived_genomic_regions: chr1 is not a sequence name of ' \
+                            'Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz in chr1:5-24(+)'
+    assert_includes errors, 'genetic_perturbations[guide_a]/derived_genomic_regions: END exceeds the length of MT (16569) ' \
+                            'in MT:16560-16570(+)'
+    assert_equal 3, errors.size, errors.inspect # the END <= START region is reported once, not checked against the list
+    check = result[:valid_checks].find { |entry| entry[:field] == 'extension.perturb.derived_genomic_regions' }
+    assert_equal 'passed', check[:status]
+    assert_match(/SEQUENCE_ID and END of 4 derived_genomic_regions checked against the sequences of Homo_sapiens/, check[:message])
+  end
+
+  test 'a region may drop the chr prefix of an Ensembl sequence name that has one' do
+    list = AsapData::EnsemblGenomeSequences::List.new(assembly: 'X1', fasta: 'X.fa.gz', lengths: { 'chr2' => 1_000 })
+    result, = validate_regions(['2:10-29(+)', 'chr2:10-29(-)', 'chrchr2:10-29(+)'], list)
+
+    assert_equal ['genetic_perturbations[guide_a]/derived_genomic_regions: chrchr2 is not a sequence name of X.fa.gz in chrchr2:10-29(+)'],
+                 messages(result, 'extension.perturb.uns')
+  end
+
+  test 'region SEQUENCE_ID and END are not verified without a sequence list' do
+    result, = validate_regions(['chr1:5-24(+)'], nil)
+
+    assert_empty messages(result, 'extension.perturb.uns')
+    check = result[:valid_checks].find { |entry| entry[:field] == 'extension.perturb.derived_genomic_regions' }
+    assert_equal 'warning', check[:status]
+    assert_match(/not verified: ASAP holds no Ensembl genome sequence list for NCBITaxon:9606, ensembl_release 115, ensembl_assembly GRCh38/,
+                 check[:message])
+  end
+
+  test 'no region reference check without derived_genomic_regions' do
+    result = validate(perturb_field_values(format: 'h5ad'))
+
+    assert_nil result[:valid_checks].find { |entry| entry[:field] == 'extension.perturb.derived_genomic_regions' }
+  end
+
   # intended_features: optional dict feature_id => gene_name (or feature_id) of the declared annotation.
   RemoteOrganismStub = Struct.new(:id)
   IntendedLookupStub = Struct.new(:genes, keyword_init: true) do

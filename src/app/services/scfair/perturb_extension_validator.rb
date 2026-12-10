@@ -7,8 +7,10 @@ module Scfair
     PAM_VALUE = /\A3' [ABCDGHKMNRSTVWY]+\z/.freeze
     # schema_perturb.md derived_genomic_regions: "SEQUENCE_ID:START-END(STRAND)", START and END unsigned
     # integers without leading zeros, START >= 1 and END > START (1-based, fully closed). SEQUENCE_ID is a
-    # FASTA sequence name (no ':' and no whitespace); ASAP has no per-assembly sequence list to check it against.
-    DERIVED_REGION = /\A[^:\s]+:([1-9]\d*)-([1-9]\d*)\([+-]\)\z/.freeze
+    # sequence name of the reference genome FASTA (no ':' and no whitespace), checked with END <= its length
+    # against ASAP's sequence list of the declared organism, release and assembly when ASAP holds it.
+    DERIVED_REGION = /\A([^:\s]+):([1-9]\d*)-([1-9]\d*)\([+-]\)\z/.freeze
+    REGIONS_CHECK = 'extension.perturb.derived_genomic_regions'
     # schema_perturb.md intended_features keys: "Version numbers MUST be removed from the gene_id if it is
     # prefixed with "ENS"".
     VERSIONED_ENSEMBL_ID = /\AENS[A-Z0-9]*\d+\.\d+\z/.freeze
@@ -49,6 +51,7 @@ module Scfair
       validate_genetic_perturbation_id(errors, valid_checks)
       validate_genetic_perturbation_strategy(errors, valid_checks)
       validate_uns_structure(errors, valid_checks)
+      record_region_reference_check(valid_checks)
 
       status = errors.empty? ? 'passed' : 'failed'
       valid_checks << {
@@ -470,12 +473,14 @@ module Scfair
           }
           next
         end
-        next if match[2].to_i > match[1].to_i
-
-        errors << {
-          field: 'extension.perturb.uns',
-          message: "genetic_perturbations[#{id}]/derived_genomic_regions: END must be greater than START in #{region}"
-        }
+        unless match[3].to_i > match[2].to_i
+          errors << {
+            field: 'extension.perturb.uns',
+            message: "genetic_perturbations[#{id}]/derived_genomic_regions: END must be greater than START in #{region}"
+          }
+          next
+        end
+        region_reference_issue(errors, id, region, match[1], match[3].to_i)
       end
 
       duplicates = regions.tally.select { |_region, count| count > 1 }.keys
@@ -485,6 +490,61 @@ module Scfair
         field: 'extension.perturb.uns',
         message: "genetic_perturbations[#{id}]/derived_genomic_regions must hold unique regions (repeated: #{duplicates.first(EXAMPLE_LIMIT).join(', ')})"
       }
+    end
+
+    # schema_perturb.md: SEQUENCE_ID "MUST be a sequence identifier from the reference genome FASTA" (the Ensembl
+    # dna.primary_assembly FASTA, or dna.toplevel when there is none), END within that sequence (1-based, closed).
+    def region_reference_issue(errors, id, region, sequence_id, stop)
+      @regions_checked = @regions_checked.to_i + 1
+      lengths = region_sequences&.lengths
+      return unless lengths
+
+      # An Ensembl name that starts with "chr" may be written without it ("as in the atac schema", whose names follow
+      # the core feature_chromosome rule: "The only change allowed is the removal of a "chr" prefix")
+      length = lengths[sequence_id] || (lengths["chr#{sequence_id}"] unless sequence_id.start_with?('chr'))
+      message = if length.nil?
+                  "#{sequence_id} is not a sequence name of #{region_sequences.fasta}"
+                elsif stop > length
+                  "END exceeds the length of #{sequence_id} (#{length})"
+                end
+      return unless message
+
+      errors << { field: 'extension.perturb.uns', message: "genetic_perturbations[#{id}]/derived_genomic_regions: #{message} in #{region}" }
+    end
+
+    # The sequence list of the declared organism, ensembl_release and ensembl_assembly, or nil when ASAP lacks it.
+    def region_sequences
+      return @region_sequences if defined?(@region_sequences)
+
+      @region_sequences = (@lookup || EnsemblReferenceLookup.new).genome_sequences_at_release(
+        organism_term: uns_value(Rules.field_path(@format, :uns, 'organism_ontology_term_id')),
+        release: uns_value(Rules.field_path(@format, :uns, 'ensembl_release')),
+        assembly: uns_value(Rules.field_path(@format, :uns, 'ensembl_assembly'))
+      )
+    end
+
+    # One check for the regions' SEQUENCE_ID and END against the reference: passed, or a warning when ASAP lacks
+    # the sequence list (decision 8: "not verified", not a silent pass). Absent when no region was checked.
+    def record_region_reference_check(valid_checks)
+      return unless @regions_checked.to_i.positive?
+
+      if region_sequences
+        valid_checks << { field: REGIONS_CHECK, status: 'passed',
+                          message: "SEQUENCE_ID and END of #{@regions_checked} derived_genomic_regions checked against " \
+                                   "the sequences of #{region_sequences.fasta}" }
+      else
+        message = 'derived_genomic_regions SEQUENCE_ID and END not verified: ' +
+                  EnsemblReferenceLookup.sequence_list_missing_message(
+                    uns_value(Rules.field_path(@format, :uns, 'organism_ontology_term_id')),
+                    uns_value(Rules.field_path(@format, :uns, 'ensembl_release')),
+                    uns_value(Rules.field_path(@format, :uns, 'ensembl_assembly'))
+                  )
+        valid_checks << { field: REGIONS_CHECK, status: 'warning', message: message }
+      end
+    end
+
+    def uns_value(path)
+      Array(@field_values[path]).first.to_s.strip.presence
     end
 
     def validate_derived_features(errors, id, entry)

@@ -10,7 +10,7 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     :genes_by_reference_index,
     :organisms_by_tax_id,
     :annotations,
-    :sequence_lengths,
+    :sequence_lists,
     :calls,
     keyword_init: true
   ) do
@@ -102,8 +102,14 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
       (annotations || {})[[feature_reference, ensembl_id, release]]
     end
 
-    def sequence_lengths_at_release(organism_term:, release:)
-      sequence_lengths
+    # sequence_lists: { assembly => { fasta name => { sequence => length } } }; nil assembly key matches any.
+    def genome_sequences_at_release(organism_term:, release:, assembly: nil)
+      calls&.push([:genome_sequences_at_release, organism_term, release, assembly])
+      lists = sequence_lists || {}
+      fasta, lengths = (lists[assembly] || lists[nil])&.first
+      return nil unless fasta
+
+      AsapData::EnsemblGenomeSequences::List.new(assembly: assembly, fasta: fasta, lengths: lengths)
     end
   end
 
@@ -658,9 +664,10 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
     ok = Scfair::VarCrossFieldValidator.new(field_values: atac_field_values(%w[1:9768-10660 MT:0-16569]), format: 'h5ad', lookup: lookup).call
 
+    # Decision 8: without the sequence list of the declared release, names and lengths are not verified (a warning)
     index_check = ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.atac.index' }
-    assert_equal 'passed', index_check[:status]
-    assert_match(/CHROM names and lengths not verified/, index_check[:message])
+    assert_equal 'warning', index_check[:status]
+    assert_match(/CHROM names and END not verified: ASAP holds no Ensembl genome sequence list for NCBITaxon:9606, ensembl_release 114/, index_check[:message])
     assert_equal 'skipped', ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }[:status]
     assert_equal 'skipped', ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_reference' }[:status]
     assert_empty ok[:errors]
@@ -675,16 +682,39 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
   end
 
   test 'ATAC var index CHROM and END are checked against the assembly sequences when ASAP has them' do
-    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {},
-                            sequence_lengths: { '1' => 248_956_422, 'MT' => 16_569 })
-    result = Scfair::VarCrossFieldValidator.new(
-      field_values: atac_field_values(%w[1:9768-10660 chr1:9768-10660 MT:100-16570]), format: 'h5ad', lookup: lookup
-    ).call
+    calls = []
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {}, calls: calls,
+                            sequence_lists: { 'GRCh38.p14' => { 'Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz' =>
+                                                                 { '1' => 248_956_422, 'MT' => 16_569 } } })
+    values = atac_field_values(%w[1:9768-10660 chr1:9768-10660 MT:100-16570 MT:0-16569 KI270728.1:0-10])
+               .merge('uns/ensembl_assembly' => ['GRCh38.p14'])
+    result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call
 
+    assert_includes calls, [:genome_sequences_at_release, 'NCBITaxon:9606', 114, 'GRCh38.p14']
     message = result[:errors].find { |entry| entry[:field] == 'var.cross_field.atac.index' }[:message]
-    assert_match(/2 of 3 features failed/, message)
-    assert_match(/chr1:9768-10660: chr1 is not an Ensembl sequence name of the assembly/, message)
+    assert_match(/3 of 5 features failed/, message)
+    assert_match(/CHROM a sequence name of Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz and END at most its length/, message)
+    assert_match(/chr1:9768-10660: chr1 is not a sequence name of the assembly/, message)
     assert_match(/MT:100-16570: END exceeds the length of MT \(16569\)/, message)
+
+    ok = Scfair::VarCrossFieldValidator.new(
+      field_values: atac_field_values(%w[1:9768-10660 MT:0-16569]).merge('uns/ensembl_assembly' => ['GRCh38.p14']),
+      format: 'h5ad', lookup: lookup
+    ).call
+    check = ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.atac.index' }
+    assert_equal 'passed', check[:status]
+    assert_match(/checked against the sequences of Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz \(Ensembl release 114\)/, check[:message])
+  end
+
+  test 'ATAC var index names are not verified for a genebuild-date release' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {},
+                            sequence_lists: { nil => { 'x.fa.gz' => { '1' => 100 } } })
+    values = atac_field_values(%w[1:10-20]).merge('uns/ensembl_release' => ['2024_05'])
+    result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call
+
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.atac.index' }
+    assert_equal 'warning', check[:status]
+    assert_match(/ensembl_release 2024_05/, check[:message])
   end
 
   test 'ATAC feature_chromosome must be the CHROM part of the index' do

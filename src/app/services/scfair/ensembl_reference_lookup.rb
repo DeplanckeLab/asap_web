@@ -12,6 +12,13 @@ module Scfair
       Rules.feature_reference_policy[:covid_taxon]
     end
 
+    # Why sequence names and lengths cannot be checked: reported as a warning ("not verified"), not a silent pass.
+    def self.sequence_list_missing_message(organism_term, release, assembly)
+      "ASAP holds no Ensembl genome sequence list for #{organism_term.presence || 'organism not set'}, " \
+        "ensembl_release #{release.presence || 'not set'}, ensembl_assembly #{assembly.presence || 'not set'} " \
+        '(rake asap_data:load_genome_sequences)'
+    end
+
     def initialize(remote_db: nil, release_gene_names: nil)
       @remote_db = remote_db.presence || default_remote_db
       @release_gene_names = release_gene_names || EnsemblReleaseGeneNameResolver.new
@@ -203,14 +210,36 @@ module Scfair
       nil
     end
 
-    # { sequence name => length } of the assembly of a release for an organism (local Ensembl dumps), or nil.
-    def sequence_lengths_at_release(organism_term:, release:)
-      source = release_dump_source(organism_term)
-      return nil unless source && release.present?
+    # Sequence names and lengths of the Ensembl genome FASTA the schema names for an organism, release and assembly
+    # (dna.primary_assembly if Ensembl provides one for the species, otherwise dna.toplevel), as an
+    # AsapData::EnsemblGenomeSequences::List (assembly, fasta, lengths). nil when ASAP holds no list for them: no
+    # integer release, organism not in ASAP, list not loaded (rake asap_data:load_genome_sequences), or a declared
+    # assembly that is not the assembly of the list (matched as assembly names are: "GRCh38.p14" is GRCh38).
+    def genome_sequences_at_release(organism_term:, release:, assembly: nil)
+      release = parse_release_value(release)
+      source = release && release_dump_source(organism_term)
+      return nil unless source
 
-      @release_gene_names.sequence_lengths(**source, release: release)
+      list = @release_gene_names.genome_sequences(**source, release: release)
+      return nil unless list
+      return nil if assembly.present? && !assembly_name_compatible?(list.assembly, assembly)
+
+      list
     rescue StandardError
       nil
+    end
+
+    # { sequence name => length } of that genome FASTA, or nil (see genome_sequences_at_release).
+    def sequence_lengths_at_release(organism_term:, release:, assembly: nil)
+      genome_sequences_at_release(organism_term:, release:, assembly:)&.lengths
+    end
+
+    def assembly_name_compatible?(candidate_name, reported_name)
+      candidate = normalize_assembly_name(candidate_name)
+      reported = normalize_assembly_name(reported_name)
+      return false if candidate.blank? || reported.blank?
+
+      candidate == reported || candidate.start_with?(reported) || reported.start_with?(candidate)
     end
 
     def expected_feature_name(feature_reference:, index_id:, biotype:, release: nil)

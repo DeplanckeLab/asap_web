@@ -424,8 +424,9 @@ module Scfair
     end
 
     # schema_atac.md var index: unique "CHROM:START-END", 0-based half-open, START and END unsigned without
-    # leading zeros, END > START, CHROM an Ensembl sequence name of the declared assembly and END <= its length
-    # (checked when ASAP holds the sequence table of ensembl_release for the organism). Uniqueness: var.index.
+    # leading zeros, END > START, CHROM a sequence name of the Ensembl genome FASTA of the declared organism,
+    # release and assembly and END <= its length ("Chromosome names and lengths"). Without that sequence list in
+    # ASAP the names and lengths are not verified (a warning). Uniqueness: var.index.
     def validate_atac_index(errors, valid_checks, organism_term, release)
       check_id = "#{CHECK_PREFIX}.atac.index"
       ids = var_index_ids
@@ -435,28 +436,32 @@ module Scfair
       end
 
       rules = Rules.atac_extension_rules
-      lengths = release.present? && organism_term.present? ? @lookup.sequence_lengths_at_release(organism_term: organism_term, release: release) : nil
+      assembly = first_uns_value('ensembl_assembly')
+      # A genebuild-date release ("YYYY_MM") has no Ensembl release FASTA: the names stay unverified
+      sequences = if organism_term.present? && release
+                    @lookup.genome_sequences_at_release(organism_term: organism_term, release: release, assembly: assembly)
+                  end
+      lengths = sequences&.lengths
       # Ensembl names that start with "chr" may be written without it (same rule as feature_chromosome)
       chr_stripped = lengths&.keys&.select { |name| name.start_with?('chr') }&.to_h { |name| [name.delete_prefix('chr'), name] }
       issues = ids.filter_map { |feature_id| atac_index_issue(feature_id, rules, lengths, chr_stripped) }
       if issues.any?
-        message = build_failure_message(
-          summary: "ATAC var index must be CHROM:START-END (e.g. #{rules[:var_index_example]}; 0-based half-open, " \
-                   'START and END without leading zeros, END > START, CHROM an Ensembl sequence name)',
-          failed_count: issues.size,
-          total_count: ids.size,
-          examples: issues
-        )
+        summary = "ATAC var index must be CHROM:START-END (e.g. #{rules[:var_index_example]}; 0-based half-open, " \
+                  'START and END without leading zeros, END > START'
+        summary += sequences ? ", CHROM a sequence name of #{sequences.fasta} and END at most its length)" : ')'
+        message = build_failure_message(summary: summary, failed_count: issues.size, total_count: ids.size, examples: issues)
         record_failure(errors, valid_checks, check_id:, message:)
         return
       end
 
-      note = if lengths
-               "CHROM and END checked against the Ensembl #{organism_term} release #{release} sequences"
-             else
-               'CHROM names and lengths not verified: Ensembl sequence table of the declared release not available in ASAP'
-             end
-      record_pass(valid_checks, check_id, "ATAC var index format valid (#{ids.size} features); #{note}")
+      if sequences
+        record_pass(valid_checks, check_id, "ATAC var index valid (#{ids.size} features); CHROM and END checked against " \
+                                            "the sequences of #{sequences.fasta} (Ensembl release #{release})")
+      else
+        message = "ATAC var index format valid (#{ids.size} features); CHROM names and END not verified: " \
+                  "#{EnsemblReferenceLookup.sequence_list_missing_message(organism_term, first_uns_value('ensembl_release'), assembly)}"
+        valid_checks << { field: check_id, status: 'warning', message: message }
+      end
     end
 
     def atac_index_issue(feature_id, rules, lengths, chr_stripped)
@@ -470,10 +475,10 @@ module Scfair
       return nil unless lengths
 
       name = lengths.key?(chrom) ? chrom : chr_stripped[chrom]
-      return "#{feature_id}: #{chrom} is not an Ensembl sequence name of the assembly" unless name
+      return "#{feature_id}: #{chrom} is not a sequence name of the assembly" unless name
 
       length = lengths[name].to_i
-      return "#{feature_id}: END exceeds the length of #{chrom} (#{length})" if length.positive? && stop > length
+      return "#{feature_id}: END exceeds the length of #{chrom} (#{length})" if stop > length
 
       nil
     end

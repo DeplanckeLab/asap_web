@@ -2123,6 +2123,10 @@ def run_segmentation_self_tests(tmp: Path, assert_true: Any) -> None:
         big_hole = [[-5, -5], [50, -5], [50, 50], [-5, -5]]
         write(lib.create_group("nucleus"), "MultiPolygon", [square, small, square, big_hole],
               {"polygon_offsets": [0, 1, 2, 4], "geometry_offsets": [0, 2, 3]}, ["a", "b"], meta)
+        # Extra keys (allowed, maintainer decision 10): an array in the compartment, a str and a dict in metadata.
+        lib["nucleus"].create_dataset("area", data=np.array([100.0, 1.0]))
+        h5_string(lib["nucleus/metadata"], "model", "cyto3")
+        lib["nucleus/metadata"].create_group("extra").create_dataset("gpu", data=np.array(True))
         # Open ring, short ring, duplicated and "na" segment ids, a non-finite vertex, no metadata method.
         write(lib.create_group("membrane"), "Polygon", [square[:-1] + [[0, 1]], [[0, 0], [1, 1], [0, 0]], square],
               {"geometry_offsets": [0, 1, 2, 3]}, ["a", "a", "na"], {"software": "x", "parameters": "{bad"})
@@ -2150,6 +2154,9 @@ def run_segmentation_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(nucleus["rings"]["n_exterior_not_largest"] == 1 and nucleus["rings"]["exterior_examples"] == ["b"],
                 "MultiPolygon hole larger than its exterior ring")
     assert_true(nucleus["rings"]["n_open"] == 0 and nucleus["polygon_offsets"]["last"] == 4, "MultiPolygon offsets")
+    assert_true("area" in nucleus["keys"] and {"extra", "model"} <= set(nucleus["metadata"]["keys"])
+                and set(nucleus["metadata"]["values"]) == {"method", "software", "software_version", "parameters"},
+                "extra compartment and metadata keys listed, their values not read")
     membrane = summary["lib1"]["compartments"]["membrane"]
     assert_true(membrane["rings"]["n_open"] == 1 and membrane["rings"]["open_examples"] == ["a"], "open ring")
     assert_true(membrane["rings"]["n_short"] == 1 and membrane["rings"]["short_examples"] == ["a"], "ring with 3 vertices")

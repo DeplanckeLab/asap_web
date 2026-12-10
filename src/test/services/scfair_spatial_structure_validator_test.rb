@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
 require_relative 'spatial_test_helpers'
 
@@ -261,6 +262,31 @@ class ScfairSpatialStructureValidatorTest < TestBaseWithoutFixtures
     assert_equal ["Missing #{path}/method", "Missing #{path}/software_version", "#{path}/reference_image must be a str",
                   "#{path}/parameters must be a JSON-encoded string"], errors
     assert_equal ["#{path} must be a dict"], segmentation_errors('cell' => compartment_summary('metadata' => { 'is_group' => false }))
+  end
+
+  # Maintainer decision 10: a compartment dict and its metadata MAY carry keys beyond those the schema defines.
+  test 'segmentation: extra keys in a compartment and in its metadata pass without error or warning' do
+    compartment = compartment_summary(
+      'keys' => %w[area centroid coords geometry_offsets geometry_type metadata ring_offsets segment_id],
+      'metadata' => { 'is_group' => true, 'keys' => %w[gpu method model software software_version],
+                      'values' => { 'method' => 'Cellpose', 'software' => 'cellpose', 'software_version' => '3.1.1' } }
+    )
+    fields = segmentation_fields(compartments: { 'cell' => compartment }).merge(
+      'uns/spatial/lib1/segmentation/cell/area' => ['__array__'],
+      'uns/spatial/lib1/segmentation/cell/centroid' => ['__array__'],
+      'uns/spatial/lib1/segmentation/cell/metadata/model' => ['cyto3'],
+      'uns/spatial/lib1/segmentation/cell/metadata/gpu' => ['true'],
+      'metadata/obs/columns' => %w[assay_ontology_term_id spatial_library_id segment_id]
+    )
+
+    result = validate(fields)
+    assert_empty result[:errors]
+    assert_empty result[:warnings]
+
+    extension = with_spatial_lineage { Scfair::SchemaExtensionValidator.new(field_values: fields, format: 'h5ad').call }
+    assert_empty extension[:errors].select { |entry| entry[:field].start_with?('extension.spatial') }
+    assert_empty extension[:warnings].select { |entry| entry[:field].start_with?('extension.spatial') }
+    assert_equal 'passed', extension[:valid_checks].find { |entry| entry[:field] == 'extension.spatial' }[:status]
   end
 
   test 'requires coordinate_unit micrometer or pixel for other spatial assays' do

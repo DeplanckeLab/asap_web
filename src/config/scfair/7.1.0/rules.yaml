@@ -2666,7 +2666,8 @@ checks:
       coords (float32/float64, shape (n_vertices, 2), finite), ring_offsets and geometry_offsets
       (polygon_offsets for MultiPolygon only; int32/int64, half-open ranges starting at 0,
       non-decreasing, ending at the length they index), and metadata (method, software,
-      software_version as str; reference_image, parameters optional, parameters a JSON string)'
+      software_version as str; reference_image, parameters optional, parameters a JSON string); other keys
+      in a compartment or in its metadata are allowed'
     - 'segmentation rings: at least 4 vertices and closed; the first ring of a polygon is its
       exterior, so no hole may be as large as it (a necessary condition of "exterior ring first").
       Not checked: polygon validity (SHOULD) and the coordinate unit'

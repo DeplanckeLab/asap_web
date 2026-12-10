@@ -428,13 +428,8 @@ module Scfair
         }
       end
 
-      if category_id == 'schema.version'
-        rows << constraint_row('Required identifier', Rules.schema_hash[:schema_version].to_s, from_rules: true, rules_path: 'schema.schema_version')
-      end
-
-      if category_id == 'schema.reference'
-        rows << constraint_row('Reference schema URL', Rules.schema_hash[:source_url].to_s, from_rules: true, rules_path: 'schema.source_url')
-      end
+      append_schema_identity_rows(rows, :version) if category_id == 'schema.version'
+      append_schema_identity_rows(rows, :reference) if category_id == 'schema.reference'
 
       append_ensembl_uns_constraints(rows, field_name) if category_id == 'uns.ensembl' || ensembl_uns_field?(field_name)
       append_uns_field_constraints(rows, field_name) if uns_metadata_field_name(@field).present?
@@ -1558,9 +1553,27 @@ module Scfair
         rows << constraint_row('Paired term field', 'organism_ontology_term_id', from_rules: true, rules_path: 'label_pairs.organism_ontology_term_id')
         append_field_constraint_rows(rows, :uns, field_name)
       when 'schema_version'
-        rows << constraint_row('Required identifier', Rules.schema_hash[:schema_version].to_s, from_rules: true, rules_path: 'schema.schema_version')
+        append_schema_identity_rows(rows, :version)
       when 'schema_reference'
-        rows << constraint_row('Reference schema URL', Rules.schema_hash[:source_url].to_s, from_rules: true, rules_path: 'schema.source_url')
+        append_schema_identity_rows(rows, :reference)
+      end
+    end
+
+    # schema_version / schema_reference: the current value (written by the fix form) and every published
+    # value the check accepts (schema.published_versions / schema.published_references).
+    SCHEMA_IDENTITY_ROWS = {
+      version: [['Current identifier', :schema_version, 'schema.schema_version'],
+                ['Accepted identifiers', :published_versions, 'schema.published_versions']],
+      reference: [['Current schema URL', :source_url, 'schema.source_url'],
+                  ['Accepted schema URLs', :published_references, 'schema.published_references']]
+    }.freeze
+
+    def append_schema_identity_rows(rows, kind)
+      schema = Rules.schema_hash
+      SCHEMA_IDENTITY_ROWS.fetch(kind).each do |label, key, rules_path|
+        next if rows.any? { |row| row[:label] == label }
+
+        rows << constraint_row(label, Array(schema[key]).join(', '), from_rules: true, rules_path: rules_path)
       end
     end
 

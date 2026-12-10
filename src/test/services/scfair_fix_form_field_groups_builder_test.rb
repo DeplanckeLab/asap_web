@@ -180,6 +180,27 @@ class ScfairFixFormFieldGroupsBuilderTest < TestBaseWithoutFixtures
     assert_equal 'false', filtered[:default_fix_value]
   end
 
+  # schema_atac.md "var for ATAC features": an unpaired scATAC-seq dataset uses peak or tile.
+  test 'feature_biotype offers peak and tile for the ATAC features of an unpaired scATAC-seq dataset' do
+    groups = Scfair::FixFormFieldGroupsBuilder.call(atac_features: true)
+    biotype = groups.find { |g| g[:id] == 'feature_biotype' }
+
+    assert_equal %w[peak tile], biotype[:term_valid_values].sort
+    assert_equal Scfair::Rules.atac_extension_rules[:var_feature_biotype_values], biotype[:term_valid_values]
+  end
+
+  test 'the controller offers ATAC feature biotypes only for an unpaired scATAC-seq validation result' do
+    controller = ComplianceController.new
+    atac = { format: 'loom', field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0010891'] } }
+    multiome = { format: 'loom', field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0030059'] } }
+    rna = { format: 'loom', field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0009922'] } }
+
+    assert controller.send(:fix_form_atac_features?, atac)
+    refute controller.send(:fix_form_atac_features?, multiome)
+    refute controller.send(:fix_form_atac_features?, rna)
+    refute controller.send(:fix_form_atac_features?, nil)
+  end
+
   test 'Rules.fix_form_var_legacy_sources loads from rules.yaml' do
     Scfair::Rules.with_bundle('scfair_7_1_0') do
       sources = Scfair::Rules.fix_form_var_legacy_sources

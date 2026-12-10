@@ -1435,11 +1435,27 @@ class ComplianceController < ApplicationController
 
   # Load compliance field group definitions from rules.yaml (fix_form.field_groups).
   # Joins ontology_term_type_id from OntologyTermType for paired ontology fields only.
-  def load_field_groups
+  # With a validation result, feature_biotype offers peak / tile for an unpaired scATAC-seq dataset.
+  def load_field_groups(validation_result = nil)
     ott_id_map = OntologyTermType.where(field_group_id: ontology_pair_field_group_ids)
                                  .pluck(:field_group_id, :id)
                                  .to_h
-    Scfair::FixFormFieldGroupsBuilder.call(ontology_term_type_id_map: ott_id_map)
+    Scfair::FixFormFieldGroupsBuilder.call(ontology_term_type_id_map: ott_id_map,
+                                           atac_features: fix_form_atac_features?(validation_result))
+  end
+
+  # True when the validated var holds ATAC features (unpaired scATAC-seq dataset, atac schema).
+  def fix_form_atac_features?(validation_result)
+    return false if validation_result.blank?
+
+    values = validation_result[:field_values] || validation_result['field_values']
+    return false if values.blank?
+
+    format = (validation_result[:format] || validation_result['format'] || 'loom').to_s
+    Scfair::AssayProjectTypeHelper.atac_feature_var?(values.to_h.transform_keys(&:to_s), format)
+  rescue StandardError => e
+    Rails.logger.warn("[Compliance Fix] ATAC feature detection failed: #{e.message}")
+    false
   end
 
   def ontology_pair_field_group_ids
@@ -1458,7 +1474,7 @@ class ComplianceController < ApplicationController
     (validation_result[:errors] || []).each { |e| error_map[e[:field].to_s] = e[:message].to_s }
 
     groups = []
-    load_field_groups.each do |group|
+    load_field_groups(validation_result).each do |group|
       term_paths = Scfair::Rules.compliance_field_message_paths(group[:term_path])
       label_paths = group[:label_path].present? ? Scfair::Rules.compliance_field_message_paths(group[:label_path]) : []
 
@@ -1522,9 +1538,9 @@ class ComplianceController < ApplicationController
   # Filter ontology prefixes to only those applicable for the project's organism.
   # An ontology is applicable if its tax_ids is blank (universal) or lists the
   # organism's tax_id or one of its ancestor clades (CellOntology#applies_to_tax_id?).
-  # Development-stage fields additionally restrict to the organism's mapped
-  # prefix (e.g. mouse -> MmusDv only), so universal UBERON same-name terms
-  # cannot win over the taxon-specific ontology.
+  # Development-stage fields additionally restrict to the prefixes the validator
+  # allows for the organism (Rules.organism_dev_stage_prefixes_for: e.g. mouse ->
+  # UBERON and MmusDv, D. pseudoobscura -> UBERON, DpseDv and FBdv, plants -> PO).
   def filter_prefixes_for_organism(prefixes, project)
     return prefixes if prefixes.blank?
     organism = project.organism
@@ -1560,16 +1576,20 @@ class ComplianceController < ApplicationController
   end
 
   # When the requested prefixes are the development_stage set and the organism
-  # has a mapped Dv ontology, return only that prefix. Otherwise nil.
+  # has a mapped stage ontology, return every prefix the validator allows for it
+  # (the mapped prefixes, most specific first, then UBERON unless the clade
+  # replaces it). Otherwise nil.
   def restrict_development_stage_prefixes(prefixes, tax_id)
     prefix_list = Array(prefixes).map(&:to_s)
-    mapped = Scfair::Rules.organism_dev_stage_prefix_for("NCBITaxon:#{tax_id}")
-    return nil if mapped.blank?
+    organism = "NCBITaxon:#{tax_id}"
+    return nil if Scfair::Rules.organism_dev_stage_prefix_for(organism).blank?
 
     mapped_dev_prefixes = Scfair::Rules.organism_dev_stage_mapping.values.map(&:to_s).uniq
     return nil unless prefix_list.intersect?(mapped_dev_prefixes)
 
-    [mapped]
+    allowed = Scfair::Rules.organism_dev_stage_prefixes_for(organism)
+    default = Scfair::Rules.organism_dev_stage_default_prefixes
+    (allowed - default) + (allowed & default)
   end
   private :restrict_development_stage_prefixes
 

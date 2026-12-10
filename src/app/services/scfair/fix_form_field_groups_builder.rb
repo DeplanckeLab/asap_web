@@ -2,15 +2,19 @@
 
 module Scfair
   # Builds compliance fix-form field group hashes from fix_form.field_groups in rules.yaml.
+  # atac_features: the var holds ATAC features (unpaired scATAC-seq, AssayProjectTypeHelper.atac_feature_var?),
+  # so feature_biotype offers the atac schema values (peak, tile) instead of gene / spike-in.
   class FixFormFieldGroupsBuilder
-    def self.call(rules: nil, format: 'loom', ontology_term_type_id_map: nil)
-      new(rules: rules, format: format, ontology_term_type_id_map: ontology_term_type_id_map).call
+    def self.call(rules: nil, format: 'loom', ontology_term_type_id_map: nil, atac_features: false)
+      new(rules: rules, format: format, ontology_term_type_id_map: ontology_term_type_id_map,
+          atac_features: atac_features).call
     end
 
-    def initialize(rules: nil, format: 'loom', ontology_term_type_id_map: nil)
+    def initialize(rules: nil, format: 'loom', ontology_term_type_id_map: nil, atac_features: false)
       @rules = rules || Rules.current_bundle
       @format = format.to_s
       @ontology_term_type_id_map = ontology_term_type_id_map || {}
+      @atac_features = atac_features == true
     end
 
     def call
@@ -69,6 +73,7 @@ module Scfair
       if entry[:allowed_values].present?
         return Array(entry[:allowed_values]).map(&:to_s)
       end
+      return @rules.atac_extension_rules[:var_feature_biotype_values] if @atac_features && term_field == 'feature_biotype'
 
       values = @rules.enum_field_values(term_field)
       return values if values.any?

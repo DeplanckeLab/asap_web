@@ -110,8 +110,9 @@ module ComplianceHelpers
     count.to_i.positive? || Array(warnings).any?
   end
 
-  # True when assays are multiome-only or ATAC-seq/scATAC-seq-only (or ATAC attrs
-  # with no assay terms) — same rule as extension.atac fragment-file warning.
+  # True when the atac schema applies (Scfair::SchemaExtensionValidator.atac_enabled?, the
+  # rule of the extension.atac fragments check): any assay is sc/snATAC-seq EFO:0920117 or a
+  # descendant, also when mixed with other assays; or, with no assay terms, ATAC attrs are present.
   def compliance_atac_assay_present?(validation_result, field_values: nil, format: nil)
     values = field_values.presence ||
              validation_result&.dig(:field_values) ||

@@ -30,8 +30,26 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
 
     assert_equal 'schema.version', detail[:category_id]
     assert_equal '7.1.0', detail[:schema_version]
-    constraint = detail[:constraints].find { |row| row[:label] == 'Required identifier' }
+    constraint = detail[:constraints].find { |row| row[:label] == 'Current identifier' }
     assert_equal '7.1.0+scfair1.0', constraint[:value]
+    accepted = detail[:constraints].select { |row| row[:label] == 'Accepted identifiers' }
+    assert_equal 1, accepted.size
+    assert_equal Scfair::Rules.schema_hash[:published_versions].join(', '), accepted.first[:value]
+    assert_includes accepted.first[:value], '7.1.0_scfair'
+  end
+
+  test 'schema reference detail lists every published schema URL' do
+    detail = Scfair::CheckDetailBuilder.call(
+      field: 'uns/schema_reference',
+      message: 'schema_reference is not a published scFAIR schema URL',
+      format: 'h5ad'
+    )
+
+    current = detail[:constraints].find { |row| row[:label] == 'Current schema URL' }
+    assert_equal Scfair::Rules.schema_hash[:source_url], current[:value]
+    accepted = detail[:constraints].find { |row| row[:label] == 'Accepted schema URLs' }
+    Scfair::Rules.schema_hash[:published_references].each { |url| assert_includes accepted[:value], url }
+    assert_equal 'schema.published_references', accepted[:rules_path]
   end
 
   test 'builds cross-field rule detail' do

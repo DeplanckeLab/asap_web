@@ -91,7 +91,7 @@ module Scfair
 
       rule_checks << cf8_visium_in_tissue_check(prefix, assays)
       rule_checks << cf9_spatial_metadata_presence_check
-      append_rule_result(rule_checks, errors, cf10_na_outside_cell_line(prefix, organism, tissue_types))
+      append_rule_result(rule_checks, errors, cf10_na_outside_cell_line(prefix, organism, tissue_types), warnings: warnings)
       append_rule_result(rule_checks, errors, cf11_cell_type_na(prefix, tissue_types))
 
       { errors: errors, warnings: warnings, valid_checks: rule_checks }
@@ -286,51 +286,66 @@ module Scfair
       }
     end
   
-    # A rule result is { check:, issues: [] }: issues become error items (with examples), so the
-    # failed check is not promoted again with its generic message.
-    def append_rule_result(rule_checks, errors, result)
+    # A rule result is { check:, issues: [], warning_issues: [] }: issues become error items (with
+    # examples), so the failed check is not promoted again with its generic message; warning_issues
+    # become warning items the same way.
+    def append_rule_result(rule_checks, errors, result, warnings: nil)
       rule_checks << result[:check]
       field = result[:check][:field]
-      result[:issues].first(VIOLATION_EXAMPLES_PER_RULE).each { |issue| errors << { field: field, message: issue } }
-      extra = result[:issues].size - VIOLATION_EXAMPLES_PER_RULE
-      errors << { field: field, message: "#{extra} more cell value combination#{'s' if extra > 1} violate this rule" } if extra.positive?
+      append_rule_issues(errors, field, result[:issues])
+      append_rule_issues(warnings, field, Array(result[:warning_issues])) if warnings
     end
 
-    def rule_result(key, issues, applicable: true)
+    def append_rule_issues(items, field, issues)
+      issues.first(VIOLATION_EXAMPLES_PER_RULE).each { |issue| items << { field: field, message: issue } }
+      extra = issues.size - VIOLATION_EXAMPLES_PER_RULE
+      items << { field: field, message: "#{extra} more cell value combination#{'s' if extra > 1} violate this rule" } if extra.positive?
+    end
+
+    def rule_result(key, issues, applicable: true, warning_issues: [])
       field = Rules.cross_field_rule_field(key)
       issues = [] unless applicable
+      warning_issues = [] unless applicable
       check = if !applicable
                 { field: field, status: 'skipped', message: Rules.cross_field_not_applicable_message }
+              elsif issues.any?
+                { field: field, status: 'failed', message: Rules.cross_field_rule_message_for_key(key, :fail) }
+              elsif warning_issues.any?
+                { field: field, status: 'warning', message: Rules.cross_field_rule_message_for_key(key, :warning) }
               else
-                { field: field, status: issues.any? ? 'failed' : 'passed', message: Rules.cross_field_rule_message_for_key(key, issues.any? ? :fail : :pass) }
+                { field: field, status: 'passed', message: Rules.cross_field_rule_message_for_key(key, :pass) }
               end
-      { check: check, issues: issues }
+      { check: check, issues: issues, warning_issues: warning_issues }
     end
 
-    # CF-10: development stage and sex may be "na" only on cell line cells (sex also for
-    # Viridiplantae, Porifera and Ctenophora).
+    # CF-10: development stage may be "na" only on cell line cells (error). Sex "na" outside cell
+    # lines is valid for an organism without an applicable sex phenotype (schema.md: "This applies
+    # to any organism"), which the validator cannot know: it passes for the clades the schema names
+    # (Viridiplantae, Porifera, Ctenophora) and is a warning for any other organism.
     def cf10_na_outside_cell_line(prefix, organism, tissue_types)
       sex_na_allowed = Rules.sex_na_allowed_organism?(organism)
-      fields = { 'development_stage_ontology_term_id' => true, 'sex_ontology_term_id' => !sex_na_allowed }
+      fields = { 'development_stage_ontology_term_id' => :error, 'sex_ontology_term_id' => (sex_na_allowed ? nil : :warning) }
       rows = ObsCombinations.rows_with(@field_values, 'donor_context', 'tissue_type')
-      issues = []
+      found = { error: [], warning: [] }
 
-      fields.each do |field, enforced|
-        next unless enforced
+      fields.each do |field, severity|
+        next unless severity
 
+        allowed_text = severity == :error ? 'is only allowed for cell lines' : 'outside cell lines is only valid for an organism with no applicable sex phenotype'
         if rows && ObsCombinations.columns(@field_values, 'donor_context').include?(field)
           bad = rows.select { |row| row[field] == 'na' && row['tissue_type'] != 'cell line' }
           bad.map { |row| row['tissue_type'] }.uniq.each do |tissue_type|
-            issues << "#{field} is \"na\" for cells with tissue_type \"#{tissue_type}\"; \"na\" is only allowed for cell lines"
+            found[severity] << "#{field} is \"na\" for cells with tissue_type \"#{tissue_type}\"; \"na\" #{allowed_text}"
           end
         elsif !rows && !tissue_types.include?('cell line') && Array(@field_values["#{prefix}#{field}"]).include?('na')
           # Older extracts: only a dataset without any cell line can be judged.
-          issues << "#{field} is \"na\" but no observation has tissue_type \"cell line\""
+          note = severity == :warning ? "; \"na\" #{allowed_text}" : ''
+          found[severity] << "#{field} is \"na\" but no observation has tissue_type \"cell line\"#{note}"
         end
       end
 
       applicable = tissue_types.any? || rows.present?
-      rule_result('CF-10', issues, applicable: applicable)
+      rule_result('CF-10', found[:error], applicable: applicable, warning_issues: found[:warning])
     end
 
     # CF-11: cell type "na" only on cell line cells, and then on all of them.

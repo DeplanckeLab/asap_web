@@ -20,12 +20,12 @@ class ScfairCrossFieldNaScopeTest < TestBaseWithoutFixtures
     result[:valid_checks].find { |c| c[:field] == Scfair::Rules.cross_field_rule_field(key) }[:status]
   end
 
-  def messages(result, key)
+  def messages(result, key, kind: :errors)
     field = Scfair::Rules.cross_field_rule_field(key)
-    result[:errors].select { |e| e[:field] == field }.map { |e| e[:message] }
+    result[kind].select { |e| e[:field] == field }.map { |e| e[:message] }
   end
 
-  test 'CF-10 allows "na" development stage and sex only on cell line cells' do
+  test 'CF-10 allows "na" development stage only on cell line cells, and warns on "na" sex elsewhere' do
     ok = evaluate(donor_rows: [
       ['tissue', 'D1', 'HsapDv:0000095', 'PATO:0000383', 'HANCESTRO:0005', 5],
       ['cell line', 'na', 'na', 'na', 'na', 2]
@@ -37,8 +37,19 @@ class ScfairCrossFieldNaScopeTest < TestBaseWithoutFixtures
       ['cell line', 'na', 'na', 'na', 'na', 2]
     ])
     assert_equal 'failed', status(bad, 'CF-10')
-    assert_equal 2, messages(bad, 'CF-10').size
-    assert(messages(bad, 'CF-10').all? { |m| m.include?('tissue_type "tissue"') })
+    # Development stage "na" is an error; sex "na" may be valid (no sex phenotype): a warning.
+    assert_equal 1, messages(bad, 'CF-10').size
+    assert_includes messages(bad, 'CF-10').first, 'development_stage_ontology_term_id is "na" for cells with tissue_type "tissue"'
+    assert_equal 1, messages(bad, 'CF-10', kind: :warnings).size
+    assert_includes messages(bad, 'CF-10', kind: :warnings).first, 'sex_ontology_term_id is "na" for cells with tissue_type "tissue"'
+  end
+
+  test 'CF-10 sex "na" outside cell lines is a warning, not an error, for other organisms' do
+    result = evaluate(donor_rows: [['tissue', 'D1', 'HsapDv:0000095', 'na', 'HANCESTRO:0005', 5]])
+
+    assert_equal 'warning', status(result, 'CF-10')
+    assert_empty messages(result, 'CF-10')
+    assert_match(/no applicable sex phenotype/, messages(result, 'CF-10', kind: :warnings).first)
   end
 
   test 'CF-10 allows "na" sex outside cell lines for Ctenophora' do
@@ -67,6 +78,10 @@ class ScfairCrossFieldNaScopeTest < TestBaseWithoutFixtures
     })
     assert_equal 'failed', status(no_cell_line, 'CF-10')
     assert_equal 'failed', status(no_cell_line, 'CF-11')
+
+    sex_only = evaluate(extra: { 'obs/tissue_type' => ['tissue'], 'obs/sex_ontology_term_id' => %w[na PATO:0000383] })
+    assert_equal 'warning', status(sex_only, 'CF-10')
+    assert_equal 1, messages(sex_only, 'CF-10', kind: :warnings).size
 
     with_cell_line = evaluate(extra: {
       'obs/development_stage_ontology_term_id' => %w[na HsapDv:0000095],

@@ -6,7 +6,7 @@ class ScfairFixFormFieldGroupsBuilderTest < TestBaseWithoutFixtures
   test 'loads all fix_form field groups from rules.yaml' do
     groups = Scfair::FixFormFieldGroupsBuilder.call
 
-    assert_equal 29, groups.size
+    assert_equal 28, groups.size
     ids = groups.map { |g| g[:id] }
     assert_includes ids, 'assay'
     assert_includes ids, 'schema_version'
@@ -58,18 +58,26 @@ class ScfairFixFormFieldGroupsBuilderTest < TestBaseWithoutFixtures
   test 'builds ensembl auto_fill global attrs without enum values' do
     groups = Scfair::FixFormFieldGroupsBuilder.call
     ensembl_release = groups.find { |g| g[:id] == 'ensembl_release' }
-    ensembl_database = groups.find { |g| g[:id] == 'ensembl_database' }
     ensembl_assembly = groups.find { |g| g[:id] == 'ensembl_assembly' }
 
     assert_equal :auto_fill, ensembl_release[:field_kind]
     assert_equal :ensembl_release, ensembl_release[:auto_from_project]
     refute ensembl_release.key?(:term_valid_values)
 
-    assert_equal :ensembl_database, ensembl_database[:auto_from_project]
-    refute ensembl_database.key?(:term_valid_values)
+    # uns ensembl_database is no longer in the schema: the fix form does not write it.
+    assert_nil groups.find { |g| g[:id] == 'ensembl_database' }
 
     assert_equal :ensembl_assembly, ensembl_assembly[:auto_from_project]
     refute ensembl_assembly.key?(:term_valid_values)
+  end
+
+  test 'offers every perturbation type, environmental included' do
+    groups = Scfair::FixFormFieldGroupsBuilder.call
+    perturbation_types = groups.find { |g| g[:id] == 'perturbation_types' }
+
+    assert_includes perturbation_types[:term_valid_values], 'environmental'
+    assert_equal Scfair::Rules.enum_field_values('perturbation_types').sort,
+                 (perturbation_types[:term_valid_values] - ['no perturbations']).sort
   end
 
   test 'enriches sex with allowed_terms from ontology_fields valid_terms' do
@@ -140,7 +148,7 @@ class ScfairFixFormFieldGroupsBuilderTest < TestBaseWithoutFixtures
   test 'Rules.fix_form_field_groups delegates to builder' do
     groups = Scfair::Rules.fix_form_field_groups
 
-    assert_equal 29, groups.size
+    assert_equal 28, groups.size
     assert groups.first[:id].present?
   end
 

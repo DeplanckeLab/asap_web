@@ -24,7 +24,8 @@ class ScfairRulesValidationMessagesTest < TestBaseWithoutFixtures
 
   test 'cell type banned terms load from ontology_fields in rules.yaml' do
     banned = Scfair::Rules.banned_cell_type_terms
-    assert_equal %w[CL:0000255 CL:0000257 CL:0000548], banned
+    # schema.md excludes only CL:0000255 and CL:0000257 (CL:0000548 animal cell was dropped).
+    assert_equal %w[CL:0000255 CL:0000257], banned
 
     semantic = Scfair::Rules.semantic_rules_for('cell_type_ontology_term_id')
     assert_equal banned, semantic[:forbidden_exact]

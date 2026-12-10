@@ -58,13 +58,29 @@ module Scfair
       end
     end
 
+    # Primary cell culture terms follow the cell_type rules, with the tissue special values of that
+    # branch ("unknown"; "na" is for cell lines only) instead of the cell_type ones.
     def semantic_rules(tissue_type:, organism: nil)
       cfg = Rules.organism_specific_validation_config
       if tissue_type.to_s == cfg[:primary_cell_culture_tissue_type]
-        OntologySemanticRules.rules_for('cell_type_ontology_term_id', organism: organism)
+        rules = OntologySemanticRules.rules_for('cell_type_ontology_term_id', organism: organism)
+        rules && rules.merge(allowed_special_values: special_values(tissue_type: tissue_type))
       else
         OntologySemanticRules.rules_for(FIELD, organism: organism)
       end
+    end
+
+    # Special values a tissue term may take on cells of tissue_type: "unknown" for primary cell
+    # culture (ontology_fields.tissue_ontology_term_id.primary_cell_culture_special_values), none
+    # otherwise (cell lines use Cellosaurus terms, tissue and organoid anatomical terms).
+    def special_values(tissue_type:)
+      return [] unless tissue_type.to_s == Rules.organism_specific_validation_config[:primary_cell_culture_tissue_type]
+
+      primary_cell_culture_special_values
+    end
+
+    def primary_cell_culture_special_values
+      Array(Rules.ontology_field(FIELD)[:primary_cell_culture_special_values]).map(&:to_s)
     end
 
     def first_value(field_values, path)

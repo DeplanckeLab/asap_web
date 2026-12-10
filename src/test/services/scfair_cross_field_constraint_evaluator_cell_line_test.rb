@@ -80,4 +80,24 @@ class ScfairCrossFieldConstraintEvaluatorCellLineTest < TestBaseWithoutFixtures
     assert cf1_error
     assert_includes cf1_error[:message], 'EFO:0008992'
   end
+
+  test 'CF-1 follows the schema suspension_type table' do
+    cf1_status = lambda do |assay, suspension|
+      result = cell_line_result('obs/assay_ontology_term_id' => [assay], 'obs/suspension_type' => [suspension])
+      result[:valid_checks].find { |check| check[:field] == 'cross-field.CF-1-assay-suspension' }[:status]
+    end
+
+    # 10x multiome sits under ATAC-seq (EFO:0007045), not under 10x transcription profiling.
+    assert_equal 'passed', cf1_status.call('EFO:0030059', 'nucleus')
+    assert_equal 'failed', cf1_status.call('EFO:0030059', 'cell')
+    assert_equal 'failed', cf1_status.call('EFO:0008679', 'nucleus')
+    assert_equal 'failed', cf1_status.call('EFO:0008877', 'nucleus')
+
+    map = Scfair::Rules.assay_suspension_type_map
+    assert_equal %w[na], map['EFO:0920105']
+    assert_equal %w[na], map['EFO:0009918']
+    # The first matching ancestor wins: every spatial root comes before the other assay families.
+    assert_equal %w[EFO:0008994 EFO:0920105 EFO:0009918], Scfair::Rules.assay_ancestor_terms.first(3)
+    %w[EFO:0010010 EFO:0009919 EFO:0008953].each { |term| assert_includes Scfair::Rules.assay_ancestor_terms, term }
+  end
 end

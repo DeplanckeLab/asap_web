@@ -62,6 +62,7 @@ module Scfair
 
       if perturb_present
         validate_perturbation_type_values(errors, valid_checks)
+        validate_genetic_type_source(errors, valid_checks, genetic_present:)
       end
 
       { errors: errors, valid_checks: valid_checks }
@@ -144,8 +145,9 @@ module Scfair
     end
 
     # schema.md: values are "na" or CHEBI chemicals, UniProt proteins (anti-uniprot for
-    # antibodies), EFO diet (EFO:0002755 or descendant) or temperature (EFO:0001702), plus PECO
-    # for plants (validate_plant_condition_terms). "No other values MUST be present."
+    # antibodies), EFO diet (EFO:0002755 or descendant, or EFO:0002756 fasting) or temperature
+    # (EFO:0001702), plus PECO for plants (validate_plant_condition_terms). "No other values MUST
+    # be present."
     def validate_condition_terms(errors, valid_checks, id_values)
       check_field = "#{CHECK_PREFIX}.terms"
       issues = []
@@ -191,7 +193,8 @@ module Scfair
       when :diet, :temperature, :plant
         nil
       when :efo_other
-        "#{term}: EFO terms must be diet (#{@term_rules[:diet_root]} or a descendant) or temperature (#{@term_rules[:temperature_term]})"
+        diet_terms = @term_rules[:diet_terms].map { |diet_term| ", #{diet_term}" }.join
+        "#{term}: EFO terms must be diet (#{@term_rules[:diet_root]} or a descendant#{diet_terms}) or temperature (#{@term_rules[:temperature_term]})"
       else
         "#{term}: not a CHEBI, UniProt, EFO diet/temperature or PECO term"
       end
@@ -208,7 +211,8 @@ module Scfair
         elsif term == @term_rules[:temperature_term]
           :temperature
         elsif prefix == @term_rules[:efo_prefix]
-          diet = term == @term_rules[:diet_root] || @resolver.descendant_of?(term, @term_rules[:diet_root])
+          diet = term == @term_rules[:diet_root] || @term_rules[:diet_terms].include?(term) ||
+                 @resolver.descendant_of?(term, @term_rules[:diet_root])
           diet ? :diet : :efo_other
         elsif Rules.ontology_term_matches_prefixes?(term, Rules.organism_plant_experimental_condition_prefixes)
           :plant
@@ -219,9 +223,10 @@ module Scfair
     end
 
     # schema.md perturbation_types: the set of types present in the observation, derived from its
-    # condition terms (CHEBI -> chemical, EFO diet -> diet, UniProt -> protein, EFO:0001702 ->
-    # temperature). "genetic" comes from genetic_perturbation_id (perturb extension check) and
-    # PECO terms from validate_plant_condition_terms; both are allowed here, not required.
+    # condition terms (CHEBI -> chemical, EFO diet or fasting -> diet, UniProt -> protein,
+    # EFO:0001702 -> temperature). "genetic" comes from genetic_perturbation_id (required by the
+    # perturb extension check, forbidden elsewhere by validate_genetic_type_source) and PECO terms
+    # from validate_plant_condition_terms; both are allowed here, not required.
     def validate_perturbation_type_derivation(errors, valid_checks, id_values)
       check_field = "#{CHECK_PREFIX}.perturbation_type_derivation"
       rows = condition_rows(@rules[:perturbation_types_field])
@@ -246,6 +251,8 @@ module Scfair
 
     TYPE_BY_FAMILY = { chemical: 'chemical', diet: 'diet', protein: 'protein', temperature: 'temperature' }.freeze
     GENETIC_TYPE = 'genetic'
+    # schema.md experimental_condition: "anti-uniprot:" terms (antibodies) have names prefixed "anti-".
+    ANTIBODY_PREFIX = 'anti-'
 
     def required_types(terms)
       terms.filter_map { |term| TYPE_BY_FAMILY[condition_term_family(term)] }.uniq
@@ -288,19 +295,27 @@ module Scfair
       missing.empty? ? [] : ["no observation lists #{missing.join(', ')}"]
     end
 
+    # schema.md experimental_condition: "na" when the ID is "na"; otherwise one human-readable name
+    # per term in the same order, the name of an antibody prefixed with "anti-". Per observation
+    # (extract combinations): the "na" pairing, the number of names, the "anti-" prefix of
+    # anti-uniprot terms, and the name of each term found in the ASAP ontology database (EFO, PECO;
+    # ChEBI and UniProt names are not loaded, so those labels are not compared).
     def validate_label_values(errors, valid_checks, label_present:)
       return unless label_present
 
       check_field = "#{CHECK_PREFIX}.label_values"
       mismatches = []
+      label_issues = []
       rows = condition_rows(@rules[:label_field])
       if rows
         rows.each do |row|
           id_value = row[@rules[:id_field]]
           label_value = row[@rules[:label_field]]
-          next unless id_value == @na_value && label_value != @na_value
-
-          mismatches << "id=#{id_value} label=#{label_value.inspect}"
+          if id_value == @na_value
+            mismatches << "id=#{id_value} label=#{label_value.inspect}" if label_value != @na_value
+          elsif id_value.present?
+            label_issues.concat(condition_label_issues(id_value, label_value.to_s))
+          end
         end
       else
         # No per-cell pairing (older extract): only the dataset-level consequence is checkable.
@@ -311,16 +326,94 @@ module Scfair
         end
       end
       mismatches.uniq!
+      label_issues.uniq!
 
-      if mismatches.any?
-        sample = mismatches.first(3).join('; ')
-        message = "#{@rules[:label_field]} MUST be \"#{@na_value}\" when #{@rules[:id_field]} is \"#{@na_value}\" (found: #{sample})"
-        record_failure(errors, valid_checks, check_field:, message:)
+      if mismatches.any? || label_issues.any?
+        messages = []
+        if mismatches.any?
+          sample = mismatches.first(3).join('; ')
+          messages << "#{@rules[:label_field]} MUST be \"#{@na_value}\" when #{@rules[:id_field]} is \"#{@na_value}\" (found: #{sample})"
+        end
+        if label_issues.any?
+          sample = label_issues.first(3).join('; ')
+          more = label_issues.size > 3 ? " (and #{label_issues.size - 3} more)" : ''
+          messages << "#{@rules[:label_field]} MUST hold the name of each #{@rules[:id_field]} term in the same order: #{sample}#{more}"
+        end
+        record_failure(errors, valid_checks, check_field:, message: messages.join('; '))
       else
         valid_checks << {
           field: check_field,
           status: 'passed',
           message: "#{@rules[:label_field]} matches \"#{@na_value}\" where required"
+        }
+      end
+    end
+
+    def condition_label_issues(id_value, label_value)
+      terms = split_multi(id_value)
+      labels = split_multi(label_value)
+      if labels.size != terms.size
+        return ["#{id_value.inspect} has #{terms.size} #{'term'.pluralize(terms.size)} but #{label_value.inspect} has #{labels.size} #{'name'.pluralize(labels.size)}"]
+      end
+
+      terms.zip(labels).filter_map do |term, label|
+        next "#{term}: a name is required, got #{label.inspect}" if label == @na_value
+
+        if term.start_with?(ANTIBODY_PREFIX)
+          next if label.start_with?(ANTIBODY_PREFIX)
+
+          next "#{term}: the antibody name MUST start with \"#{ANTIBODY_PREFIX}\" (got #{label.inspect})"
+        end
+
+        expected = condition_term_name(term)
+        next if expected.nil? || expected == label
+
+        "#{term}: expected #{expected.inspect}, got #{label.inspect}"
+      end
+    end
+
+    # Name of term in the ASAP ontology database, or nil when the term is not loaded.
+    def condition_term_name(term)
+      @term_name_cache ||= {}
+      return @term_name_cache[term] if @term_name_cache.key?(term)
+
+      @term_name_cache[term] = CellOntologyTerm.active_original_by_identifier(term)&.name&.to_s
+    end
+
+    # schema.md perturbation_types: "genetic" is added when genetic_perturbation_id is present and
+    # not "na"; it therefore MUST NOT appear on an observation whose genetic_perturbation_id is "na",
+    # nor anywhere when the column is absent. (The perturb extension check requires it on the other
+    # observations.)
+    def validate_genetic_type_source(errors, valid_checks, genetic_present:)
+      check_field = "#{CHECK_PREFIX}.genetic_type"
+      genetic_field = @rules[:genetic_perturbation_id_field]
+      types_field = @rules[:perturbation_types_field]
+      has_genetic = ->(value) { split_multi(value.to_s).include?(GENETIC_TYPE) }
+
+      issues = if !genetic_present
+                 bad = values_for_obs(types_field).select(&has_genetic)
+                 bad.any? ? ["#{genetic_field} is absent but #{types_field} contains \"#{GENETIC_TYPE}\" (found: #{bad.first(3).map(&:inspect).join(', ')})"] : []
+               else
+                 rows = ObsCombinations.rows_with(@field_values, 'genetic_perturbation', genetic_field, types_field)
+                 unless rows
+                   valid_checks << skip_check(check_field, "Per-observation #{genetic_field}/#{types_field} pairing not available in the extract")
+                   return
+                 end
+
+                 bad = rows.select { |row| row[genetic_field].to_s == @na_value && has_genetic.call(row[types_field]) }
+                 bad.map { |row| row[types_field].to_s }.uniq.first(3).map do |types|
+                   "#{genetic_field}=\"#{@na_value}\" with #{types.inspect}"
+                 end
+               end
+
+      if issues.any?
+        message = "#{types_field} MUST NOT contain \"#{GENETIC_TYPE}\" unless the observation's #{genetic_field} is present and not \"#{@na_value}\": #{issues.join('; ')}"
+        record_failure(errors, valid_checks, check_field:, message:)
+      else
+        valid_checks << {
+          field: check_field,
+          status: 'passed',
+          message: "#{types_field} contains \"#{GENETIC_TYPE}\" only for genetically perturbed observations"
         }
       end
     end

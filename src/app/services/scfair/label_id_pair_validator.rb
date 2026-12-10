@@ -118,8 +118,11 @@ module Scfair
       result(status: 'failed', message: message, errors: [{ field: @check_field, message: message }])
     end
 
+    # The tissue of primary cell culture cells may be "unknown" (labelled "unknown"); whether
+    # "unknown" is allowed for the cells carrying it is checked by the format and semantic checks.
     def special_value?(value)
-      @allowed_special_values.include?(value.to_s)
+      @allowed_special_values.include?(value.to_s) ||
+        (TissueOntologyValidation.field?(@id_field) && TissueOntologyValidation.primary_cell_culture_special_values.include?(value.to_s))
     end
 
     def result(status:, message:, errors:)

@@ -19,8 +19,8 @@ module Scfair
         next if values.empty?
 
         issues = 0
-        term_checks(path, values, prefixes).each do |term, term_prefixes|
-          next if special_value?(path, term)
+        term_checks(path, values, prefixes).each do |term, term_prefixes, term_specials|
+          next if special_value?(path, term) || term_specials.include?(term)
 
           unless Rules.valid_ontology_term_identifier_format?(term, field_name(path))
             errors << CheckResult.ontology_format(
@@ -77,11 +77,12 @@ module Scfair
       specials.include?(term)
     end
 
-    # [term, allowed prefixes] pairs. Tissue prefixes depend on the tissue_type of the cells
-    # carrying each term (UBERON for tissue, CVCL for cell line, CL for primary cell culture).
+    # [term, allowed prefixes, extra special values] triples. Tissue prefixes depend on the
+    # tissue_type of the cells carrying each term (UBERON for tissue, CVCL for cell line, CL for
+    # primary cell culture, which also allows "unknown").
     def term_checks(path, values, default_prefixes)
       unless TissueOntologyValidation.field?(field_name(path))
-        return values.flat_map { |value| Rules.split_multi_value(value) }.uniq.map { |term| [term, default_prefixes] }
+        return values.flat_map { |value| Rules.split_multi_value(value) }.uniq.map { |term| [term, default_prefixes, []] }
       end
 
       TissueOntologyValidation.tissue_terms_by_type(@field_values, @format).flat_map do |tissue_type, terms|
@@ -90,7 +91,8 @@ module Scfair
           organism: @organism_term_id,
           default_prefixes: default_prefixes
         )
-        terms.map { |term| [term, prefixes] }
+        specials = TissueOntologyValidation.special_values(tissue_type: tissue_type)
+        terms.map { |term| [term, prefixes, specials] }
       end.uniq
     end
   end

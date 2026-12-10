@@ -79,4 +79,20 @@ class ScfairExtractOntologyFormatValidatorTest < TestBaseWithoutFixtures
 
     assert result[:errors].any? { |entry| entry[:code] == 'unexpected_prefix' }
   end
+
+  test 'tissue "unknown" passes the format check only for primary cell culture' do
+    format_result = lambda do |tissue_type|
+      Scfair::ExtractOntologyFormatValidator.new(
+        field_values: {
+          'obs/tissue_type' => [tissue_type],
+          'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+          'obs/tissue_ontology_term_id' => ['unknown']
+        },
+        format: 'h5ad'
+      ).call
+    end
+
+    assert_empty format_result.call('primary cell culture')[:errors]
+    assert format_result.call('tissue')[:errors].any? { |entry| entry[:field] == 'obs/tissue_ontology_term_id' }
+  end
 end

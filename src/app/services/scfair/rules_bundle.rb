@@ -439,6 +439,7 @@ module Scfair
         uniprot_accession_pattern: Regexp.new(raw[:uniprot_accession_pattern].to_s),
         efo_prefix: raw[:efo_prefix].to_s,
         diet_root: raw[:diet_root].to_s,
+        diet_terms: Array(raw[:diet_terms]).map(&:to_s).freeze,
         temperature_term: raw[:temperature_term].to_s,
         chemical_forbidden_exact: Array(raw[:chemical_forbidden_exact]).map(&:to_s).freeze,
         chemical_forbidden_branches: Array(raw[:chemical_forbidden_branches]).map(&:to_s).freeze
@@ -807,6 +808,24 @@ module Scfair
       nil
     end
 
+    # Keys of mapping (NCBITaxon:<id> => value) that apply to organism: the taxon itself and every
+    # ancestor key, most specific first (exact mode: the taxon itself only).
+    def organism_mapping_keys_for(mapping, organism)
+      organism = organism.to_s.strip
+      return [] if organism.empty?
+      return (mapping.key?(organism) ? [organism] : []) if organism_taxon_match == 'exact'
+
+      tax_id = organism[/\ANCBITaxon:(\d+)\z/, 1]
+      return (mapping.key?(organism) ? [organism] : []) unless tax_id
+
+      keys = ::NcbiTaxonomyLineageResolver.shared.self_and_ancestors(tax_id).filter_map do |ancestor_id|
+        key = "NCBITaxon:#{ancestor_id}"
+        key if mapping.key?(key)
+      end
+      keys.unshift(organism) if mapping.key?(organism) && !keys.include?(organism)
+      keys.uniq
+    end
+
     def organism_dev_stage_mapping
       raw = data.dig(:cross_field, :organism_dev_stage_mapping) || {}
       raw.each_with_object({}) { |(org, prefix), h| h[org.to_s] = prefix.to_s }.freeze
@@ -822,18 +841,19 @@ module Scfair
       Array(data.dig(:cross_field, :organism_dev_stage_default_prefixes) || %w[UBERON]).map(&:to_s).freeze
     end
 
-    # Allowed development stage prefixes for organism: default (UBERON) plus the mapped clade prefix;
-    # the mapped prefix only for clades in organism_dev_stage_replaces_default (Viridiplantae -> PO);
-    # the default only for unmapped organisms.
+    # Allowed development stage prefixes for organism: default (UBERON) plus the prefix of every
+    # mapped key that applies to it (species and clade, e.g. DpseDv and FBdv for Drosophila
+    # pseudoobscura); the mapped prefixes only when one of those keys is in
+    # organism_dev_stage_replaces_default (Viridiplantae -> PO); the default only for unmapped organisms.
     def organism_dev_stage_prefixes_for(organism)
-      key = organism_mapping_key_for(organism_dev_stage_mapping, organism)
-      return organism_dev_stage_default_prefixes unless key
+      keys = organism_mapping_keys_for(organism_dev_stage_mapping, organism)
+      return organism_dev_stage_default_prefixes if keys.empty?
 
-      mapped = organism_dev_stage_mapping[key]
+      mapped = keys.map { |key| organism_dev_stage_mapping[key] }.uniq
       replaces = Array(data.dig(:cross_field, :organism_dev_stage_replaces_default)).map(&:to_s)
-      return [mapped].freeze if replaces.include?(key)
+      return mapped.freeze if keys.intersect?(replaces)
 
-      (organism_dev_stage_default_prefixes + [mapped]).uniq.freeze
+      (organism_dev_stage_default_prefixes + mapped).uniq.freeze
     end
 
     def organism_cell_type_mapping

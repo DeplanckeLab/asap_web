@@ -82,4 +82,94 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     missing = validate(%w[CHEBI:16412 na], types: ['no perturbations'])
     assert_match(/no observation lists chemical/, check(missing, 'perturbation_type_derivation')[:message])
   end
+
+  test 'accepts EFO:0002756 fasting as a diet term that requires "diet"' do
+    ok = validate(%w[EFO:0002756 na], rows: [['EFO:0002756', 'fasting', 'diet', 4], ['na', 'na', 'no perturbations', 2]])
+    assert_equal 'passed', check(ok, 'terms')[:status], ok[:errors].inspect
+    assert_equal 'passed', check(ok, 'perturbation_type_derivation')[:status], ok[:errors].inspect
+
+    missing = validate(%w[EFO:0002756], rows: [['EFO:0002756', 'fasting', 'no perturbations', 4]])
+    assert_equal 'failed', check(missing, 'perturbation_type_derivation')[:status]
+  end
+
+  # Names of the terms loaded in ASAP; CHEBI and UniProt terms are not loaded (nil).
+  NAMES = { 'EFO:0002757' => 'high fat diet', 'EFO:0001702' => 'temperature' }.freeze
+
+  def validate_labels(rows)
+    lookup = ->(identifier) { NAMES.key?(identifier) ? Struct.new(:name).new(NAMES[identifier]) : nil }
+    CellOntologyTerm.stub(:active_original_by_identifier, lookup) do
+      validate(rows.map(&:first).uniq, rows: rows)
+    end
+  end
+
+  test 'experimental_condition labels name each term in the same order' do
+    ok = validate_labels([
+      ['CHEBI:16412 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112',
+       'lipopolysaccharide || high fat diet || anti-CD180_HUMAN || IL4_HUMAN', 'chemical || diet || protein', 3],
+      ['na', 'na', 'no perturbations', 2]
+    ])
+    assert_equal 'passed', check(ok, 'label_values')[:status], ok[:errors].inspect
+
+    bad = validate_labels([
+      ['CHEBI:16412 || EFO:0002757', 'lipopolysaccharide', 'chemical || diet', 1],
+      ['anti-uniprot:Q99467', 'CD180_HUMAN', 'protein', 1],
+      ['EFO:0001702', 'heat', 'temperature', 1],
+      ['CHEBI:16412', 'na', 'chemical', 1]
+    ])
+    message = check(bad, 'label_values')[:message]
+    assert_equal 'failed', check(bad, 'label_values')[:status]
+    assert_includes message, 'has 2 terms but "lipopolysaccharide" has 1 name'
+    assert_includes message, 'anti-uniprot:Q99467: the antibody name MUST start with "anti-"'
+    assert_includes message, 'EFO:0001702: expected "temperature", got "heat"'
+    assert_includes message, '(and 1 more)'
+  end
+
+  GENETIC_COLUMNS = %w[genetic_perturbation_id genetic_perturbation_strategy perturbation_types].freeze
+
+  def validate_genetic(types:, genetic_rows: nil)
+    columns = COLUMNS + (genetic_rows ? %w[genetic_perturbation_id genetic_perturbation_strategy] : [])
+    values = {
+      Scfair::Rules.metadata_column_list_key('obs') => columns,
+      'obs/experimental_condition_ontology_term_id' => %w[CHEBI:16412 na],
+      'obs/experimental_condition' => %w[lipopolysaccharide na],
+      'obs/perturbation_types' => types
+    }
+    values[KEY] = { 'genetic_perturbation' => { 'columns' => GENETIC_COLUMNS, 'rows' => genetic_rows } } if genetic_rows
+    Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+      Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+    end
+  end
+
+  test '"genetic" requires a genetic_perturbation_id that is not "na" on the same observation' do
+    absent = validate_genetic(types: ['chemical || genetic', 'no perturbations'])
+    assert_equal 'failed', check(absent, 'genetic_type')[:status]
+    assert_includes check(absent, 'genetic_type')[:message], 'genetic_perturbation_id is absent'
+
+    ok = validate_genetic(types: ['chemical || genetic', 'genetic', 'no perturbations'], genetic_rows: [
+      ['P1', 'CRISPR knockout screen', 'chemical || genetic', 3],
+      ['P1', 'CRISPR knockout screen', 'genetic', 2],
+      ['na', 'no perturbations', 'no perturbations', 1]
+    ])
+    assert_equal 'passed', check(ok, 'genetic_type')[:status], ok[:errors].inspect
+
+    na_genetic = validate_genetic(types: ['genetic', 'no perturbations'], genetic_rows: [
+      ['P1', 'CRISPR knockout screen', 'genetic', 2],
+      ['na', 'no perturbations', 'genetic', 1]
+    ])
+    assert_equal 'failed', check(na_genetic, 'genetic_type')[:status]
+    assert_includes check(na_genetic, 'genetic_type')[:message], 'genetic_perturbation_id="na" with "genetic"'
+
+    # Column present but no per-cell pairing (older extract): not checkable.
+    values = {
+      Scfair::Rules.metadata_column_list_key('obs') => COLUMNS + %w[genetic_perturbation_id],
+      'obs/experimental_condition_ontology_term_id' => %w[CHEBI:16412],
+      'obs/experimental_condition' => %w[lipopolysaccharide],
+      'obs/genetic_perturbation_id' => %w[P1 na],
+      'obs/perturbation_types' => ['chemical || genetic']
+    }
+    no_pairing = Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+      Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+    end
+    assert_equal 'skipped', check(no_pairing, 'genetic_type')[:status]
+  end
 end

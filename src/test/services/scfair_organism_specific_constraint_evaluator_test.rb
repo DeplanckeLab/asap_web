@@ -198,4 +198,57 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
     sex = result[:valid_checks].find { |check| check[:field] == "#{CHECK}.sex" }
     assert_equal 'passed', sex[:status]
   end
+
+  def ethnicity_check(field_values)
+    result = Scfair::OrganismSpecificConstraintEvaluator.new(
+      field_values: { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'] }.merge(field_values),
+      format: 'h5ad'
+    ).call
+    result[:valid_checks].find { |check| check[:field] == "#{CHECK}.ethnicity" }
+  end
+
+  test 'rejects human ethnicity "na" on any cell that is not a cell line' do
+    donor_columns = %w[tissue_type donor_id development_stage_ontology_term_id sex_ontology_term_id self_reported_ethnicity_ontology_term_id]
+    rows = [
+      ['tissue', 'D1', 'HsapDv:0000095', 'PATO:0000383', 'HANCESTRO:0005', 5],
+      ['tissue', 'D2', 'HsapDv:0000095', 'PATO:0000383', 'na', 2],
+      ['cell line', 'na', 'na', 'na', 'na', 3]
+    ]
+    per_cell = ethnicity_check(
+      'obs/tissue_type' => ['tissue', 'cell line'],
+      'obs/self_reported_ethnicity_ontology_term_id' => %w[HANCESTRO:0005 na],
+      Scfair::ObsCombinations::KEY => { 'donor_context' => { 'columns' => donor_columns, 'rows' => rows } }
+    )
+    assert_equal 'failed', per_cell[:status]
+
+    cell_line_only_na = ethnicity_check(
+      'obs/tissue_type' => ['tissue', 'cell line'],
+      'obs/self_reported_ethnicity_ontology_term_id' => %w[HANCESTRO:0005 na],
+      Scfair::ObsCombinations::KEY => { 'donor_context' => { 'columns' => donor_columns, 'rows' => [rows[0], rows[2]] } }
+    )
+    assert_equal 'passed', cell_line_only_na[:status]
+
+    # Without combinations: "na" next to other values fails when no observation is a cell line.
+    no_cell_line = ethnicity_check('obs/tissue_type' => ['tissue'], 'obs/self_reported_ethnicity_ontology_term_id' => %w[HANCESTRO:0005 na])
+    assert_equal 'failed', no_cell_line[:status]
+    with_cell_line = ethnicity_check('obs/tissue_type' => ['tissue', 'cell line'], 'obs/self_reported_ethnicity_ontology_term_id' => %w[HANCESTRO:0005 na])
+    assert_equal 'passed', with_cell_line[:status]
+  end
+
+  test 'primary cell culture tissue may be "unknown" but not "na"' do
+    check = lambda do |value|
+      result = Scfair::OrganismSpecificConstraintEvaluator.new(
+        field_values: {
+          'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+          'obs/tissue_type' => ['primary cell culture'],
+          'obs/tissue_ontology_term_id' => [value]
+        },
+        format: 'h5ad'
+      ).call
+      result[:valid_checks].find { |entry| entry[:field] == "#{CHECK}.tissue" }[:status]
+    end
+
+    assert_equal 'passed', check.call('unknown')
+    assert_equal 'failed', check.call('na')
+  end
 end

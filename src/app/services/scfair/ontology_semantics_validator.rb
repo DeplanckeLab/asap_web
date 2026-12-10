@@ -44,10 +44,17 @@ module Scfair
           end
         end
 
+        standalone_failures = standalone_term_failures(@field_values[path], rules[:standalone_terms])
+        standalone_failures.each do |failure|
+          @errors << { field: "ontology.semantics.#{field_name}.allowed_terms", message: failure }
+          allowed_check_failed = true
+        end
+
         term_checks = semantic_term_checks(field_name, values, rules)
         existence_seen = Set.new
         term_checks.each do |identifier, term_rules|
-          next if special_value?(identifier, allowed_specials)
+          # Tissue terms of primary cell culture cells carry their own special values ("unknown").
+          next if special_value?(identifier, allowed_specials) || special_value?(identifier, term_rules[:allowed_special_values])
 
           existence_check_tested = true
           first_seen = existence_seen.add?(identifier)
@@ -238,6 +245,23 @@ module Scfair
 
         %("#{raw}": #{issues.join('; ')})
       end
+    end
+
+    # Terms valid only as the whole value (semantic_rules.<field>.standalone_terms, e.g. disease
+    # PATO:0000461 normal): one message per value that combines such a term with others.
+    def standalone_term_failures(raw_values, standalone_terms)
+      standalone = Array(standalone_terms).map(&:to_s)
+      return [] if standalone.empty?
+
+      Array(raw_values).filter_map do |raw|
+        parts = Rules.split_multi_value(raw)
+        next if parts.size <= 1
+
+        found = parts & standalone
+        next if found.empty?
+
+        %(#{found.join(', ')} must be the only term of the value, not combined with other terms ("#{raw}"))
+      end.uniq
     end
 
     def special_value?(v, allowed_specials = nil)

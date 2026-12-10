@@ -98,6 +98,15 @@ multi_value_fields:
       layer: obs
       paired_id: self_reported_ethnicity_ontology_term_id
       sorted: true
+    # Observations pooling individuals of different sexes (schema.md sex_ontology_term_id).
+    sex_ontology_term_id:
+      layer: obs
+      paired_label: sex
+      sorted: true
+    sex:
+      layer: obs
+      paired_id: sex_ontology_term_id
+      sorted: true
     genetic_perturbation_id:
       layer: obs
       extension: perturb
@@ -472,13 +481,20 @@ experimental_condition_rules:
   # values MUST be present"). PECO (plants) is configured under cross_field.organism_plant_*.
   # ChEBI is not loaded as an ontology in ASAP: CHEBI terms are checked for format and the
   # forbidden list only (branches when the term's lineage is known), not for existence.
+  # The experimental_condition labels are checked per observation (ExperimentalConditionValidator):
+  # one label per term in the same order, "anti-" before the label of an anti-uniprot term, and the
+  # term name for terms found in the ASAP ontology database (EFO, PECO; CHEBI and UniProt names are
+  # not loaded and are not compared).
   terms:
     chemical_prefix: CHEBI
     protein_prefixes: [uniprot, anti-uniprot]
     # UniProt accession (https://www.uniprot.org/help/accession_numbers), optional isoform suffix.
     uniprot_accession_pattern: '\A(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-[0-9]+)?\z'
     efo_prefix: EFO
+    # Diet: EFO:0002755 (diet) or a descendant, or EFO:0002756 (fasting), which EFO places under
+    # GO:0007610 behavior, not under diet.
     diet_root: EFO:0002755
+    diet_terms: [EFO:0002756]
     temperature_term: EFO:0001702
     chemical_forbidden_exact:
       - CHEBI:23367
@@ -550,14 +566,17 @@ ontology_fields:
     special_values: [unknown, na]
     format_example: CL:0000540
     # schema.md cell_type_ontology_term_id: the only banned CL terms (other basic-term bans
-    # were removed in 7.1.0, see Appendix A).
+    # were removed in 7.1.0, see Appendix A; CL:0000548 animal cell is no longer excluded).
+    # WBbt:0006803 (C. elegans): semantic_rules.cell_type_ontology_term_id organism_overrides.
     banned_terms:
       - CL:0000255
       - CL:0000257
-      - CL:0000548
   development_stage_ontology_term_id:
     # Which prefix is allowed for which organism: cross_field.organism_dev_stage_mapping.
-    prefixes: [HsapDv, MmusDv, WBls, ZFS, FBdv, XAO, CTENO, PO, UBERON]
+    # Appendix B.1: the clade stage ontologies plus Uberon's 21 species life-stage ontologies.
+    prefixes: [HsapDv, MmusDv, WBls, ZFS, FBdv, XAO, CTENO, CEPH, PORO, PO, UBERON,
+               AcarDv, BtauDv, CfamDv, ChirDv, CporDv, DpseDv, DsimDv, EcabDv, FcatDv, GgalDv, GgorDv,
+               MdomDv, MmulDv, OanaDv, OariDv, OcunDv, PpanDv, PtroDv, RnorDv, SscrDv, SsalDv]
     special_values: [unknown, na]
     format_example: HsapDv:0000095
   disease_ontology_term_id:
@@ -567,9 +586,11 @@ ontology_fields:
     format_example: MONDO:0000001
   sex_ontology_term_id:
     prefixes: [PATO]
-    # Both are valid schema tokens; CF-2b forces "na" when tissue_type is cell line.
+    # Both are valid schema tokens: "na" for a cell line (CF-2b) or an organism with no applicable
+    # sex phenotype (CF-10), "unknown" for a sex that was not recorded.
     # Free-choice UI offers "unknown" (see fix_form.field_groups sex + cell_line_forced_fields).
-    # Allowed PATO set matches scFAIR 7.1.0 schema.md (no intersex).
+    # Allowed PATO set matches scFAIR 7.1.0 schema.md (no intersex); pooled values are sorted
+    # (semantic_rules.sex_ontology_term_id.sorted_multi).
     special_values: [unknown, na]
     format_example: PATO:0000384
     valid_terms:
@@ -580,6 +601,9 @@ ontology_fields:
     # Which prefix is allowed for which organism: cross_field.organism_tissue_prefixes.
     prefixes: [UBERON, CVCL, WBbt, ZFA, FBbt, XAO, CEPH, CTENO, PORO, HAO, PO]
     special_values: []
+    # Observations whose tissue_type is "primary cell culture" follow the cell_type rules, so their
+    # tissue MAY be "unknown" ("na" is for cell lines only). TissueOntologyValidation.special_values.
+    primary_cell_culture_special_values: [unknown]
     format_example: UBERON:0002048
   self_reported_ethnicity_ontology_term_id:
     prefixes: [HANCESTRO, AfPO]
@@ -878,8 +902,17 @@ atac_extension:
 # cross-reference and are validated against their own root instead.
 semantic_rules:
   assay_ontology_term_id:
-    any_roots: [EFO:0002772, EFO:0010183]
-    forbidden_exact: [EFO:0010961]
+    # schema.md assay_ontology_term_id: a descendant of EFO:0002772 (assay by molecule), EFO:0010183
+    # (single cell library construction) or EFO:0920105 (spatial molecular profiling assay, e.g.
+    # Xenium EFO:0920126, which EFO places under neither of the first two).
+    any_roots: [EFO:0002772, EFO:0010183, EFO:0920105]
+    # EFO:0010961 (Visium Spatial Gene Expression) is excluded while its descendants are allowed, and
+    # EFO:0022858 (Visium CytAssist Spatial Gene Expression V2): a Visium spot-based assay MUST be
+    # the slide-specific term (schema_spatial.md Scope).
+    forbidden_exact: [EFO:0010961, EFO:0022858]
+    # Mass-spectrometry (EFO:0920114 MS-spatial) and region-of-interest (EFO:0920109 GeoMx) spatial
+    # assays, and their descendants, are out of scope of this schema version.
+    forbidden_branches: [EFO:0920114, EFO:0920109]
   cell_type_ontology_term_id:
     any_roots: [CL:0000000]
     allowed_special_values: [na, unknown]
@@ -888,16 +921,73 @@ semantic_rules:
       # Viridiplantae: no CL fallback; descendant of PO:0009002 (plant cell).
       NCBITaxon:33090:
         any_roots: [PO:0009002]
+      # Caenorhabditis elegans: WBbt:0006803 (Nucleus) and its descendants MUST NOT be used.
+      NCBITaxon:6239:
+        forbidden_branches: [WBbt:0006803]
   development_stage_ontology_term_id:
+    # schema.md development_stage_ontology_term_id (Metazoa): a descendant of UBERON:0000105 (life
+    # cycle stage), excluding UBERON:0000071 (death stage) and ZFS:0000000 (unknown: "unknown" MUST be
+    # used instead); or, for an organism with a taxon-specific validation root (the organism_overrides
+    # below), a term allowed by that root. The roots are alternatives: extra_roots keep UBERON:0000105.
     any_roots: [UBERON:0000105]
+    forbidden_branches: [UBERON:0000071]
+    forbidden_exact: [ZFS:0000000]
     allowed_special_values: [na, unknown]
     sorted_multi: true
     organism_overrides:
+      # Homo sapiens: descendants of HsapDv:0000000 (life cycle stage).
+      NCBITaxon:9606:
+        extra_roots: [HsapDv:0000000]
+      # Mus musculus: descendants of MmusDv:0000000 (life cycle stage).
+      NCBITaxon:10090:
+        extra_roots: [MmusDv:0000000]
+      # Danio rerio: descendants of ZFS:0100000 (zebrafish stage); ZFS:0000000 stays excluded.
+      NCBITaxon:7955:
+        extra_roots: [ZFS:0100000]
+      # Diptera: descendants of FBdv:00007014 (adult age in days) or FBdv:00005259 (developmental
+      # stage), excluding FBdv:00007012 (life stage). An override replaces forbidden_exact, so the
+      # default ZFS:0000000 is repeated.
+      NCBITaxon:7147:
+        extra_roots: [FBdv:00007014, FBdv:00005259]
+        forbidden_exact: [FBdv:00007012, ZFS:0000000]
+      # Caenorhabditis elegans: WBls:0000669 (unfertilized egg Ce) itself, or descendants of
+      # WBls:0000803 (C. elegans life stage occurring during embryogenesis) or WBls:0000804
+      # (C. elegans life stage occurring post embryogenesis).
+      NCBITaxon:6239:
+        extra_roots: [WBls:0000803, WBls:0000804]
+        allowed_exact: [WBls:0000669]
       # Viridiplantae: PO replaces UBERON; descendant of PO:0009012 (plant structure development stage).
       NCBITaxon:33090:
         any_roots: [PO:0009012]
   tissue_ontology_term_id:
     any_roots: [UBERON:0001062]
+    # schema.md tissue_ontology_term_id, "organoid"/"tissue" branch: terms that MUST NOT be used (cells,
+    # sub-cellular components, whole organisms of a given sex, placeholders). Branches include their
+    # descendants: CL:0000000 (cell) and the cross-referenced FBbt:00007002, ZFA:0009000 and
+    # WBbt:0004017 (cell); WBbt:0006803 (Nucleus); HAO:0000013 (cell), HAO:0000014 (cell component).
+    # Exact terms: WBbt:0007849 (hermaphrodite), WBbt:0007850 (male), WBbt:0008595 (female),
+    # ZFA:0001093 (unspecified).
+    # UBERON:0003100 (female organism), UBERON:0003101 (male organism) and UBERON:0007197
+    # (hermaphroditic organism) are excluded "and their descendants", but the ASAP lineage also
+    # follows part_of, under which ovary, testis or uterus descend from them: they are excluded as
+    # exact terms until the lineage is is_a only (schema.md: part_of is not followed).
+    # The cell line and primary cell culture branches follow their own rules (TissueOntologyValidation).
+    forbidden_branches:
+      - CL:0000000
+      - FBbt:00007002
+      - ZFA:0009000
+      - WBbt:0004017
+      - WBbt:0006803
+      - HAO:0000013
+      - HAO:0000014
+    forbidden_exact:
+      - UBERON:0003100
+      - UBERON:0003101
+      - UBERON:0007197
+      - WBbt:0007849
+      - WBbt:0007850
+      - WBbt:0008595
+      - ZFA:0001093
     sorted_multi: true
     organism_overrides:
       # Viridiplantae: descendant of PO:0025131 (plant anatomical entity), excluding plant cells
@@ -911,6 +1001,8 @@ semantic_rules:
   disease_ontology_term_id:
     any_roots: [MONDO:0000001, MONDO:0021178]
     allowed_exact: [PATO:0000461]
+    # PATO:0000461 (normal) is valid only as the whole value, never combined with MONDO/PSO terms.
+    standalone_terms: [PATO:0000461]
     sorted_multi: true
     organism_overrides:
       # Viridiplantae: MONDO does not cover plant disease; PATO:0000461 (normal) or
@@ -922,6 +1014,10 @@ semantic_rules:
     any_roots: [HANCESTRO:0601, HANCESTRO:0602]
     sorted_multi: true
     allowed_special_values: [na, unknown]
+  # Allowed terms (allowed_exact) and special values come from ontology_fields.sex_ontology_term_id
+  # (valid_terms, special_values). Pooled sexes: ascending lexical order, no duplicates.
+  sex_ontology_term_id:
+    sorted_multi: true
 
 # Maps each *_ontology_term_id column to its human-readable label column.
 # ID/label consistency is validated under obs.label_pairs (and uns for organism).
@@ -1000,14 +1096,6 @@ fix_form:
       display_order: 5
       field_kind: auto_fill
       auto_fill: ensembl_release
-    - id: ensembl_database
-      layer: uns
-      term_field: ensembl_database
-      label: Ensembl Database
-      description: Ensembl database source derived from the project organism (auto-filled)
-      display_order: 6
-      field_kind: auto_fill
-      auto_fill: ensembl_database
     - id: ensembl_assembly
       layer: uns
       term_field: ensembl_assembly
@@ -1066,10 +1154,10 @@ fix_form:
       term_field: sex_ontology_term_id
       label_field: sex
       label: Sex
-      description: 'Biological sex or "unknown"; "na" only when tissue_type is cell line (CF-2b)'
+      description: 'Biological sex (several pooled sexes in ascending order with " || "), "unknown" if not recorded, or "na" for a cell line (CF-2b) or an organism with no applicable sex phenotype (CF-10)'
       display_order: 8
       field_kind: ontology_pair
-      term_format_hint: 'PATO:0000383 (female), PATO:0000384 (male), PATO:0001340 (hermaphrodite), or unknown'
+      term_format_hint: 'PATO:0000383 (female), PATO:0000384 (male), PATO:0001340 (hermaphrodite), unknown or na'
     - id: tissue
       layer: obs
       term_field: tissue_ontology_term_id
@@ -1102,7 +1190,7 @@ fix_form:
       description: 'Required when experimental_condition or genetic_perturbation_id is present; "no perturbations" or sorted multi-value types'
       display_order: 12
       field_kind: enum
-      allowed_values: ['no perturbations', 'chemical', 'diet', 'genetic', 'protein', 'temperature']
+      allowed_values: ['no perturbations', 'chemical', 'diet', 'environmental', 'genetic', 'protein', 'temperature']
     - id: genetic_perturbation_strategy
       layer: obs
       term_field: genetic_perturbation_strategy
@@ -1203,18 +1291,27 @@ fix_form:
 # Reference data (maps, organism prefixes) lives here; executable rule definitions
 # are under validation.rules (CF-1 .. CF-11).
 cross_field:
-  # EFO assay terms used to resolve suspension_type when exact map key is missing.
+  # EFO assay terms used to resolve suspension_type when exact map key is missing. The first
+  # ancestor of the assay in this list order wins, so the three spatial roots (schema_spatial.md
+  # Scope: suspension_type MUST be "na" for every spatial assay) come first.
   assay_ancestor_terms:
+    - EFO:0008994
+    - EFO:0920105
+    - EFO:0009918
     - EFO:0030080
     - EFO:0007045
     - EFO:0002761
     - EFO:0008919
     - EFO:0010184
-    - EFO:0008994
-  # CF-1: assay_ontology_term_id -> allowed suspension_type values.
+    - EFO:0010010
+    - EFO:0009919
+    - EFO:0008953
+  # CF-1: assay_ontology_term_id -> allowed suspension_type values (schema.md suspension_type table).
   assay_suspension_type_map:
     EFO:0700004: [cell]
     EFO:0700003: [cell]
+    EFO:0008679: [cell]
+    EFO:0008877: [cell]
     EFO:0010010: [cell, nucleus]
     EFO:0008720: [nucleus]
     EFO:0008722: [cell, nucleus]
@@ -1238,7 +1335,8 @@ cross_field:
     EFO:0011025: [cell, nucleus]
     EFO:0009900: [cell, nucleus]
     EFO:0022605: [cell, nucleus]
-    EFO:0030059: [cell, nucleus]
+    # 10x multiome: EFO places it under ATAC-seq (EFO:0007045), not under EFO:0030080.
+    EFO:0030059: [nucleus]
     EFO:0008931: [cell, nucleus]
     EFO:0010891: [nucleus]
     EFO:0010961: [na]
@@ -1252,6 +1350,8 @@ cross_field:
     EFO:0008919: [cell]
     EFO:0010184: [cell, nucleus]
     EFO:0008994: [na]
+    EFO:0920105: [na]
+    EFO:0009918: [na]
   # Values forced when tissue_type is "cell line" (compliance fix form + CF-2a-2d).
   # suspension_type is NOT forced: schema constrains it via enum + CF-1 (assay map) only.
   cell_line_forced_fields:
@@ -1278,7 +1378,8 @@ cross_field:
   # organism_tissue_prefixes match the dataset organism (scFAIR Appendix B: a clade-specific ontology
   # MUST NOT be used for an organism outside the clade it covers).
   #   self_or_descendant - a key applies to that taxon and every descendant in the NCBI taxonomy
-  #                        (ncbi_taxonomy_nodes); when several keys apply, the most specific one wins.
+  #                        (ncbi_taxonomy_nodes); when several keys apply, the most specific one wins
+  #                        (organism_dev_stage_mapping: the prefixes of all applying keys are allowed).
   #   exact              - the key must equal organism_ontology_term_id.
   # Keep consistent with cell_ontologies.tax_ids (same clade semantics, CellOntology#applies_to_tax_id?).
   organism_taxon_match: self_or_descendant
@@ -1286,8 +1387,10 @@ cross_field:
   # ontologies). Clade-specific prefixes MUST NOT be used outside their clade.
   # Organism -> development stage ontology prefix (ontology.organism_specific.development_stage).
   # FBdv covers Diptera (NCBITaxon:7147), e.g. Drosophila and Aedes, not only D. melanogaster.
-  # XAO (Xenopus) and CTENO (Ctenophora) carry their own stage terms; PO replaces UBERON for
-  # Viridiplantae. CEPH, PORO and HAO are anatomy-only (no stage terms).
+  # XAO (Xenopus), CTENO (Ctenophora), CEPH (Cephalopoda) and PORO (Porifera) carry their own stage
+  # terms; PO replaces UBERON for Viridiplantae. HAO is anatomy-only (no stage terms).
+  # The 21 species keys are Uberon's species life-stage ontologies (Appendix B.1), each for its own
+  # species and descendants.
   organism_dev_stage_mapping:
     NCBITaxon:9606: HsapDv
     NCBITaxon:10090: MmusDv
@@ -1296,10 +1399,35 @@ cross_field:
     NCBITaxon:7147: FBdv
     NCBITaxon:8353: XAO
     NCBITaxon:10197: CTENO
+    NCBITaxon:6605: CEPH
+    NCBITaxon:6040: PORO
     NCBITaxon:33090: PO
-  # Allowed development stage prefixes = default prefixes + the clade prefix mapped above
-  # (scFAIR: for Metazoa, clade stage terms are valid "in addition to UBERON"). Unmapped organisms
-  # get the default prefixes only (a clade ontology MUST NOT be used outside its clade).
+    NCBITaxon:28377: AcarDv
+    NCBITaxon:9913: BtauDv
+    NCBITaxon:9615: CfamDv
+    NCBITaxon:9925: ChirDv
+    NCBITaxon:10141: CporDv
+    NCBITaxon:7237: DpseDv
+    NCBITaxon:7240: DsimDv
+    NCBITaxon:9796: EcabDv
+    NCBITaxon:9685: FcatDv
+    NCBITaxon:9031: GgalDv
+    NCBITaxon:9593: GgorDv
+    NCBITaxon:13616: MdomDv
+    NCBITaxon:9544: MmulDv
+    NCBITaxon:9258: OanaDv
+    NCBITaxon:9940: OariDv
+    NCBITaxon:9986: OcunDv
+    NCBITaxon:9597: PpanDv
+    NCBITaxon:9598: PtroDv
+    NCBITaxon:10116: RnorDv
+    NCBITaxon:9823: SscrDv
+    NCBITaxon:8030: SsalDv
+  # Allowed development stage prefixes = default prefixes + the prefixes of every key above that
+  # matches the organism (the taxon itself or an ancestor), e.g. Drosophila pseudoobscura gets both
+  # FBdv (Diptera) and DpseDv (scFAIR: for Metazoa, clade stage terms are valid "in addition to
+  # UBERON"). Unmapped organisms get the default prefixes only (a clade ontology MUST NOT be used
+  # outside its clade).
   # Clades listed in organism_dev_stage_replaces_default use their mapped prefix only
   # (Viridiplantae: PO replaces UBERON entirely).
   organism_dev_stage_default_prefixes: [UBERON]
@@ -1331,11 +1459,15 @@ cross_field:
   # (scFAIR Appendix B). PECO terms require a matching perturbation_types value
   # (chemical, diet, temperature or environmental) and never "no perturbations".
   organism_plant_clade: NCBITaxon:33090
-  # schema.md sex_ontology_term_id: "na" is allowed outside cell lines for these clades
-  # (Viridiplantae, Porifera, Ctenophora), where a sex phenotype may not apply (CF-10).
+  # schema.md sex_ontology_term_id: "na" is valid for any organism without an applicable sex
+  # phenotype, which the validator cannot know. For these clades (Viridiplantae, Porifera,
+  # Ctenophora), named by the schema, "na" outside cell lines passes; for other organisms it is a
+  # warning to check (CF-10).
   organism_sex_na_clades: [NCBITaxon:33090, NCBITaxon:6040, NCBITaxon:10197]
   organism_plant_experimental_condition_prefixes: [PECO]
-  organism_plant_experimental_condition_root: PECO:0007359
+  # schema.md experimental_condition_ontology_term_id: PECO terms are descendants of PECO:0001001
+  # (plant exposure).
+  organism_plant_experimental_condition_root: PECO:0001001
   organism_plant_perturbation_types: [chemical, diet, temperature, environmental]
   organism_ethnicity_human: NCBITaxon:9606
   organism_ethnicity_prefixes: [HANCESTRO, AfPO]
@@ -1523,15 +1655,16 @@ cross_field:
           pass: 'Spatial metadata presence consistent with assay'
       CF-10:
         slug: na-outside-cell-line
-        title: 'CF-10: "na" development stage and sex only for cell lines'
-        summary: 'development_stage_ontology_term_id and sex_ontology_term_id may be "na" only when tissue_type is "cell line" (sex also for Viridiplantae, Porifera and Ctenophora).'
+        title: 'CF-10: "na" development stage only for cell lines; "na" sex outside cell lines'
+        summary: 'development_stage_ontology_term_id may be "na" only when tissue_type is "cell line". sex_ontology_term_id "na" outside cell lines is valid only for an organism without an applicable sex phenotype: accepted for Viridiplantae, Porifera and Ctenophora, a warning for other organisms.'
         checks:
           - 'Pairs tissue_type with development stage and sex on the same cells'
           - 'Fails when a cell that is not a cell line has development stage "na"'
-          - 'Fails when a cell that is not a cell line has sex "na", unless the organism is in Viridiplantae, Porifera or Ctenophora'
+          - 'Warns when a cell that is not a cell line has sex "na", unless the organism is in Viridiplantae, Porifera or Ctenophora (the validator cannot know whether the organism has a sex phenotype)'
         messages:
           pass: 'Development stage and sex use "na" only where allowed'
-          fail: 'Development stage or sex is "na" for cells that are not cell lines'
+          fail: 'Development stage is "na" for cells that are not cell lines'
+          warning: 'Sex is "na" for cells that are not cell lines: valid only if the organism has no applicable sex phenotype'
       CF-11:
         slug: cell-type-na
         title: 'CF-11: "na" cell type only for cell lines'
@@ -1581,7 +1714,7 @@ organism_specific_validation:
     check_failed: '%{label} organism-specific constraints failed'
     prefix_invalid_template: 'Expected %{prefix_list} for organism %{organism}%{special_note}; invalid: %{invalid}'
     cell_line_tissue_template: 'Cell line tissue_ontology_term_id must use Cellosaurus CVCL_* terms; invalid: %{invalid}'
-    human_ethnicity_na: 'Homo sapiens dataset: self_reported_ethnicity_ontology_term_id must not be "na" (use HANCESTRO/AfPO terms or "unknown")'
+    human_ethnicity_na: 'Homo sapiens dataset: self_reported_ethnicity_ontology_term_id must not be "na" for cells that are not cell lines (use HANCESTRO/AfPO terms or "unknown")'
     non_human_ethnicity_template: 'Non-human dataset: self_reported_ethnicity_ontology_term_id must be "na"; invalid: %{invalid}'
     celegans_sex_template: 'C. elegans sex_ontology_term_id must be PATO:0000384 (male), PATO:0001340 (hermaphrodite), unknown, or na; invalid: %{invalid}'
   prefix_list_entry: '%{prefix}:*'
@@ -1721,12 +1854,17 @@ checks:
     - perturbation_types required when experimental_condition or genetic_perturbation_id
       is present
     - Multi-values must be unique and sorted lexically with " || " delimiter
-    - PECO terms only for Viridiplantae, under PECO:0007359, with a matching perturbation_types
+    - PECO terms only for Viridiplantae, under PECO:0001001, with a matching perturbation_types
       value (chemical, diet, temperature or environmental; never "no perturbations")
     - 'Terms limited to CHEBI chemicals (forbidden CHEBI list rejected), UniProt proteins
-      (uniprot: / anti-uniprot:), EFO diet (EFO:0002755 or descendant) or temperature (EFO:0001702)'
+      (uniprot: / anti-uniprot:), EFO diet (EFO:0002755 or descendant, or EFO:0002756 fasting) or
+      temperature (EFO:0001702)'
+    - 'experimental_condition holds one name per term in the same order ("na" for "na"): "anti-"
+      before an antibody name, the ontology name for terms loaded in ASAP (EFO, PECO)'
     - perturbation_types of each observation must match its condition terms (CHEBI chemical,
-      EFO diet, UniProt protein, EFO:0001702 temperature)
+      EFO diet or fasting, UniProt protein, EFO:0001702 temperature)
+    - perturbation_types contains "genetic" only where genetic_perturbation_id is present and not
+      "na"
   var.required:
     label: Gene (var) metadata fields
     summary: 'Required per-gene metadata columns in var / row_attrs (ATAC features of an unpaired scATAC-seq dataset:
@@ -1906,8 +2044,9 @@ checks:
     - 'CF-4: organoid tissue must not be embryo (UBERON:0000922)'
     - 'CF-5, CF-6, CF-8, CF-9: spatial assay uniformity and is_primary_data (Visium spot-based
       and bead-based), Visium spot-based in_tissue, and uns/spatial presence (every spatial assay)'
-    - 'CF-10, CF-11: "na" development stage, sex and cell type only for cell lines (sex also for
-      Viridiplantae, Porifera, Ctenophora); cell line cell types all "na" or none'
+    - 'CF-10, CF-11: "na" development stage and cell type only for cell lines; "na" sex outside
+      cell lines is a warning (accepted for Viridiplantae, Porifera, Ctenophora); cell line cell
+      types all "na" or none'
     - 'Rules are evaluated per cell from the extract value combinations when available'
     - 'obs.label_pairs: ontology ID / label consistency (auto-generated from label_pairs)'
   ontology.database_resolution:
@@ -1924,7 +2063,8 @@ checks:
     - Uses organism_ontology_term_id to select taxon-specific ontology prefix rules
     - Organism keys cover the taxon and its descendants (cross_field.organism_taxon_match)
     - Development stage prefixes (UBERON for any organism, plus HsapDv, MmusDv, WBls, ZFS, FBdv, XAO,
-      CTENO within their clade; PO only for Viridiplantae)
+      CTENO, CEPH, PORO and Uberon's species stage ontologies (e.g. RnorDv, GgalDv) within their
+      clade or species; PO only for Viridiplantae)
     - Cell type and tissue prefixes for model organisms (C. elegans, zebrafish, fly)
     - Ethnicity rules for human vs non-human datasets
     - C. elegans sex term restrictions
@@ -1936,9 +2076,10 @@ checks:
         checks_performed:
         - Reads organism_ontology_term_id from uns metadata
         - UBERON is allowed for any organism (except Viridiplantae, where PO replaces it)
-        - A clade-specific prefix (HsapDv, MmusDv, WBls, ZFS, FBdv, XAO, CTENO) is allowed only
-          when the organism belongs to that clade (closest mapped ancestor taxon, e.g. any
-          Diptera species -> FBdv)
+        - A clade-specific prefix (HsapDv, MmusDv, WBls, ZFS, FBdv, XAO, CTENO, CEPH, PORO, or a
+          species stage ontology such as RnorDv) is allowed only when the organism belongs to that
+          clade; every mapped ancestor taxon applies (e.g. Drosophila pseudoobscura -> DpseDv and
+          FBdv)
         - Each development_stage_ontology_term_id value must use an allowed prefix
           (or special values unknown, na)
       cell_type:
@@ -1959,7 +2100,8 @@ checks:
         checks_performed:
         - Reads organism_ontology_term_id and tissue_type from metadata
         - Cell line tissue_type requires Cellosaurus CVCL_* terms
-        - Primary cell culture follows cell_type_ontology_term_id prefix rules
+        - Primary cell culture follows cell_type_ontology_term_id prefix rules (special value
+          unknown; na is for cell lines only)
         - Other tissue types use UBERON by default or taxon-specific anatomy prefixes
           for model organisms
       ethnicity:
@@ -1968,7 +2110,8 @@ checks:
           HANCESTRO/AfPO terms (not "na").
         checks_performed:
         - Reads organism_ontology_term_id from uns metadata
-        - Homo sapiens datasets must use HANCESTRO or AfPO ethnicity terms (not na)
+        - Homo sapiens datasets must use HANCESTRO or AfPO ethnicity terms or unknown; na is
+          rejected on every observation that is not a cell line
         - Non-human datasets must use self_reported_ethnicity_ontology_term_id "na"
       sex:
         title: C. elegans sex terms

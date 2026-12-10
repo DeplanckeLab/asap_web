@@ -16,7 +16,16 @@ class ScfairTissueOntologyValidationTest < TestBaseWithoutFixtures
 
   test 'semantic_rules uses cell type rules for primary cell culture' do
     rules = Scfair::TissueOntologyValidation.semantic_rules(tissue_type: 'primary cell culture')
+    cell_type = Scfair::OntologySemanticRules.rules_for('cell_type_ontology_term_id')
 
-    assert_equal Scfair::OntologySemanticRules.rules_for('cell_type_ontology_term_id'), rules
+    # Same rules as cell_type, but only "unknown" as a special value ("na" is for cell lines).
+    assert_equal cell_type.except(:allowed_special_values), rules.except(:allowed_special_values)
+    assert_equal %w[unknown], rules[:allowed_special_values]
+  end
+
+  test 'special_values allows "unknown" tissue only for primary cell culture' do
+    assert_equal %w[unknown], Scfair::TissueOntologyValidation.special_values(tissue_type: 'primary cell culture')
+    assert_empty Scfair::TissueOntologyValidation.special_values(tissue_type: 'tissue')
+    assert_empty Scfair::TissueOntologyValidation.special_values(tissue_type: 'cell line')
   end
 end

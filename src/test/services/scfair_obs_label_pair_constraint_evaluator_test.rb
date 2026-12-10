@@ -141,4 +141,21 @@ class ScfairObsLabelPairConstraintEvaluatorTest < TestBaseWithoutFixtures
     assert_nil Scfair::Rules.label_pair_token_pairs('A || B || a')
     assert_nil Scfair::Rules.label_pair_token_pairs('')
   end
+
+  test 'accepts the "unknown" tissue of primary cell cultures only with the label "unknown"' do
+    pair = lambda do |label|
+      result = Scfair::ObsLabelPairConstraintEvaluator.new(
+        field_values: {
+          'obs/tissue_type' => ['primary cell culture'],
+          'obs/tissue_ontology_term_id' => ['unknown'],
+          'obs/tissue_ontology_term_id#label_pairs' => ["unknown || #{label}"]
+        },
+        format: 'h5ad'
+      ).call
+      result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }[:status]
+    end
+
+    assert_equal 'passed', pair.call('unknown')
+    assert_equal 'failed', pair.call('lung')
+  end
 end

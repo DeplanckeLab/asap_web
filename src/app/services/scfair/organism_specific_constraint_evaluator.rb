@@ -117,7 +117,7 @@ module Scfair
       if tissue_type == @cfg[:primary_cell_culture_tissue_type]
         return skipped_check('tissue', :primary_cell_culture) if organism.blank?
 
-        special_values = Rules.organism_specific_special_values('cell_type')
+        special_values = TissueOntologyValidation.special_values(tissue_type: tissue_type)
         allowed_prefixes = Rules.organism_cell_type_prefixes_for(organism)
         invalid = invalid_prefix_values(
           tissue_values,
@@ -160,7 +160,15 @@ module Scfair
       return skipped_check('ethnicity', :organism_missing) if organism.blank?
 
       if human_organism?(organism)
-        if ethnicity_values == ['na']
+        # Human cells that are not cell lines: "na" is never valid ("unknown" if unavailable).
+        # Without per-cell combinations, a dataset that also has cell lines can only fail when
+        # "na" is its only value (the "na" may come from the cell lines).
+        na_invalid = if @ethnicity_per_cell || !tissue_type_values.include?(@cfg[:cell_line_tissue_type])
+                       ethnicity_values.include?('na')
+                     else
+                       ethnicity_values == ['na']
+                     end
+        if na_invalid
           return build_custom_result(
             rule: 'ethnicity',
             label: 'self_reported_ethnicity_ontology_term_id',
@@ -228,11 +236,16 @@ module Scfair
 
       cell_line = @cfg[:cell_line_tissue_type]
       rows = ObsCombinations.rows_with(@field_values, 'donor_context', 'tissue_type', field)
+      @ethnicity_per_cell = !rows.nil?
       if rows
         return rows.reject { |row| row['tissue_type'] == cell_line }.flat_map { |row| split_values(row[field]) }.uniq
       end
 
       first_value('tissue_type') == cell_line ? [] : all_values
+    end
+
+    def tissue_type_values
+      split_values(@field_values[obs_path('tissue_type')]).uniq
     end
 
     def build_prefix_result(rule:, label:, organism:, allowed_prefixes:, invalid:, special_values:)

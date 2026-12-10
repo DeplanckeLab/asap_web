@@ -17,7 +17,7 @@ class ScfairFixFormFieldSourcesAuditTest < TestBaseWithoutFixtures
     result = Scfair::FixFormFieldSourcesAudit.call(ott_records: [])
 
     # uns fields, obs ontology/enum pairs (incl. experimental_condition) and the var feature_* columns.
-    assert_equal 29, result.expected_rows.size
+    assert_equal 28, result.expected_rows.size
     paths = result.expected_rows.map { |r| r[:term_path] }
     assert_includes paths, '/col_attrs/assay_ontology_term_id'
     assert_includes paths, '/col_attrs/tissue_type'

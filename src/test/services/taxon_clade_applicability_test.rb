@@ -11,6 +11,9 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
     7159 => [7159, 7158, 7157, 7148, 7147, 50557, 33208, 1],     # Aedes aegypti
     7227 => [7227, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1], # Drosophila melanogaster
     7240 => [7240, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1], # Drosophila simulans
+    7237 => [7237, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1], # Drosophila pseudoobscura
+    10116 => [10116, 10114, 9989, 40674, 7742, 33208, 1],         # Rattus norvegicus
+    6645 => [6645, 6643, 6605, 6447, 33208, 1],                   # Octopus vulgaris (Cephalopoda)
     7460 => [7460, 7459, 7458, 7434, 7399, 50557, 33208, 1],     # Apis mellifera (Hymenoptera)
     8355 => [8355, 8353, 8352, 8342, 7742, 33208, 1],            # Xenopus laevis
     3702 => [3702, 3701, 3700, 3398, 58024, 3193, 35493, 33090, 2759, 1], # Arabidopsis thaliana
@@ -150,6 +153,43 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
       plant_disease = Scfair::Rules.semantic_rules_for('disease_ontology_term_id', organism: 'NCBITaxon:3702')
       assert_equal %w[PSO:0000001], plant_disease[:any_roots]
       assert_equal %w[PATO:0000461], plant_disease[:allowed_exact]
+    end
+  end
+
+  test 'development stage prefixes combine every applying species and clade ontology' do
+    with_shared_lineage do
+      # Uberon species life-stage ontologies (Appendix B.1), each for its own species.
+      assert_equal %w[UBERON DpseDv FBdv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:7237')
+      assert_equal %w[UBERON DsimDv FBdv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:7240')
+      assert_equal %w[UBERON RnorDv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:10116')
+      assert_equal %w[UBERON FBdv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:7227')
+      # Cephalopoda and Porifera carry their own stage terms.
+      assert_equal %w[UBERON CEPH], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:6645')
+      assert_equal %w[UBERON PORO], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:6040')
+      # The most specific key still names the single mapped prefix.
+      assert_equal 'DpseDv', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:7237')
+      %w[CEPH PORO RnorDv DpseDv SsalDv].each do |prefix|
+        assert_includes Scfair::Rules.ontology_prefixes('development_stage_ontology_term_id'), prefix
+      end
+    end
+  end
+
+  test 'development stage semantic rules add the taxon-specific roots to UBERON:0000105' do
+    with_shared_lineage do
+      default = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id')
+      assert_equal %w[UBERON:0000105], default[:any_roots]
+      assert_equal %w[UBERON:0000071], default[:forbidden_branches]
+      assert_equal %w[ZFS:0000000], default[:forbidden_exact]
+
+      human = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:9606')
+      assert_equal %w[UBERON:0000105 HsapDv:0000000], human[:any_roots]
+      mouse = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:10090')
+      assert_equal %w[UBERON:0000105 MmusDv:0000000], mouse[:any_roots]
+
+      fly = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:7237')
+      assert_equal %w[UBERON:0000105 FBdv:00007014 FBdv:00005259], fly[:any_roots]
+      assert_equal %w[FBdv:00007012 ZFS:0000000], fly[:forbidden_exact]
+      assert_equal %w[UBERON:0000071], fly[:forbidden_branches]
     end
   end
 

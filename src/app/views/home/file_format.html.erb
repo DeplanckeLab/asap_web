@@ -80,6 +80,34 @@
     <div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
       <div class="flex items-center gap-4">
         <div class="flex-shrink-0">
+          <%= raw display_file_format(@h_formats["ZARR"] || FileFormat.built_in("ZARR")) %>
+        </div>
+        <h3 class="text-xl font-semibold text-gray-900 dark:text-white">AnnData-Zarr format</h3>
+      </div>
+      <p class="mt-4 text-gray-600 dark:text-gray-300">
+        From release 8, ASAP also reads an AnnData object written as a <a href="https://anndata.scverse.org/en/latest/generated/anndata.AnnData.write_zarr.html" class="text-indigo-600 dark:text-indigo-300 hover:underline">Zarr store</a>
+        (Zarr format 2 or 3). A .zarr store is a folder: zip its content, without compression and with the store at the root of the archive, and upload the .zarr.zip file.
+        ASAP imports it as the same data in an .h5ad file.
+      </p>
+    </div>
+
+    <div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+      <div class="flex items-center gap-4">
+        <div class="flex-shrink-0">
+          <%= raw display_file_format(@h_formats["H5MU"] || FileFormat.built_in("H5MU")) %>
+        </div>
+        <h3 class="text-xl font-semibold text-gray-900 dark:text-white">MuData format</h3>
+      </div>
+      <p class="mt-4 text-gray-600 dark:text-gray-300">
+        From release 8, ASAP reads <a href="https://mudata.readthedocs.io/" class="text-indigo-600 dark:text-indigo-300 hover:underline">MuData</a> files (.h5mu), such as RNA + ATAC multiome datasets.
+        An ASAP project holds one expression matrix: ASAP imports the RNA modality (mod['rna']) with its gene metadata, and takes the cell metadata and embeddings
+        of both the whole object and the RNA modality (the whole object's one when both have the same name). The ATAC modality is not imported.
+      </p>
+    </div>
+
+    <div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+      <div class="flex items-center gap-4">
+        <div class="flex-shrink-0">
           <%= raw display_file_format @h_formats["ARCHIVE"] %>
         </div>
         <h3 class="text-xl font-semibold text-gray-900 dark:text-white">Archive</h3>

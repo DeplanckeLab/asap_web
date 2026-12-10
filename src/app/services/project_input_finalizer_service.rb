@@ -1,8 +1,11 @@
 class ProjectInputFinalizerService
   # Shared with summary / get_file links: canonical basename under fus/<fu_id>/.
+  # .zarr.zip (an AnnData-Zarr store) keeps both parts, like FusController#extract_upload_extension: the upload is
+  # stored as input_file.zarr.zip, and the project input must keep that name and the "zarr.zip" extension.
   def self.extract_upload_extension(filename)
     normalized = filename.to_s.downcase
     multi_part_extension = %w[
+      .zarr.zip
       .tar.gz
       .tar.bz2
       .tar.xz

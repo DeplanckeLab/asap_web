@@ -25,9 +25,15 @@ class FuPreparsingService
     working_file = prepare_input_file
     @logger.info("[FuPreparsingService] Working file: #{working_file}")
     ensure_content_sha256!(working_file)
-    @legacy_rds_upload = legacy_rds_preparsing?(working_file)
-    preparsing_input = resolve_preparsing_input(working_file)
-    run_preparsing(preparsing_input, working_file)
+    if (v8_only_error = legacy_unsupported_upload_error(working_file))
+      # Java preparsing would unpack a .zarr.zip as an archive and cannot read MuData: say which release reads them.
+      FileUtils.rm_f(upload_dir + 'output.err')
+      persist_preparsing_output_json('displayed_error' => v8_only_error)
+    else
+      @legacy_rds_upload = legacy_rds_preparsing?(working_file)
+      preparsing_input = resolve_preparsing_input(working_file)
+      run_preparsing(preparsing_input, working_file)
+    end
 
     output = load_output_json
     mtx_result = maybe_extract_single_mtx_archive!(output, working_file)
@@ -179,6 +185,23 @@ class FuPreparsingService
 
   def use_java_preparsing?(file_path)
     legacy_java_preparsing?
+  end
+
+  # Upload formats only preparse.v8.py / parse.v8.py read (asap_run image v8.11 and later for .zarr.zip).
+  V8_ONLY_UPLOAD_FORMATS = {
+    '.zarr.zip' => 'AnnData-Zarr stores (.zarr.zip)',
+    '.h5mu' => 'MuData files (.h5mu)'
+  }.freeze
+
+  # Message shown instead of preparsing when a release before 8 is selected for a format only v8 reads.
+  def legacy_unsupported_upload_error(path)
+    return nil unless legacy_java_preparsing?
+
+    name = path.to_s.downcase
+    _ext, label = V8_ONLY_UPLOAD_FORMATS.find { |ext, _| name.end_with?(ext) }
+    return nil unless label
+
+    "ASAP reads #{label} from release 8. Select release 8 or a later one, or upload an .h5ad file."
   end
 
   def python_preparsing_script_name

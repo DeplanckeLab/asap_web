@@ -1770,8 +1770,8 @@ export default class extends Controller {
     const datasetMessage = isArchiveFormat
       ? 'Multiple datasets found in this archive. Please select one to proceed:'
       : 'Multiple datasets found in this file. Please select one to proceed:'
-    const rowAxis = detectedFormat === 'H5AD' ? 'genes' : this.rowLabelValue
-    const colAxis = detectedFormat === 'H5AD' ? 'cells' : this.colLabelValue
+    const rowAxis = this.isAnnDataFormat(detectedFormat) ? 'genes' : this.rowLabelValue
+    const colAxis = this.isAnnDataFormat(detectedFormat) ? 'cells' : this.colLabelValue
 
     let html = `
       <div class="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 p-4 mb-4">
@@ -2040,10 +2040,10 @@ export default class extends Controller {
     const label = this.getDatasetCardLabel(dataset, detectedFormat, index)
     const cells = this.formatNumber(dataset?.cell_count)
     const genes = this.formatNumber(dataset?.gene_count)
-    // Preparsing preview for H5AD is always genes (rows) x cells (columns), matching /var x /obs.
-    // Project-type row/col labels (e.g. samples x cells) must not override that for this card.
-    const rowAxisLabel = detectedFormat === 'H5AD' ? 'genes' : this.rowLabelValue
-    const colAxisLabel = detectedFormat === 'H5AD' ? 'cells' : this.colLabelValue
+    // Preparsing preview for AnnData (H5AD, Zarr, MuData RNA) is always genes (rows) x cells (columns), matching
+    // /var x /obs. Project-type row/col labels (e.g. samples x cells) must not override that for this card.
+    const rowAxisLabel = this.isAnnDataFormat(detectedFormat) ? 'genes' : this.rowLabelValue
+    const colAxisLabel = this.isAnnDataFormat(detectedFormat) ? 'cells' : this.colLabelValue
     const metadataCount = (() => {
       if (Array.isArray(dataset?.metadata) && dataset.metadata.length > 0) {
         return dataset.metadata.length
@@ -2220,12 +2220,17 @@ export default class extends Controller {
     )
   }
 
+  // AnnData read by the v8 H5AD code: .h5ad, AnnData-Zarr (.zarr.zip) and the RNA modality of MuData (.h5mu).
+  isAnnDataFormat(format) {
+    return ['H5AD', 'ZARR', 'H5MU'].includes(String(format || '').toUpperCase())
+  }
+
   isRecommendedDataset(path, detectedFormat = null) {
     const value = String(path || '')
     if (!value) return false
 
     const format = String(detectedFormat || this.currentDetectedFormat || '').toUpperCase()
-    if (format === 'H5AD' || format === 'LOOM') {
+    if (this.isAnnDataFormat(format) || format === 'LOOM') {
       return value.includes('/raw/X') || /(^|\/)matrix(\/|$)/.test(value)
     }
 
@@ -2340,7 +2345,8 @@ export default class extends Controller {
     const hasSlash = label.includes('/')
     const hasExtension = label.includes('.')
     if (!hasSlash && hasExtension) {
-      label = label.replace(/\.[^.]+$/, '')
+      // An AnnData-Zarr upload is named <name>.zarr.zip: drop both parts.
+      label = /\.zarr\.zip$/i.test(label) ? label.replace(/\.zarr\.zip$/i, '') : label.replace(/\.[^.]+$/, '')
     }
 
     return label
@@ -2396,8 +2402,8 @@ export default class extends Controller {
       return memberName
     }
 
-    // H5AD / LOOM: prefer file-level title, else uploaded/downloaded filename without extension.
-    if (detectedFormat === 'H5AD' || detectedFormat === 'LOOM') {
+    // AnnData (H5AD, Zarr, MuData) / LOOM: prefer file-level title, else uploaded/downloaded filename without extension.
+    if (this.isAnnDataFormat(detectedFormat) || detectedFormat === 'LOOM') {
       const fileTitle = String(options.fileTitle ?? this.preparsingFileTitle ?? '').trim()
       if (fileTitle) return fileTitle
       return this.normalizeProjectNameCandidate(this.originalFilename)

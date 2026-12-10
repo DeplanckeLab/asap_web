@@ -760,7 +760,8 @@ task :parse, [:project_key] => [:environment] do |t, args|
 
         # preparse.v8.py unpacks archives/gz and records the readable member path in output.json.
         # parse.v8.py opens H5*/text inputs directly (h5py / UTF-8) and does not unzip or decompress.
-        if fu && %w[H5_10x H5AD LOOM RAW_TEXT].include?(file_type.to_s)
+        # ZARR (.zarr.zip, read in place with zarr) and H5MU use the path preparsing recorded too.
+        if fu && Basic::PARSE_V8_PREPARSED_PATH_FILE_TYPES.include?(file_type.to_s)
           begin
             preparsed_file_path = Basic.resolve_preparsed_input_file_path(fu, project: project)
             if preparsed_file_path.present?
@@ -779,14 +780,14 @@ task :parse, [:project_key] => [:environment] do |t, args|
 
         opts = []
         sel_name = p['sel_name'] || p[:sel_name] || p['sel'] || p[:sel]
-        if file_type == 'H5AD' && sel_name.present? && !sel_name.to_s.start_with?('/')
+        if Basic::ANNDATA_PARSE_FILE_TYPES.include?(file_type.to_s) && sel_name.present? && !sel_name.to_s.start_with?('/')
           h_prep_sel = {}
           if fu_upload_dir && File.exist?((fu_upload_dir + 'output.json').to_s)
             h_prep_sel = Basic.safe_parse_json(File.read((fu_upload_dir + 'output.json').to_s), {})
           end
           resolved_sel = Basic.h5ad_v8_sel_path(sel_name, h_prep_sel)
           if resolved_sel != ((sel_name.to_s == 'X') ? '/X' : "/layers/#{sel_name}")
-            logger.info("[ParseRake] H5AD sel_name #{sel_name.inspect} is an archive member; using HDF5 group #{resolved_sel.inspect}")
+            logger.info("[ParseRake] #{file_type} sel_name #{sel_name.inspect} is an archive member; using AnnData group #{resolved_sel.inspect}")
           end
           sel_name = resolved_sel
         end

@@ -47,6 +47,11 @@ module Basic
   DATA_FILE_METADATA_CATALOG_SCHEMA_VERSION = '1'
   DATA_FILE_METADATA_CATALOG_TOOL_ASAP = 'ASAP'
   DATA_FILE_TYPES = %w[LOOM H5AD RDS].freeze
+  # Upload formats parse.v8.py reads with its H5AD code: .h5ad, AnnData-Zarr (.zarr.zip) and the RNA modality of
+  # MuData (.h5mu). --sel is an AnnData path (/X, /raw/X, /layers/<name>).
+  ANNDATA_PARSE_FILE_TYPES = %w[H5AD ZARR H5MU].freeze
+  # v8 parse reads these from the path preparse.v8.py recorded (an archive member it unpacked, or the upload itself).
+  PARSE_V8_PREPARSED_PATH_FILE_TYPES = (%w[H5_10x LOOM RAW_TEXT] + ANNDATA_PARSE_FILE_TYPES).freeze
   DATA_FILE_TYPE_BY_EXTENSION = {
     '.loom' => 'LOOM',
     '.h5ad' => 'H5AD',
@@ -1029,9 +1034,9 @@ module Basic
       File.file?(prep_path) ? prep_path : nil
     end
 
-    ARCHIVE_MEMBER_FILE_EXT_RE = /\.(h5ad|h5|hdf5|loom|rds|zip|tar|tgz|gz|bz2|xz|7z)\z/i
+    ARCHIVE_MEMBER_FILE_EXT_RE = /\.(h5ad|h5mu|h5|hdf5|loom|rds|zip|tar|tgz|gz|bz2|xz|7z)\z/i
 
-    # HDF5 dataset path to pass as parse.v8.py --sel for an H5AD input.
+    # HDF5 dataset path to pass as parse.v8.py --sel for an AnnData input (ANNDATA_PARSE_FILE_TYPES).
     # For archive uploads the UI stores the selected archive member (e.g.
     # "dir/sample.h5ad") as sel_name; it is not an HDF5 group. In that case use the
     # matrix group preparsing found in the extracted file ("/X" first, else the only one),
@@ -1101,6 +1106,7 @@ module Basic
       return 'RAW_TEXT' if fp.match?(/\.(txt|tsv|csv)(\.gz)?\z/i)
       return 'MTX' if fp.match?(/\.mtx(\.gz)?\z/i)
       return 'H5AD' if fp.match?(/\.h5ad(\.gz)?\z/i)
+      return 'H5MU' if fp.match?(/\.h5mu(\.gz)?\z/i)
       return 'LOOM' if fp.match?(/\.loom\z/i)
       return 'MEX' if fp.match?(/\.h5\z/i)
 

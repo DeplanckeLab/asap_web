@@ -1034,19 +1034,48 @@ semantic_rules:
       NCBITaxon:6239:
         forbidden_branches: [WBbt:0006803]
   development_stage_ontology_term_id:
-    # schema.md development_stage_ontology_term_id (Metazoa): a descendant of UBERON:0000105 (life
-    # cycle stage), excluding UBERON:0000071 (death stage) and ZFS:0000000 (unknown: "unknown" MUST be
-    # used instead); or, for an organism with a taxon-specific validation root (the organism_overrides
-    # below), a term allowed by that root. The roots are alternatives: extra_roots keep UBERON:0000105.
-    # Every root is "the most accurate descendant of": no root is valid itself. HsapDv:0000000 and
-    # MmusDv:0000000 still pass through UBERON:0000105, as the schema's own example of a term
-    # cross-referenced to it: collected-metazoan defines each as UBERON:0000105 in its species (genus).
-    # UBERON:0000071 is a branch (its only descendant, XAO:0000437 death, is excluded too), although the
-    # schema writes "excluding UBERON:0000071" without "and its descendants".
+    # schema.md development_stage_ontology_term_id (Metazoa): the most accurate descendant of
+    # UBERON:0000105 (life cycle stage), excluding UBERON:0000071 (death stage) and its descendants
+    # (XAO:0000437 death) and ZFS:0000000 (unknown: "unknown" MUST be used instead); or, for an
+    # organism with a taxon-specific validation root (the organism_overrides below), a term allowed by
+    # that root. The roots are alternatives: extra_roots keep UBERON:0000105.
+    # Every root is "the most accurate descendant of": no root is valid itself (include_roots: false).
+    # The 26 terms that collected-metazoan defines as UBERON:0000105 restricted to a taxon (genus
+    # UBERON:0000105 + in_taxon) are root equivalents: they descend from UBERON:0000105 through that
+    # genus, so they are rejected by forbidden_exact (their descendants stay valid).
     any_roots: [UBERON:0000105]
     include_roots: false
     forbidden_branches: [UBERON:0000071]
-    forbidden_exact: [ZFS:0000000]
+    # An organism override that sets forbidden_exact replaces this list: none does; one that needs
+    # its own list must repeat these terms.
+    forbidden_exact:
+      - ZFS:0000000
+      - AcarDv:0000000
+      - BtauDv:0000000
+      - CfamDv:0000000
+      - ChirDv:0000000
+      - CporDv:0000000
+      - DpseDv:0000000
+      - DsimDv:0000000
+      - EcabDv:0000000
+      - FBdv:00007012
+      - FcatDv:0000000
+      - GgalDv:0000000
+      - GgorDv:0000000
+      - HsapDv:0000000
+      - MdomDv:0000000
+      - MmulDv:0000000
+      - MmusDv:0000000
+      - OanaDv:0000000
+      - OariDv:0000000
+      - OcunDv:0000000
+      - PpanDv:0000000
+      - PtroDv:0000000
+      - RnorDv:0000000
+      - SsalDv:0000000
+      - SscrDv:0000000
+      - WBls:0000002
+      - XAO:1000000
     allowed_special_values: [na, unknown]
     sorted_multi: true
     organism_overrides:
@@ -1059,18 +1088,17 @@ semantic_rules:
       # Danio rerio: descendants of ZFS:0100000 (zebrafish stage); ZFS:0000000 stays excluded.
       NCBITaxon:7955:
         extra_roots: [ZFS:0100000]
-      # Diptera: descendants of FBdv:00007014 (adult age in days) or FBdv:00005259 (developmental
-      # stage), excluding FBdv:00007012 (life stage). An override replaces forbidden_exact, so the
-      # default ZFS:0000000 is repeated.
+      # Diptera: descendants of FBdv:00007014 (adult age in days), FBdv:00005259 (developmental
+      # stage), FBdv:00007011 (embryonic cycle), FBdv:00007022 (embryonic cycle interphase) or
+      # FBdv:00007023 (embryonic cycle M-phase); FBdv:00007012 (life stage), a root equivalent, stays
+      # excluded by the default forbidden_exact.
       NCBITaxon:7147:
-        extra_roots: [FBdv:00007014, FBdv:00005259]
-        forbidden_exact: [FBdv:00007012, ZFS:0000000]
-      # Caenorhabditis elegans: WBls:0000669 (unfertilized egg Ce) itself, or descendants of
-      # WBls:0000803 (C. elegans life stage occurring during embryogenesis) or WBls:0000804
-      # (C. elegans life stage occurring post embryogenesis).
-      NCBITaxon:6239:
-        extra_roots: [WBls:0000803, WBls:0000804]
-        allowed_exact: [WBls:0000669]
+        extra_roots: [FBdv:00007014, FBdv:00005259, FBdv:00007011, FBdv:00007022, FBdv:00007023]
+      # Nematoda and Platyhelminthes: descendants of WBls:0000075 (worm life stage).
+      NCBITaxon:6231:
+        extra_roots: [WBls:0000075]
+      NCBITaxon:6157:
+        extra_roots: [WBls:0000075]
       # Viridiplantae: PO replaces UBERON; descendant of PO:0009012 (plant structure development stage).
       NCBITaxon:33090:
         any_roots: [PO:0009012]
@@ -1515,6 +1543,8 @@ cross_field:
   # ontologies). Clade-specific prefixes MUST NOT be used outside their clade.
   # Organism -> development stage ontology prefix (ontology.organism_specific.development_stage).
   # FBdv covers Diptera (NCBITaxon:7147), e.g. Drosophila and Aedes, not only D. melanogaster.
+  # WBls covers Nematoda (NCBITaxon:6231) and Platyhelminthes (NCBITaxon:6157), not only C. elegans
+  # (WBbt, cell type and tissue, stays C. elegans only).
   # XAO (Xenopus), CTENO (Ctenophora), CEPH (Cephalopoda) and PORO (Porifera) carry their own stage
   # terms; PO replaces UBERON for Viridiplantae. HAO is anatomy-only (no stage terms).
   # The 21 species keys are Uberon's species life-stage ontologies (Appendix B.1), each for its own
@@ -1522,7 +1552,8 @@ cross_field:
   organism_dev_stage_mapping:
     NCBITaxon:9606: HsapDv
     NCBITaxon:10090: MmusDv
-    NCBITaxon:6239: WBls
+    NCBITaxon:6231: WBls
+    NCBITaxon:6157: WBls
     NCBITaxon:7955: ZFS
     NCBITaxon:7147: FBdv
     NCBITaxon:8353: XAO

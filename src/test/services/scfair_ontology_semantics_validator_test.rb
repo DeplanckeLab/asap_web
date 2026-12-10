@@ -294,7 +294,14 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
   end
 
   # NCBI lineages for the organism_overrides clade keys (Drosophila melanogaster under Diptera 7147).
-  TAXON_LINEAGES = { 7227 => [7227, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1] }.freeze
+  TAXON_LINEAGES = {
+    7227 => [7227, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1],                # Drosophila melanogaster
+    6239 => [6239, 6237, 6243, 55885, 6236, 6231, 33208, 1],                        # Caenorhabditis elegans
+    6279 => [6279, 6278, 6296, 6295, 6274, 6236, 6231, 33208, 1],                   # Brugia malayi (Nematoda)
+    6183 => [6183, 6181, 31245, 6179, 6178, 6157, 33208, 1],                        # Schistosoma mansoni (Platyhelminthes)
+    10116 => [10116, 10114, 9989, 40674, 7742, 33208, 1],                           # Rattus norvegicus
+    8355 => [8355, 8353, 8352, 8342, 7742, 33208, 1]                                # Xenopus laevis
+  }.freeze
   TaxonLineageStub = Struct.new(:lineages) do
     def self_and_ancestors(tax_id) = lineages.fetch(tax_id.to_i, [tax_id.to_i])
   end
@@ -372,7 +379,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
 
     worm = semantic_result(
       { 'uns/organism_ontology_term_id' => ['NCBITaxon:6239'], 'obs/development_stage_ontology_term_id' => %w[WBls:0000024 WBls:0000669] },
-      edges: [%w[WBls:0000024 WBls:0000804]]
+      edges: [%w[WBls:0000024 WBls:0000075], %w[WBls:0000669 WBls:0000075]]
     )
     assert_empty field_errors(worm, 'development_stage_ontology_term_id')
   end
@@ -461,9 +468,10 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     end
   end
 
-  # D1 / O2: the taxon-specific stage roots are strict too. HsapDv:0000000 and MmusDv:0000000 still pass
-  # when they descend from UBERON:0000105 (collected-metazoan: genus UBERON:0000105 in the species).
-  test 'development stage roots are not valid themselves, except through another root' do
+  # D1 / O2: the taxon-specific stage roots are strict too. Round 3, decision 1: HsapDv:0000000 and the
+  # other root equivalents (collected-metazoan: genus UBERON:0000105 in a taxon) are rejected even
+  # though they descend from UBERON:0000105 through that genus.
+  test 'development stage roots are not valid themselves, not even through another root' do
     human_root_only = semantic_result(
       { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'], 'obs/development_stage_ontology_term_id' => ['HsapDv:0000000'] }
     )
@@ -473,12 +481,86 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
       { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'], 'obs/development_stage_ontology_term_id' => ['HsapDv:0000000'] },
       edges: [%w[HsapDv:0000000 UBERON:0000105]]
     )
-    assert_empty field_errors(human_genus, 'development_stage_ontology_term_id')
+    assert_equal ['HsapDv:0000000: forbidden term for development_stage_ontology_term_id'],
+                 field_errors(human_genus, 'development_stage_ontology_term_id')
 
-    %w[ZFS:0100000 FBdv:00005259 WBls:0000803 UBERON:0000105].zip(%w[NCBITaxon:7955 NCBITaxon:7227 NCBITaxon:6239 NCBITaxon:9606]).each do |root, organism|
+    %w[ZFS:0100000 FBdv:00005259 FBdv:00007011 FBdv:00007022 FBdv:00007023 WBls:0000075 WBls:0000075 UBERON:0000105]
+      .zip(%w[NCBITaxon:7955 NCBITaxon:7227 NCBITaxon:7227 NCBITaxon:7227 NCBITaxon:7227 NCBITaxon:6239 NCBITaxon:6279 NCBITaxon:9606]).each do |root, organism|
       result = semantic_result({ 'uns/organism_ontology_term_id' => [organism], 'obs/development_stage_ontology_term_id' => [root] })
       assert_includes field_errors(result, 'development_stage_ontology_term_id').join, "#{root}: must be a descendant of", root
     end
+  end
+
+  # Round 3, decision 1: the 26 root equivalents of UBERON:0000105 are rejected exactly; their
+  # descendants stay valid.
+  test 'development stage rejects the root equivalents of UBERON:0000105 and accepts their descendants' do
+    human = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'], 'obs/development_stage_ontology_term_id' => %w[HsapDv:0000000 HsapDv:0000087] },
+      edges: [%w[HsapDv:0000000 UBERON:0000105], %w[HsapDv:0000087 HsapDv:0000000], %w[HsapDv:0000087 UBERON:0000105]]
+    )
+    assert_equal ['HsapDv:0000000: forbidden term for development_stage_ontology_term_id'],
+                 field_errors(human, 'development_stage_ontology_term_id')
+
+    rat = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:10116'], 'obs/development_stage_ontology_term_id' => %w[RnorDv:0000000 RnorDv:0000003] },
+      edges: [%w[RnorDv:0000000 UBERON:0000105], %w[RnorDv:0000003 RnorDv:0000000], %w[RnorDv:0000003 UBERON:0000105]]
+    )
+    assert_equal ['RnorDv:0000000: forbidden term for development_stage_ontology_term_id'],
+                 field_errors(rat, 'development_stage_ontology_term_id')
+
+    xenopus = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:8355'], 'obs/development_stage_ontology_term_id' => %w[XAO:0000437 XAO:1000000 XAO:1000020] },
+      edges: [%w[XAO:1000000 UBERON:0000105], %w[XAO:0000437 XAO:1000000], %w[XAO:0000437 UBERON:0000105], %w[XAO:0000437 UBERON:0000071],
+              %w[XAO:1000020 XAO:1000000], %w[XAO:1000020 UBERON:0000105]]
+    )
+    messages = field_errors(xenopus, 'development_stage_ontology_term_id')
+    assert_includes messages, 'XAO:0000437: must not be under UBERON:0000071'
+    assert_includes messages, 'XAO:1000000: forbidden term for development_stage_ontology_term_id'
+    refute messages.any? { |message| message.start_with?('XAO:1000020') }
+  end
+
+  # Round 3, decision 3: the FBdv embryonic cycle roots (descendants only) for Diptera.
+  test 'development stage accepts FBdv embryonic cycles for Diptera' do
+    fly = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:7227'], 'obs/development_stage_ontology_term_id' => ['FBdv:00005292'] },
+      edges: [%w[FBdv:00005292 FBdv:00007011]]
+    )
+    assert_empty field_errors(fly, 'development_stage_ontology_term_id')
+
+    # Outside Diptera the FBdv roots do not apply.
+    mouse = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:10090'], 'obs/development_stage_ontology_term_id' => ['FBdv:00005292'] },
+      edges: [%w[FBdv:00005292 FBdv:00007011]]
+    )
+    assert_includes field_errors(mouse, 'development_stage_ontology_term_id').join, 'FBdv:00005292: must be under'
+  end
+
+  # Round 3, decision 4: WBls for Nematoda and Platyhelminthes, root WBls:0000075 (descendants only).
+  test 'development stage accepts WBls stages for nematodes and flatworms only' do
+    brugia = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:6279'], 'obs/development_stage_ontology_term_id' => ['WBls:0000081'] },
+      edges: [%w[WBls:0000081 WBls:0000075]]
+    )
+    assert_empty field_errors(brugia, 'development_stage_ontology_term_id')
+
+    schistosoma = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:6183'], 'obs/development_stage_ontology_term_id' => ['WBls:0000709'] },
+      edges: [%w[WBls:0000709 WBls:0000075]]
+    )
+    assert_empty field_errors(schistosoma, 'development_stage_ontology_term_id')
+
+    worm_root_equivalent = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:6239'], 'obs/development_stage_ontology_term_id' => ['WBls:0000002'] },
+      edges: [%w[WBls:0000002 WBls:0000075], %w[WBls:0000002 UBERON:0000105]]
+    )
+    assert_equal ['WBls:0000002: forbidden term for development_stage_ontology_term_id'],
+                 field_errors(worm_root_equivalent, 'development_stage_ontology_term_id')
+
+    mouse = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:10090'], 'obs/development_stage_ontology_term_id' => ['WBls:0000709'] },
+      edges: [%w[WBls:0000709 WBls:0000075]]
+    )
+    assert_includes field_errors(mouse, 'development_stage_ontology_term_id').join, 'WBls:0000709: must be under'
   end
 
   # O7: female/male/hermaphroditic organism and their is_a descendants (sexed whole organisms) are

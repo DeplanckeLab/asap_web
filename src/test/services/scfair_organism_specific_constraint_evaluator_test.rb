@@ -10,7 +10,10 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
   # lineage; stub it so no taxonomy table is needed.
   LINEAGES = {
     7227 => [7227, 32351, 7215, 7214, 43746, 7147, 50557, 33208, 1], # Drosophila melanogaster
-    3702 => [3702, 3701, 3700, 3398, 58024, 3193, 35493, 33090, 2759, 1] # Arabidopsis thaliana
+    3702 => [3702, 3701, 3700, 3398, 58024, 3193, 35493, 33090, 2759, 1], # Arabidopsis thaliana
+    6279 => [6279, 6278, 6296, 6295, 6274, 6236, 6231, 33208, 1], # Brugia malayi (Nematoda)
+    6183 => [6183, 6181, 31245, 6179, 6178, 6157, 33208, 1], # Schistosoma mansoni (Platyhelminthes)
+    10090 => [10090, 10088, 10066, 9989, 40674, 7742, 33208, 1] # Mus musculus
   }.freeze
 
   LineageStub = Struct.new(:lineages) do
@@ -62,6 +65,14 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
       ).call
     end
     result[:valid_checks].find { |check| check[:field] == "#{CHECK}.development_stage" }
+  end
+
+  # Round 3, decision 4: WBls covers Nematoda and Platyhelminthes, not only C. elegans.
+  test 'accepts WBls development stages for nematodes and flatworms only' do
+    assert_equal 'passed', dev_stage_check('NCBITaxon:6279', 'WBls:0000081')[:status]
+    assert_equal 'passed', dev_stage_check('NCBITaxon:6183', 'WBls:0000709')[:status]
+    assert_equal 'failed', dev_stage_check('NCBITaxon:10090', 'WBls:0000709')[:status]
+    assert_equal 'failed', dev_stage_check('NCBITaxon:7227', 'WBls:0000081')[:status]
   end
 
   test 'accepts UBERON development stage for organisms with a clade stage ontology' do

@@ -18,6 +18,8 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
     8355 => [8355, 8353, 8352, 8342, 7742, 33208, 1],            # Xenopus laevis
     3702 => [3702, 3701, 3700, 3398, 58024, 3193, 35493, 33090, 2759, 1], # Arabidopsis thaliana
     6238 => [6238, 6237, 55885, 6236, 6231, 33208, 1],         # Caenorhabditis briggsae
+    6279 => [6279, 6278, 6296, 6295, 6274, 6236, 6231, 33208, 1], # Brugia malayi (Nematoda)
+    6183 => [6183, 6181, 31245, 6179, 6178, 6157, 33208, 1],      # Schistosoma mansoni (Platyhelminthes)
     9606 => [9606, 9605, 207598, 9443, 40674, 7742, 33208, 1],   # Homo sapiens
     10090 => [10090, 10088, 10066, 9989, 40674, 7742, 33208, 1]  # Mus musculus
   }.freeze
@@ -95,12 +97,19 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
       assert_equal 'FBdv', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:7159')
       assert_equal 'FBdv', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:7227')
       assert_equal 'HsapDv', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:9606')
-      assert_nil Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:6238')
+      # WBls covers Nematoda (6231) and Platyhelminthes (6157), not only C. elegans.
+      assert_equal 'WBls', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:6238')
+      assert_equal 'WBls', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:6279')
+      assert_equal 'WBls', Scfair::Rules.organism_dev_stage_prefix_for('NCBITaxon:6183')
       assert_nil Scfair::Rules.organism_dev_stage_prefix_for('')
       # UBERON for any metazoan; the clade stage prefix only within its clade.
       assert_equal %w[UBERON FBdv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:7159')
       assert_equal %w[UBERON HsapDv], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:9606')
-      assert_equal %w[UBERON], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:6238')
+      assert_equal %w[UBERON WBls], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:6238')
+      assert_equal %w[UBERON], Scfair::Rules.organism_dev_stage_prefixes_for('NCBITaxon:7460')
+      # WBbt (cell type, tissue) stays C. elegans only.
+      refute_includes Scfair::Rules.organism_cell_type_prefixes_for('NCBITaxon:6238'), 'WBbt'
+      refute_includes Scfair::Rules.organism_tissue_prefixes_for('NCBITaxon:6279'), 'WBbt'
 
       # FBbt, like FBdv, covers Diptera (scFAIR Appendix B).
       assert_includes Scfair::Rules.organism_cell_type_prefixes_for('NCBITaxon:7227'), 'FBbt'
@@ -179,7 +188,11 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
       default = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id')
       assert_equal %w[UBERON:0000105], default[:any_roots]
       assert_equal %w[UBERON:0000071], default[:forbidden_branches]
-      assert_equal %w[ZFS:0000000], default[:forbidden_exact]
+      # ZFS:0000000 and the 26 root equivalents of UBERON:0000105 (genus + in_taxon).
+      assert_equal 27, default[:forbidden_exact].size
+      %w[ZFS:0000000 HsapDv:0000000 MmusDv:0000000 RnorDv:0000000 FBdv:00007012 WBls:0000002 XAO:1000000].each do |term|
+        assert_includes default[:forbidden_exact], term
+      end
 
       human = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:9606')
       assert_equal %w[UBERON:0000105 HsapDv:0000000], human[:any_roots]
@@ -187,9 +200,17 @@ class TaxonCladeApplicabilityTest < TestBaseWithoutFixtures
       assert_equal %w[UBERON:0000105 MmusDv:0000000], mouse[:any_roots]
 
       fly = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:7237')
-      assert_equal %w[UBERON:0000105 FBdv:00007014 FBdv:00005259], fly[:any_roots]
-      assert_equal %w[FBdv:00007012 ZFS:0000000], fly[:forbidden_exact]
+      assert_equal %w[UBERON:0000105 FBdv:00007014 FBdv:00005259 FBdv:00007011 FBdv:00007022 FBdv:00007023], fly[:any_roots]
+      # No override sets its own forbidden_exact: the default list (with FBdv:00007012) applies.
+      assert_equal default[:forbidden_exact], fly[:forbidden_exact]
       assert_equal %w[UBERON:0000071], fly[:forbidden_branches]
+
+      %w[NCBITaxon:6238 NCBITaxon:6279 NCBITaxon:6183].each do |worm_taxon|
+        worm = Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: worm_taxon)
+        assert_equal %w[UBERON:0000105 WBls:0000075], worm[:any_roots], worm_taxon
+        assert_nil worm[:allowed_exact], worm_taxon
+      end
+      assert_equal default[:any_roots], Scfair::Rules.semantic_rules_for('development_stage_ontology_term_id', organism: 'NCBITaxon:7460')[:any_roots]
     end
   end
 

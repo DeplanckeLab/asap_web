@@ -9,6 +9,8 @@ class AnalysisJsonBuilder
   LOOM_ATTR_PATH = "/attrs/#{ATTR_NAME}"
   LEGACY_ATTR_NAME = 'analysis_json'
   LEGACY_LOOM_ATTR_PATH = "/attrs/#{LEGACY_ATTR_NAME}"
+  # OPTIONAL fields that schema_analysis_json.md types as str only (no null): left out when ASAP has no value.
+  OMIT_WHEN_NIL = %w[pipeline_url step_description].freeze
 
   STEP_CATEGORY_BY_NAME = {
     'parsing' => 'Parsing',
@@ -71,7 +73,7 @@ class AnalysisJsonBuilder
       'pipeline_url' => pipeline_url,
       'creation_date' => Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ'),
       'steps' => relevant_runs.map { |run| build_step(run, h_env) }
-    }
+    }.reject { |key, value| OMIT_WHEN_NIL.include?(key) && value.nil? }
   end
 
   private
@@ -108,6 +110,7 @@ class AnalysisJsonBuilder
        .includes(:step, :std_method, docker_build: :docker_image)
        .order(:id)
        .to_a
+       .sort_by { |run| [run.start_time || run.created_at || Time.at(0), run.id] } # "chronological order they were applied"
   end
 
   def build_step(run, h_env)
@@ -141,7 +144,7 @@ class AnalysisJsonBuilder
       'execution_timestamp' => run.start_time&.utc&.strftime('%Y-%m-%dT%H:%M:%SZ'),
       'execution_duration_seconds' => run.duration&.to_f,
       'random_seed' => extract_seed(h_attrs, h_cmd)
-    }
+    }.reject { |key, value| OMIT_WHEN_NIL.include?(key) && value.nil? }
   end
 
   def step_label(step, run)

@@ -4,8 +4,9 @@ require_relative 'test_base_without_fixtures'
 
 # schema.md "X (Matrix Layers)" and the assay tables of schema_spatial.md, schema_atac.md, schema_multiome.md (G5).
 class ScfairMatrixContentValidatorTest < TestBaseWithoutFixtures
-  # EFO is_a ancestors: Visium (EFO:0022857, EFO:0022860), Slide-seqV2 (EFO:0920002 bead-based), Xenium
-  # (EFO:0920126 other spatial), 10x scATAC-seq (EFO:0030007 unpaired), 10x multiome (EFO:0030059 paired).
+  # EFO ancestors (OLS, 2026-12-10): Visium (EFO:0022857, EFO:0022860), Curio Seeker 3mm (EFO:0920002,
+  # bead-based), Xenium (EFO:0920126, other spatial), 10x scATAC-seq (EFO:0030007, unpaired), 10x multiome
+  # (EFO:0030059, paired). 10x 3' v3 (EFO:0009922) is neither spatial nor ATAC: the core rows apply.
   LINEAGE = {
     'EFO:0022857' => %w[EFO:0010961 EFO:0008994],
     'EFO:0022860' => %w[EFO:0010961 EFO:0008994],
@@ -13,7 +14,7 @@ class ScfairMatrixContentValidatorTest < TestBaseWithoutFixtures
     'EFO:0920126' => %w[EFO:0920105],
     'EFO:0030007' => %w[EFO:0010891 EFO:0920117],
     'EFO:0030059' => %w[EFO:0010891 EFO:0920117 EFO:0008913],
-    'EFO:0009922' => %w[EFO:0008913]
+    'EFO:0009922' => %w[EFO:0008995 EFO:0010183 EFO:0030080]
   }.freeze
 
   def resolver

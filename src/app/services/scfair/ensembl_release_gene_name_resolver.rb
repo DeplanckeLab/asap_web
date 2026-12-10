@@ -18,7 +18,8 @@ module Scfair
       @names_by_cache_key = {}
       @annotations_by_cache_key = {}
       @genome_sequences_by_cache_key = {}
-      @loaded_keys = Set.new
+      # Per release: the identifiers whose gene tables have been read (found there or not).
+      @read_ids_by_cache_key = {}
     end
 
     def available?
@@ -27,6 +28,8 @@ module Scfair
       false
     end
 
+    # Reads the gene tables of the release for the identifiers not read yet (a dataset's var, raw.var, mod['rna'].var
+    # and perturb intended features share one lookup and each preloads its own identifiers).
     def preload!(db_type:, ensembl_db_name:, release:, ensembl_ids:)
       release = release.to_i
       return if release <= 0
@@ -35,15 +38,15 @@ module Scfair
       return if ids.empty?
 
       key = cache_key(db_type, ensembl_db_name, release)
-      return if @loaded_keys.include?(key)
+      target_ids = ids.to_set - (@read_ids_by_cache_key[key] || Set.new)
+      return if target_ids.empty?
 
-      target_ids = ids.to_set
       if db_type.to_s == AsapData::EnsemblCovidLoader::SUBDOMAIN
         gtf_path = AsapData::EnsemblCovidLoader.cached_gtf_path(release: release)
         if gtf_path
-          @names_by_cache_key[key] = AsapData::EnsemblCovidLoader.gene_names_from_gtf(gtf_path, target_ids)
-          @annotations_by_cache_key[key] = covid_gene_annotations(gtf_path, target_ids)
-          @loaded_keys << key
+          store_release_genes(key, target_ids,
+                              AsapData::EnsemblCovidLoader.gene_names_from_gtf(gtf_path, target_ids),
+                              covid_gene_annotations(gtf_path, target_ids))
         end
         return
       end
@@ -74,12 +77,19 @@ module Scfair
         annotation[:chromosome] = seq_region_names&.[](seq_region_id)
       end
 
-      @names_by_cache_key[key] = names
-      @annotations_by_cache_key[key] = annotations
-      @loaded_keys << key
+      store_release_genes(key, target_ids, names, annotations)
     rescue StandardError => e
       Rails.logger.warn("[EnsemblReleaseGeneNameResolver] preload failed: #{e.class}: #{e.message}")
       nil
+    end
+
+    # True when the gene tables of the release have been read for ensembl_id (preload!), whether or not they hold
+    # the gene: the release's annotation then decides, and a gene without a name there has none.
+    def release_tables_read_for?(ensembl_id, db_type:, ensembl_db_name:, release:)
+      stable_id = normalize_id(ensembl_id)
+      return false if stable_id.blank?
+
+      @read_ids_by_cache_key[cache_key(db_type, ensembl_db_name, release)]&.include?(stable_id) || false
     end
 
     def gene_name_for(ensembl_id, db_type:, ensembl_db_name:, release:)
@@ -124,6 +134,12 @@ module Scfair
     end
 
     private
+
+    def store_release_genes(key, read_ids, names, annotations)
+      (@names_by_cache_key[key] ||= {}).merge!(names)
+      (@annotations_by_cache_key[key] ||= {}).merge!(annotations)
+      (@read_ids_by_cache_key[key] ||= Set.new).merge(read_ids)
+    end
 
     def cache_key(db_type, ensembl_db_name, release)
       [db_type.to_s, ensembl_db_name.to_s, release.to_i].join(':')

@@ -2,6 +2,7 @@
 
 require_relative 'test_base_without_fixtures'
 require 'minitest/mock'
+require 'tmpdir'
 
 class ScfairEnsemblReferenceLookupTest < TestBaseWithoutFixtures
   test 'gene_for_reference_and_index resolves gene_name from ASAP genes by ensembl id' do
@@ -52,6 +53,76 @@ class ScfairEnsemblReferenceLookupTest < TestBaseWithoutFixtures
       biotype: 'gene',
       release: 114
     )
+  end
+
+  # A local Ensembl dump of release 114 (homo_sapiens): TP53 named, MT-TF without a display xref (no gene_name).
+  def with_fake_release_dump
+    Dir.mktmpdir('scfair_ensembl_') do |base|
+      dir = File.join(base, 'vertebrates', '114', 'homo_sapiens')
+      FileUtils.mkdir_p(dir)
+      gene = lambda do |id, biotype, seq_region_id, xref, stable_id|
+        [id, biotype, '1', seq_region_id, '100', '900', '1', xref, 'ensembl', 'desc', '1', '1', stable_id, '1', '', ''].join("\t")
+      end
+      File.write(File.join(dir, 'gene.txt'), [
+        gene.call('1', 'protein_coding', '10', '501', 'ENSG00000141510'),
+        gene.call('2', 'Mt_tRNA', '12', '\\N', 'ENSG00000210049')
+      ].join("\n") + "\n")
+      File.write(File.join(dir, 'xref.txt'), "501\t1\tTP53\tTP53\t1\tdesc\n")
+      File.write(File.join(dir, 'seq_region.txt'), "10\t17\t1\t83257441\n12\tMT\t1\t16569\n")
+      previous = ENV['ENSEMBL_DATA_DIR']
+      ENV['ENSEMBL_DATA_DIR'] = base
+      yield
+    ensure
+      ENV['ENSEMBL_DATA_DIR'] = previous
+    end
+  end
+
+  # A lookup on the fake dump whose ASAP organism and current gene table are stubbed: every current gene is named
+  # "CURRENT-NAME".
+  def fake_dump_lookup
+    lookup = Scfair::EnsemblReferenceLookup.new(release_gene_names: Scfair::EnsemblReleaseGeneNameResolver.new)
+    organism = Struct.new(:id, :ensembl_db_name, :ensembl_subdomain_id).new(1, 'homo_sapiens', 1)
+    lookup.define_singleton_method(:remote_available?) { true }
+    lookup.define_singleton_method(:remote_organism_for_tax_id) { |_tax_id| organism }
+    lookup.define_singleton_method(:ensembl_subdomain_for_organism) { |_organism| :vertebrates }
+    lookup.define_singleton_method(:gene_for_reference_and_index) { |_reference, _index| Struct.new(:name).new('CURRENT-NAME') }
+    lookup
+  end
+
+  def expected_name(lookup, index_id, release: 114)
+    lookup.expected_feature_name(feature_reference: 'NCBITaxon:9606', index_id: index_id, biotype: 'gene', release: release)
+  end
+
+  # schema.md feature_name: "If a gene_name attribute is not assigned, then this MUST default to the var.index
+  # feature identifier." ASAP's current gene name stands in only when the release's gene tables are not in ASAP.
+  test 'expected_feature_name defaults to the index identifier when the release assigns no gene_name' do
+    with_fake_release_dump do
+      lookup = fake_dump_lookup
+      lookup.preload_release_gene_names(feature_reference: 'NCBITaxon:9606', release: 114,
+                                        ensembl_ids: %w[ENSG00000141510 ENSG00000210049 ENSG00000999999])
+
+      assert_equal 'TP53', expected_name(lookup, 'ENSG00000141510')
+      assert_equal 'ENSG00000210049', expected_name(lookup, 'ENSG00000210049')
+      # Read in the release's tables but absent from them: no gene_name assigned either.
+      assert_equal 'ENSG00000999999', expected_name(lookup, 'ENSG00000999999')
+      # No gene tables for release 113 in ASAP: the current gene name stands in.
+      assert_equal 'CURRENT-NAME', expected_name(lookup, 'ENSG00000210049', release: 113)
+    end
+  end
+
+  # var, raw.var and the perturb intended features share one lookup and preload their own identifiers.
+  test 'a later preload of the same release reads the identifiers not read yet' do
+    with_fake_release_dump do
+      lookup = fake_dump_lookup
+      lookup.preload_release_gene_names(feature_reference: 'NCBITaxon:9606', release: 114, ensembl_ids: %w[ENSG00000141510])
+      assert_equal 'CURRENT-NAME', expected_name(lookup, 'ENSG00000210049')
+
+      lookup.preload_release_gene_names(feature_reference: 'NCBITaxon:9606', release: 114, ensembl_ids: %w[ENSG00000210049])
+      assert_equal 'ENSG00000210049', expected_name(lookup, 'ENSG00000210049')
+      assert_equal 'TP53', expected_name(lookup, 'ENSG00000141510')
+      assert_equal({ biotype: 'Mt_tRNA', chromosome: 'MT' },
+                   lookup.gene_annotation_at_release(feature_reference: 'NCBITaxon:9606', ensembl_id: 'ENSG00000210049', release: 114))
+    end
   end
 
   test 'resolve_release_for_gene_reference prefers declared release' do

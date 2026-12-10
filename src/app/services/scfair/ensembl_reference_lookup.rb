@@ -257,7 +257,11 @@ module Scfair
           release: release
         )
         return release_name if release_name.present?
-
+        # schema.md feature_name: "If a gene_name attribute is not assigned, then this MUST default to the var.index
+        # feature identifier." Once the gene tables of the release have been read for it, they decide; ASAP's
+        # current gene name stands in only when ASAP does not hold those tables.
+        return normalized_index if release_tables_read?(feature_reference: feature_reference, ensembl_id: normalized_index,
+                                                        release: release)
         return normalized_index unless remote_available?
 
         gene = gene_for_reference_and_index(feature_reference, index)
@@ -372,6 +376,17 @@ module Scfair
       @release_gene_names.gene_name_for(ensembl_id, **source, release: release)
     rescue StandardError
       nil
+    end
+
+    def release_tables_read?(feature_reference:, ensembl_id:, release:)
+      return false if release.blank?
+
+      source = release_dump_source(feature_reference)
+      return false unless source
+
+      @release_gene_names.release_tables_read_for?(ensembl_id, **source, release: release)
+    rescue StandardError
+      false
     end
 
     # Ensembl division and database name of the local dumps for a feature_reference, memoized: the per-feature

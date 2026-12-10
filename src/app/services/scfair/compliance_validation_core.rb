@@ -207,11 +207,12 @@ module Scfair
     end
 
     # Validators address AnnData paths (obs/..., uns/...) as 'h5ad' whatever the container: an AnnData-Zarr
-    # store (.zarr directory or .zarr.zip archive) holds the same AnnData layout as an .h5ad file.
+    # store (.zarr directory or .zarr.zip archive) holds the same AnnData layout as an .h5ad file, and a
+    # .h5mu file is read as its global obs/uns/obsm with the var and X of mod['rna'].
     def detect_format(path)
       name = File.basename(path.to_s.chomp('/')).downcase
       return 'loom' if name.end_with?('.loom')
-      return 'h5ad' if name.end_with?('.h5ad', '.zarr', '.zarr.zip')
+      return 'h5ad' if name.end_with?('.h5ad', '.h5mu', '.zarr', '.zarr.zip')
 
       nil
     end

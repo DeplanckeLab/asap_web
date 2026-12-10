@@ -7,8 +7,8 @@ ENV['ASAP_RUN_CONTAINER'] ||= 'asap_run_test'
 
 # File types accepted by the single-file scFAIR check (schema.md General Requirements "File formats").
 class ComplianceFileCheckQueueServiceTest < ActiveSupport::TestCase
-  test 'accepts .h5ad, .loom and AnnData-Zarr .zarr.zip uploads' do
-    %w[data.h5ad DATA.LOOM spatial.zarr.zip].each do |name|
+  test 'accepts .h5ad, .loom, .h5mu and AnnData-Zarr .zarr.zip uploads' do
+    %w[data.h5ad DATA.LOOM multiome.h5mu spatial.zarr.zip].each do |name|
       assert ComplianceFileCheckQueueService.allowed_extension?(name), name
     end
     %w[data.zip data.zarr data.csv].each do |name|
@@ -18,6 +18,7 @@ class ComplianceFileCheckQueueServiceTest < ActiveSupport::TestCase
 
   test 'gives a downloaded file the extension of its detected format' do
     assert_equal '.zarr.zip', ComplianceFileCheckQueueService.extension_for_format('zarr.zip')
+    assert_equal '.h5mu', ComplianceFileCheckQueueService.extension_for_format('h5mu')
     assert_equal '.loom', ComplianceFileCheckQueueService.extension_for_format('loom')
     assert_equal '.h5ad', ComplianceFileCheckQueueService.extension_for_format('h5ad')
   end
@@ -34,6 +35,8 @@ class ComplianceFileCheckQueueServiceTest < ActiveSupport::TestCase
   end
 
   test 'the unsupported format message names the accepted formats' do
-    assert_match(/AnnData-Zarr \(\.zarr\.zip, for spatial datasets\)/, ComplianceFileCheckQueueService.unsupported_format_error_message)
+    message = ComplianceFileCheckQueueService.unsupported_format_error_message
+    assert_match(/AnnData-Zarr \(\.zarr\.zip, for spatial datasets\)/, message)
+    assert_match(/H5MU \(\.h5mu, for multiome datasets\)/, message)
   end
 end

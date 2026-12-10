@@ -6,6 +6,8 @@ module Scfair
   # "File formats", schema_spatial.md "File formats").
   class ExtractStructureValidator
     H5AD_REQUIRED_GROUPS = %w[obs var X].freeze
+    # .h5mu: global obs, modalities under mod (their X and var: MultiomeStructureValidator).
+    H5MU_REQUIRED_GROUPS = %w[obs mod].freeze
     LOOM_REQUIRED_GROUPS = %w[matrix col_attrs row_attrs attrs].freeze
     FILE_FORMAT_CHECK_ID = 'h5ad.file_format'
 
@@ -145,15 +147,17 @@ module Scfair
     end
 
     def validate_h5ad_structure(errors, warnings, valid_checks)
-      missing_groups = H5AD_REQUIRED_GROUPS - groups_present
+      required = container['type'].to_s == 'h5mu' ? H5MU_REQUIRED_GROUPS : H5AD_REQUIRED_GROUPS
+      missing_groups = required - groups_present
       if missing_groups.any?
         missing_groups.each do |group|
           errors << { field: group, message: "Missing #{group} group" }
         end
       end
 
+      matrix_label = container['type'].to_s == 'h5mu' ? " (mod['rna'].X)" : ''
       if n_obs <= 0 || n_vars <= 0
-        errors << { field: 'X', message: 'AnnData has invalid or unreadable matrix shape' }
+        errors << { field: 'X', message: "AnnData has invalid or unreadable matrix shape#{matrix_label}" }
       else
         valid_checks << { field: 'X', message: "Matrix shape OK (#{n_obs} cells x #{n_vars} genes)" }
       end

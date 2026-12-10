@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Parse H5AD, AnnData-Zarr (.zarr directory or .zarr.zip archive) or Loom files into minimal extract JSON
-(extraction only, no checks).
+"""Parse H5AD, H5MU (MuData), AnnData-Zarr (.zarr directory or .zarr.zip archive) or Loom files into minimal
+extract JSON (extraction only, no checks).
 
 Output matches src/config/scfair/minimal_extract_spec.json.
 
@@ -1062,6 +1062,88 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
     return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": {"type": "h5ad"}, **parsed}
 
 
+# Multiome (schema_multiome.md): a MuData object in H5MU format, with exactly the modalities "rna" and "atac".
+# The core obs, uns and obsm are the global ones; X, raw, layers and var are those of each modality. The
+# extract's var/raw/matrix come from mod['rna'] (core gene rules); "multiome" summarises every modality,
+# with mod['atac'].var and raw for the atac var rules.
+MULTIOME_VAR_MODALITY = "atac"
+
+
+def read_uns_scalars(group: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in list_group_columns(group):
+        val = read_dataset_scalar(group, key)
+        if val is not None:
+            out[key] = uns_scalar(val)
+    return out
+
+
+def read_obsm_metas(group: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in group.keys():
+        meta = read_obsm_array_meta(group, key)
+        if meta:
+            out[key] = meta
+    return out
+
+
+def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) -> dict[str, Any]:
+    """One modality of a .h5mu file: obs index against the global one, obs columns, uns keys (and scalar
+    values), obsm embeddings, X dimensions; with_var adds var (columns, index) and raw as for an .h5ad."""
+    out: dict[str, Any] = {"encoding_type": decode_attr(mod.attrs.get("encoding-type"))}
+    obs = mod["obs"] if "obs" in mod and is_group(mod["obs"]) else None
+    index = resolve_var_index_series(obs) if obs is not None else None
+    out["n_obs"] = len(index) if index is not None else None
+    out["obs_index_matches"] = index is not None and global_index is not None and index == global_index
+    out["obs_column_names"] = dataframe_stored_column_names(obs) if obs is not None else []
+    uns = mod["uns"] if "uns" in mod and is_group(mod["uns"]) else None
+    out["uns_keys"] = list_group_columns(uns) if uns is not None else []
+    out["uns"] = read_uns_scalars(uns) if uns is not None else {}
+    out["obsm"] = read_obsm_metas(mod["obsm"]) if "obsm" in mod and is_group(mod["obsm"]) else {}
+    out["matrix"] = read_matrix_dims_h5ad(mod)
+    if with_var:
+        var = mod["var"] if "var" in mod and is_group(mod["var"]) else None
+        var_cols = dataframe_stored_column_names(var) if var is not None else []
+        var_series = {col: series for col in var_cols if (series := read_string_series(var, col))}
+        index_series = resolve_var_index_series(var) if var is not None else None
+        var_doc: dict[str, Any] = {"column_names": var_cols, "columns": build_var_columns(var_series, var_cols)}
+        if index_series:
+            var_doc["index"] = var_column(index_series)
+        out["var"] = var_doc
+        out["raw"] = describe_raw(mod, index_series)
+    return out
+
+
+def parse_h5mu(file_path: Path) -> dict[str, Any]:
+    with h5py.File(file_path, "r") as f:
+        mods = f["mod"] if "mod" in f and is_group(f["mod"]) else {}
+        names = sorted(mods.keys()) if mods else []
+        rna = mods["rna"] if "rna" in names and is_group(mods["rna"]) else {}
+        parsed = parse_anndata(f, data_root=rna)
+        global_index = resolve_var_index_series(f["obs"]) if "obs" in f and is_group(f["obs"]) else None
+        multiome: dict[str, Any] = {
+            "modalities": names,
+            "n_obs": len(global_index) if global_index is not None else None,
+            "modality": {
+                name: describe_modality(mods[name], global_index, with_var=name == MULTIOME_VAR_MODALITY)
+                for name in names if is_group(mods[name])
+            },
+        }
+        # MuData stores a boolean mask per modality in the global obsm (obsm['rna'], obsm['atac']): part of the
+        # MuData format, not an embedding.
+        obsm = parsed.get("obsm") or {}
+        masks = [key for key in names if key in obsm and obsm[key].get("dtype") == "bool" and len(obsm[key]["shape"]) == 1]
+        if masks:
+            multiome["obsm_modality_masks"] = masks
+            parsed["obsm"] = {k: v for k, v in obsm.items() if k not in masks} or None
+            inventory_obsm = parsed["file_inventory"]["obsm"]
+            inventory_obsm["keys"] = [k for k in inventory_obsm["keys"] if k not in masks]
+        parsed["file_inventory"]["structure"]["groups_present"] = top_level_groups(f, ["obs", "uns", "obsm", "mod"])
+        container = {"type": "h5mu", "root_encoding_type": decode_attr(f.attrs.get("encoding-type"))}
+    return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": container, **parsed,
+            "multiome": multiome}
+
+
 # AnnData-Zarr (schema_spatial.md "File formats"): a directory with the .zarr extension, or an uncompressed
 # ZIP archive (ZIP_STORED) with the .zarr.zip extension whose root is the root of the store; Zarr format 2 or 3.
 ZARR_DIR_SUFFIX = ".zarr"
@@ -1278,10 +1360,12 @@ def parse_file(file_path: Path) -> dict[str, Any]:
         parsed = parse_h5ad(file_path)
     elif ext == ".loom":
         parsed = parse_loom(file_path)
+    elif ext == ".h5mu":
+        parsed = parse_h5mu(file_path)
     elif zarr_packaging(file_path):
         parsed = parse_zarr(file_path)
     else:
-        raise ValueError(f"Unsupported extension: {ext} (expected .h5ad, .zarr, .zarr.zip or .loom)")
+        raise ValueError(f"Unsupported extension: {ext} (expected .h5ad, .h5mu, .zarr, .zarr.zip or .loom)")
     return assemble_extract(parsed)
 
 
@@ -1391,6 +1475,46 @@ def run_zarr_self_tests(tmp: Path, assert_true: Any) -> None:
             assert_true(False, "Zarr format 3 needs zarr-python 3")
         except RuntimeError as exc:
             assert_true("zarr-python 3" in str(exc), "Zarr format 3 with zarr 2 raises a clear error")
+
+
+def run_h5mu_self_tests(tmp: Path, assert_true: Any) -> None:
+    """A .h5mu file: global obs/uns/obsm, var and X of mod['rna'], per-modality summary."""
+
+    def h5_strings(group: Any, key: str, values: Any) -> None:
+        group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
+
+    path = tmp / "multiome.h5mu"
+    with h5py.File(path, "w") as h:
+        h.attrs["encoding-type"] = "MuData"
+        write_test_anndata(h.create_group("mod/rna"), h5_strings)
+        write_test_anndata(h.create_group("mod/atac"), h5_strings)
+        del h["mod/atac/var/_index"]
+        h5_strings(h["mod/atac/var"], "_index", ["1:100-200", "1:300-450"])
+        h5_strings(h["mod/atac/uns"], "X_approximate_distribution", "count")
+        h["mod/atac/obs/_index"][1] = "other"
+        obs = h.create_group("obs")
+        obs.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": ["donor_id"]})
+        h5_strings(obs, "_index", ["c1", "c2", "c3"])
+        h5_strings(obs, "donor_id", ["d1", "d1", "d2"])
+        h5_strings(h.create_group("uns"), "title", "Multiome")
+        h.create_dataset("obsm/rna", data=np.array([True, True, True]))
+        h.create_dataset("obsm/X_wnn_umap", data=np.zeros((3, 2), dtype=np.float32))
+    ex = parse_file(path)
+    multiome = ex["multiome"]
+    assert_true(ex["format"] == "h5ad" and ex["container"] == {"type": "h5mu", "root_encoding_type": "MuData"}, "h5mu container")
+    assert_true(multiome["modalities"] == ["atac", "rna"] and multiome["n_obs"] == 3, "h5mu modalities")
+    assert_true(multiome["modality"]["rna"]["obs_index_matches"] and not multiome["modality"]["atac"]["obs_index_matches"],
+                "modality obs index compared with the global one")
+    assert_true(multiome["modality"]["rna"]["obs_column_names"] == ["assay_ontology_term_id", "donor_id"], "modality obs columns")
+    assert_true(multiome["modality"]["atac"]["uns"]["X_approximate_distribution"]["value"] == "count", "modality uns values")
+    assert_true(multiome["modality"]["atac"]["var"]["index"]["per_feature_values"] == ["1:100-200", "1:300-450"], "atac var index")
+    assert_true("var" not in multiome["modality"]["rna"], "rna var is the extract var")
+    assert_true(ex["var"]["index"]["per_feature_values"] == ["ENSG00000000001", "ENSG00000000002"], "extract var from mod['rna']")
+    assert_true(ex["file_inventory"]["matrix"] == {"n_obs": 3, "n_vars": 2, "encoding": "csr_matrix"}, "matrix from mod['rna']")
+    assert_true(ex["file_inventory"]["obs"]["column_names"] == ["donor_id"] and ex["uns"]["title"]["value"] == "Multiome",
+                "global obs and uns")
+    assert_true(list(ex["obsm"]) == ["X_wnn_umap"] and multiome["obsm_modality_masks"] == ["rna"], "MuData masks left out of obsm")
+    assert_true(ex["file_inventory"]["structure"]["groups_present"] == ["mod", "obs", "obsm", "uns"], "h5mu groups")
 
 
 def run_self_tests(fixture_path: Path | None = None) -> None:
@@ -1591,6 +1715,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
             )
             assert_true(summarize_segment_ids(h, "uns/spatial", {"segment_id": ["na"]}) is None, "segment summary needs both columns")
         run_zarr_self_tests(Path(tmp), assert_true)
+        run_h5mu_self_tests(Path(tmp), assert_true)
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

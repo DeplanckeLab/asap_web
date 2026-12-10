@@ -9,10 +9,11 @@ module Scfair
 
     BOOL_VALUES = %w[true false True False].freeze
 
-    def initialize(field_values:, format:)
+    # atac_features: true for mod['atac'].var of a .h5mu file (MultiomeStructureValidator); nil decides from the assays.
+    def initialize(field_values:, format:, atac_features: nil)
       @field_values = field_values || {}
       @format = format.to_s
-      @atac = AssayProjectTypeHelper.atac_feature_var?(@field_values, @format)
+      @atac = atac_features.nil? ? AssayProjectTypeHelper.atac_feature_var?(@field_values, @format) : atac_features
       atac_rules = Rules.atac_extension_rules
       @required_fields = @atac ? atac_rules[:var_required_fields] : Rules.required_var_fields
       @biotype_values = @atac ? atac_rules[:var_feature_biotype_values] : Rules.enum_field_values('feature_biotype')

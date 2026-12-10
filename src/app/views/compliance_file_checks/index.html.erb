@@ -46,10 +46,10 @@
 
     <div class="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-blue-400 transition-colors"
          data-isolated-compliance-target="dropzone">
-      <p class="text-gray-700 font-medium">Choose a `.loom` or `.h5ad` file (spatial datasets: also an AnnData-Zarr `.zarr.zip`)</p>
+      <p class="text-gray-700 font-medium">Choose a `.loom` or `.h5ad` file (multiome datasets: also `.h5mu`; spatial datasets: also an AnnData-Zarr `.zarr.zip`)</p>
       <p class="text-gray-500 text-sm mt-1">or drag and drop here</p>
       <input type="file"
-             accept=".loom,.h5ad,.zip"
+             accept=".loom,.h5ad,.h5mu,.zip"
              class="hidden"
              data-isolated-compliance-target="fileInput"
              data-action="change->isolated-compliance#fileSelected">

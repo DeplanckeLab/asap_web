@@ -50,6 +50,14 @@ module Scfair
       warnings.concat(embeddings[:warnings])
       valid_checks.concat(embeddings[:valid_checks])
 
+      if MultiomeStructureValidator.applies?(@extract)
+        tick('multiome', 'Checking the multiome (.h5mu) structure', 68)
+        multiome = MultiomeStructureValidator.new(extract: @extract, field_values: field_values).call
+        errors.concat(multiome[:errors])
+        warnings.concat(multiome[:warnings])
+        valid_checks.concat(multiome[:valid_checks])
+      end
+
       Result.new(
         valid?: errors.empty?,
         errors: errors,

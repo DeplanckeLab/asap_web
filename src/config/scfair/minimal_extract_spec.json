@@ -67,16 +67,39 @@
     "container": {
       "description": "AnnData files only: the container the AnnData object was read from, for the file format rules (schema.md General Requirements \"File formats\", schema_spatial.md \"File formats\").",
       "shape": {
-        "type": "string — h5ad | zarr",
+        "type": "string — h5ad | zarr | h5mu",
         "packaging": "string — zarr only: directory (.zarr) | zip (.zarr.zip)",
         "zarr_format": "integer | null — zarr only: 2 (.zgroup at the root) or 3 (zarr.json at the root); null when neither is found",
         "consolidated": "boolean — zarr only: consolidated metadata present (.zmetadata, or consolidated_metadata in the format 3 root zarr.json)",
-        "root_encoding_type": "string | null — zarr only: encoding-type attribute of the root group (\"anndata\" when written by AnnData)",
+        "root_encoding_type": "string | null — zarr and h5mu: encoding-type attribute of the root group (\"anndata\" when written by AnnData, \"MuData\" for a .h5mu file)",
         "spatialdata": "boolean — zarr only: the store is a SpatialData store (root attribute spatialdata_attrs, or element groups images/labels/points/shapes/tables without an AnnData root)",
         "zip": {
           "n_entries": "integer — zip only: archive entries",
           "n_compressed_entries": "integer — zip only: file entries not stored with ZIP_STORED",
           "root_is_store": "boolean — zip only: .zgroup or zarr.json at the archive root (when false, the store is not read and the AnnData sections are empty)"
+        }
+      }
+    },
+
+    "multiome": {
+      "description": "h5mu only (schema_multiome.md). The extract's obs, uns, obsm, paired_fields and facet_pairs are the global ones; var, raw, file_inventory.var and file_inventory.matrix are those of mod['rna']. The boolean modality masks MuData writes in the global obsm (obsm['rna'], obsm['atac']) are left out of obsm.",
+      "shape": {
+        "modalities": "string[] — keys under mod, sorted",
+        "n_obs": "integer — length of the global obs index",
+        "obsm_modality_masks": "string[] optional — global obsm keys left out as MuData modality masks (1-D boolean arrays named after a modality)",
+        "modality": {
+          "modality_name": {
+            "encoding_type": "string — encoding-type attribute of the modality group (\"anndata\")",
+            "n_obs": "integer | null — length of the modality obs index",
+            "obs_index_matches": "boolean — the modality obs index equals the global obs index (same values, same order)",
+            "obs_column_names": "string[] — stored modality obs columns",
+            "uns_keys": "string[] — modality uns keys",
+            "uns": "object — scalar modality uns values, as the top-level uns section",
+            "obsm": "object — modality obsm array metadata, as the top-level obsm section",
+            "matrix": "object — modality X dimensions, as file_inventory.matrix",
+            "var": "object — atac only: {column_names, columns, index} as file_inventory.var.column_names and the var section",
+            "raw": "object — atac only: as the raw section"
+          }
         }
       }
     },

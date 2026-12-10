@@ -209,4 +209,15 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
     result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad', field_values: {}).call
     assert_empty(result[:valid_checks].select { |entry| entry[:check_id] == 'h5ad.file_format' })
   end
+
+  test 'a .h5mu file needs the global obs and the modalities, not a root X' do
+    extract = zarr_extract({}).merge('container' => { 'type' => 'h5mu', 'root_encoding_type' => 'MuData' })
+    extract['file_inventory']['structure'] = { 'groups_present' => %w[mod obs obsm uns] }
+    result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad', field_values: {}).call
+    assert_empty result[:errors]
+
+    extract['file_inventory']['structure'] = { 'groups_present' => %w[obs uns] }
+    result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad', field_values: {}).call
+    assert_equal ['Missing mod group'], result[:errors].map { |entry| entry[:message] }
+  end
 end

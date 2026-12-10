@@ -706,6 +706,19 @@ module Scfair
       kwargs.empty? ? template : format(template, **kwargs)
     end
 
+    # schema_multiome.md (rules.yaml multiome_extension), read by MultiomeStructureValidator.
+    def multiome_extension_rules
+      raw = data[:multiome_extension] || {}
+      {
+        root_encoding_type: (raw[:root_encoding_type] || 'MuData').to_s,
+        modalities: Array(raw[:modalities]).map(&:to_s).freeze,
+        atac_modality: (raw[:atac_modality] || 'atac').to_s,
+        core_uns_keys: Array(raw[:core_uns_keys]).map(&:to_s).freeze,
+        core_uns_key_suffixes: Array(raw[:core_uns_key_suffixes]).map(&:to_s).freeze,
+        modality_uns_keys: Array(raw[:modality_uns_keys]).map(&:to_s).freeze
+      }.freeze
+    end
+
     def assay_suspension_type_map
       raw = cross_field_rule_by_key('CF-1')&.dig(:mapping, :suspension_by_assay_ontology_term_id)
       raw = data.dig(:cross_field, :assay_suspension_type_map) if raw.blank?

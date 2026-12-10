@@ -951,6 +951,21 @@ ontology_lineage:
                     MdomDv, MmulDv, OanaDv, OariDv, OcunDv, PpanDv, PtroDv, RnorDv, SscrDv, SsalDv,
                     EHDAA2, EMAPA, MA, DHBA, HBA, MBA, DMBA, PBA]
 
+# Multiome extension (schema_multiome.md): a paired RNA + ATAC dataset stored as .h5mu (MuData). The core
+# obs, uns and obsm rules apply to the global obs, uns and obsm; mod['rna'] follows the core gene var rules
+# and mod['atac'] the atac var rules. Validated by MultiomeStructureValidator under h5mu.structure.
+multiome_extension:
+  root_encoding_type: MuData
+  # Exactly these modalities, each an AnnData object.
+  modalities: [rna, atac]
+  atac_modality: atac
+  # Core uns keys besides required.uns: MUST be in the global uns, MUST NOT be in mod[...].uns.
+  core_uns_keys: [analysis_pipeline, batch_condition, citation, default_embedding]
+  # {column}_colors
+  core_uns_key_suffixes: [_colors]
+  # The one exception: MUST be in mod['rna'].uns and/or mod['atac'].uns, MUST NOT be in the global uns.
+  modality_uns_keys: [X_approximate_distribution]
+
 # Per-field ontology semantic constraints (roots, forbidden branches, allowed_exact).
 # Drives ontology.semantics.* checks; complements ontology_fields prefixes/format.
 #
@@ -1902,6 +1917,7 @@ checks:
     h5ad_only:
     - h5ad.structure
     - h5ad.file_format
+    - h5mu.structure
     - h5ad.embeddings
     - h5ad.matrix_encoding
   obs.label_pairs:
@@ -2367,12 +2383,14 @@ checks:
     - obs column-order metadata matches stored columns
     - Required obs and uns fields are present
   h5ad.file_format:
-    label: File format (H5AD, AnnData-Zarr)
+    label: File format (H5AD, H5MU, AnnData-Zarr)
     formats:
     - h5ad
-    summary: 'A dataset is a single .h5ad file; a spatial dataset MAY instead be an AnnData-Zarr store
-      (schema.md General Requirements "File formats", schema_spatial.md "File formats").'
+    summary: 'A dataset is a single .h5ad file; a spatial dataset MAY instead be an AnnData-Zarr store, and a
+      paired RNA + ATAC dataset is STRONGLY RECOMMENDED as a .h5mu file (schema.md General Requirements
+      "File formats", schema_spatial.md "File formats", schema_multiome.md).'
     rollup:
+    - '.h5mu (MuData) file: only for a dataset whose assays are all paired RNA + ATAC assays (schema_multiome.md Scope)'
     - 'AnnData-Zarr store (.zarr directory or .zarr.zip archive, Zarr format 2 or 3): only for a spatial dataset'
     - 'Root group written by AnnData (encoding-type "anndata"); a SpatialData store must not be submitted
       in place of an AnnData-Zarr store'
@@ -2391,6 +2409,43 @@ checks:
       zarr_spatial_passed: 'AnnData-Zarr store holding a spatial dataset'
       zarr_not_spatial: 'Only a spatial dataset MAY be submitted as an AnnData-Zarr store; submit this dataset as an .h5ad file (assays: %{assays})'
       zarr_spatial_skipped: 'assay_ontology_term_id values not available: the AnnData-Zarr format rule was not checked'
+  h5mu.structure:
+    label: Multiome (.h5mu) structure
+    formats:
+    - h5ad
+    summary: 'A paired RNA + ATAC dataset stored as .h5mu: a MuData object with the modalities "rna" and "atac"
+      (schema_multiome.md).'
+    rollup:
+    - 'MuData file (root encoding-type "MuData") with exactly the modalities "rna" and "atac", each an AnnData object'
+    - 'The obs index of mod[''rna''] and mod[''atac''] is identical to the global obs index (same values, same order)'
+    - 'The core obs columns are in the global obs (obs.required_presence) and not in mod[...].obs'
+    - 'Every core uns key (required or optional, {column}_colors included) is in the global uns and not in
+      mod[...].uns; X_approximate_distribution is in mod[...].uns only (count or normal)'
+    - 'Embeddings: the core obsm rules apply to the global obsm and to mod[...].obsm; default_embedding names
+      a global obsm key; the boolean modality masks MuData writes in the global obsm are not embeddings'
+    - 'mod[''rna''].var follows the core gene var rules (var.required, var.index, var.cross_field);
+      mod[''atac''].var and raw.var follow the atac var rules (reported as mod/atac/var...)'
+    - 'Not checked here: the fragments file barcodes against the global obs index'
+    messages:
+      scope_passed: 'Every assay is a paired RNA + ATAC assay (%{terms}): the .h5mu format applies'
+      scope_failed: 'A .h5mu file holds a paired RNA + ATAC (multiome) dataset: every assay_ontology_term_id MUST be a paired assay (a descendant of both sc/snATAC-seq and single-cell RNA sequencing); not paired: %{terms}. Submit other datasets as .h5ad'
+      scope_skipped: 'assay_ontology_term_id values not available: the .h5mu scope was not checked'
+      root_passed: 'MuData file (root encoding-type "MuData")'
+      root_failed: 'The .h5mu file MUST be a MuData object saved in the H5MU format (root encoding-type "MuData"); found: %{found}'
+      modalities_passed: 'Exactly the modalities "rna" and "atac", each an AnnData object'
+      modalities_missing: 'The .h5mu file MUST contain the modalities "rna" and "atac"; missing: %{names}'
+      modalities_extra: 'Additional modalities MUST NOT be present (only "rna" and "atac"); found: %{names}'
+      modalities_not_anndata: 'Each modality MUST be an AnnData object (encoding-type "anndata"): %{names}'
+      obs_index_passed: 'The obs index of mod[''%{modality}''] is identical to the global obs index'
+      obs_index_failed: 'The obs index of mod[''%{modality}''] MUST be identical to the global obs index (same values, same order; %{n_mod} observations in the modality, %{n_global} in the global obs)'
+      obs_columns_passed: 'No core obs column in mod[''%{modality}''].obs'
+      obs_columns_failed: 'The core obs columns MUST be in the global obs and MUST NOT be present in mod[''%{modality}''].obs: %{columns}'
+      uns_global_passed: '%{keys} not in the global uns'
+      uns_global_failed: '%{keys} MUST NOT be present in the global uns: store it in mod[''rna''].uns and/or mod[''atac''].uns, for the modality whose X it describes'
+      uns_modality_passed: 'No core uns key in mod[''%{modality}''].uns'
+      uns_modality_failed: 'Core uns keys MUST be stored in the global uns and MUST NOT be present in mod[''%{modality}''].uns: %{keys}'
+      approximate_distribution_failed: 'mod[''%{modality}''].uns[''%{key}''] MUST be one of %{values} (found: %{found})'
+      embeddings_passed: '%{count} embedding(s) in mod[''%{modality}''].obsm follow the obsm rules'
   h5ad.embeddings:
     label: obsm/varm/obsp/varp checks
     formats:

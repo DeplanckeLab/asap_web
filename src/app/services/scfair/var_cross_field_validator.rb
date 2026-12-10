@@ -19,13 +19,14 @@ module Scfair
 
     # gene_policy (Scfair::GenePolicy, project loom only): the scFAIR H5AD export leaves the genes not found in Ensembl
     # out, so the release check does not count them.
-    def initialize(field_values:, format:, lookup: EnsemblReferenceLookup.new, gene_policy: nil)
+    # atac_features: true for mod['atac'].var of a .h5mu file (MultiomeStructureValidator); nil decides from the assays.
+    def initialize(field_values:, format:, lookup: EnsemblReferenceLookup.new, gene_policy: nil, atac_features: nil)
       @field_values = field_values || {}
       @format = format.to_s
       @gene_policy = @format == 'loom' && GenePolicy.valid?(gene_policy) ? gene_policy.to_s : nil
       @lookup = lookup
       @reference_policy = FeatureReferenceTaxonPolicy.new(remote_lookup: lookup)
-      @atac = AssayProjectTypeHelper.atac_feature_var?(@field_values, @format)
+      @atac = atac_features.nil? ? AssayProjectTypeHelper.atac_feature_var?(@field_values, @format) : atac_features
     end
 
     def call

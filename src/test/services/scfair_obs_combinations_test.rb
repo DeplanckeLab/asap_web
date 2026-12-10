@@ -193,7 +193,8 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
       result[:valid_checks].find { |c| c[:field] == 'obs.experimental_condition.label_values' }
     end
 
-    assert_equal 'passed', label_check.call([['CHEBI:16412', 'lipopolysaccharide', 'chemical', 4], ['na', 'na', 'no perturbations', 2]])[:status]
+    # ChEBI names are not loaded in ASAP: the name of CHEBI:16412 is not verified (a warning, maintainer decision 8).
+    assert_equal 'warning', label_check.call([['CHEBI:16412', 'lipopolysaccharide', 'chemical', 4], ['na', 'na', 'no perturbations', 2]])[:status]
     assert_equal 'failed', label_check.call([['CHEBI:16412', 'na', 'chemical', 4], ['na', 'lipopolysaccharide', 'no perturbations', 2]])[:status]
   end
 
@@ -206,10 +207,16 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
       'obs/experimental_condition' => ['salt exposure', 'na'],
       'obs/perturbation_types' => ['chemical', 'no perturbations']
     }
+    # PECO:0007189 is loaded in ASAP, under PECO:0001001.
+    peco = Object.new
+    def peco.exists?(_term) = true
+    def peco.descendant_of?(_term, _root) = true
     peco_check = lambda do |rows|
       NcbiTaxonomyLineageResolver.stub(:shared, LineageStub.new(PLANT_LINEAGE)) do
-        result = Scfair::ExperimentalConditionValidator.new(field_values: base.merge(combos('experimental_condition' => [columns, rows])), format: 'h5ad').call
-        result[:valid_checks].find { |c| c[:field] == 'obs.experimental_condition.plant_condition_terms' }
+        Scfair::OntologyLineageResolver.stub(:new, peco) do
+          result = Scfair::ExperimentalConditionValidator.new(field_values: base.merge(combos('experimental_condition' => [columns, rows])), format: 'h5ad').call
+          result[:valid_checks].find { |c| c[:field] == 'obs.experimental_condition.plant_condition_terms' }
+        end
       end
     end
 

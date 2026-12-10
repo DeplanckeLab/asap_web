@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Validates scFAIR experimental_condition_* and perturbation_types obs fields.
+  # Validates scFAIR experimental_condition_* and perturbation_types obs fields. What ASAP cannot verify for lack
+  # of data (a term not in the ontology tables loaded in ASAP, UniProt accessions and names, which are not loaded)
+  # is reported as a "not verified" warning (maintainer decision 8); an error on the same check takes precedence.
   class ExperimentalConditionValidator
     CHECK_PREFIX = 'obs.experimental_condition'
+    EXAMPLE_LIMIT = 3
 
     def initialize(field_values:, format:)
       @field_values = field_values || {}
@@ -16,6 +19,8 @@ module Scfair
       @term_rules = Rules.experimental_condition_term_rules
       @resolver = OntologyLineageResolver.new
       @term_family_cache = {}
+      @unverified_terms = Hash.new { |hash, key| hash[key] = [] }
+      @unverified_names = []
     end
 
     def call
@@ -171,12 +176,34 @@ module Scfair
         more = issues.size > 5 ? " (and #{issues.size - 5} more)" : ''
         record_failure(errors, valid_checks, check_field:, message: "#{@rules[:id_field]} terms are not allowed: #{sample}#{more}")
       else
-        valid_checks << {
-          field: check_field,
-          status: 'passed',
-          message: "#{@rules[:id_field]} uses allowed condition terms (CHEBI, UniProt, EFO diet/temperature, PECO for plants)"
-        }
+        message = "#{@rules[:id_field]} uses allowed condition terms (CHEBI, UniProt, EFO diet/temperature, PECO for plants)"
+        notes = unverified_term_notes
+        if notes.any?
+          record_warning(valid_checks, check_field:, message: "#{message}; not verified: #{notes.join('; ')}")
+        else
+          valid_checks << { field: check_field, status: 'passed', message: message }
+        end
       end
+    end
+
+    UNVERIFIED_TERM_REASONS = {
+      chemical: 'CHEBI terms not in the ontology tables loaded in ASAP, forbidden branches not checked',
+      protein: 'UniProt accessions checked for format only (UniProt is not loaded in ASAP)',
+      efo: 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked'
+    }.freeze
+
+    def unverified_term_notes
+      UNVERIFIED_TERM_REASONS.filter_map do |family, reason|
+        terms = @unverified_terms[family].uniq
+        next if terms.empty?
+
+        "#{reason}: #{example_list(terms)}"
+      end
+    end
+
+    def example_list(values)
+      shown = values.first(EXAMPLE_LIMIT).join(', ')
+      values.size > EXAMPLE_LIMIT ? "#{shown} and #{values.size - EXAMPLE_LIMIT} more" : shown
     end
 
     def condition_term_issue(term)
@@ -184,15 +211,27 @@ module Scfair
       when :chemical
         if @term_rules[:chemical_forbidden_exact].include?(term)
           "#{term} is a CHEBI term that MUST NOT be used"
+        elsif !@resolver.exists?(term)
+          @unverified_terms[:chemical] << term
+          nil
         elsif (branch = @term_rules[:chemical_forbidden_branches].find { |root| @resolver.descendant_of?(term, root) })
           "#{term} is under #{branch}, which MUST NOT be used"
         end
       when :protein
         accession = term.split(':', 2).last.to_s
-        "#{term}: not a UniProt accession" unless accession.match?(@term_rules[:uniprot_accession_pattern])
+        return "#{term}: not a UniProt accession" unless accession.match?(@term_rules[:uniprot_accession_pattern])
+
+        @unverified_terms[:protein] << term
+        nil
       when :diet, :temperature, :plant
         nil
       when :efo_other
+        # Not in ASAP's EFO: whether it is a diet term cannot be checked.
+        unless @resolver.exists?(term)
+          @unverified_terms[:efo] << term
+          return nil
+        end
+
         diet_terms = @term_rules[:diet_terms].map { |diet_term| ", #{diet_term}" }.join
         "#{term}: EFO terms must be diet (#{@term_rules[:diet_root]} or a descendant#{diet_terms}) or temperature (#{@term_rules[:temperature_term]})"
       else
@@ -277,6 +316,8 @@ module Scfair
 
       allowed_extra = [GENETIC_TYPE]
       allowed_extra += Rules.organism_plant_perturbation_types if terms.any? { |term| condition_term_family(term) == :plant }
+      # An EFO term not in ASAP's EFO may be a diet term (reported "not verified" by the terms check).
+      allowed_extra << TYPE_BY_FAMILY[:diet] if terms.any? { |term| efo_not_loaded?(term) }
       missing = required - types
       extra = types - required - allowed_extra
       return nil if missing.empty? && extra.empty?
@@ -285,6 +326,10 @@ module Scfair
       parts << "missing #{missing.join(', ')}" if missing.any?
       parts << "unexpected #{extra.join(', ')}" if extra.any?
       "#{id_value} with #{types_value.inspect} (#{parts.join('; ')})"
+    end
+
+    def efo_not_loaded?(term)
+      condition_term_family(term) == :efo_other && !@resolver.exists?(term)
     end
 
     # Older extracts (no per-cell pairing): every required type must appear in some value.
@@ -340,6 +385,11 @@ module Scfair
           messages << "#{@rules[:label_field]} MUST hold the name of each #{@rules[:id_field]} term in the same order: #{sample}#{more}"
         end
         record_failure(errors, valid_checks, check_field:, message: messages.join('; '))
+      elsif @unverified_names.any?
+        record_warning(valid_checks, check_field:,
+                       message: "#{@rules[:label_field]} matches \"#{@na_value}\" where required; names not verified " \
+                                "(term not in the ontology tables loaded in ASAP; ChEBI and UniProt names are not loaded): " \
+                                "#{example_list(@unverified_names.uniq)}")
       else
         valid_checks << {
           field: check_field,
@@ -360,12 +410,14 @@ module Scfair
         next "#{term}: a name is required, got #{label.inspect}" if label == @na_value
 
         if term.start_with?(ANTIBODY_PREFIX)
-          next if label.start_with?(ANTIBODY_PREFIX)
+          next "#{term}: the antibody name MUST start with \"#{ANTIBODY_PREFIX}\" (got #{label.inspect})" unless label.start_with?(ANTIBODY_PREFIX)
 
-          next "#{term}: the antibody name MUST start with \"#{ANTIBODY_PREFIX}\" (got #{label.inspect})"
+          @unverified_names << term
+          next
         end
 
         expected = condition_term_name(term)
+        @unverified_names << term if expected.nil?
         next if expected.nil? || expected == label
 
         "#{term}: expected #{expected.inspect}, got #{label.inspect}"
@@ -441,9 +493,11 @@ module Scfair
       end
 
       root = Rules.organism_plant_experimental_condition_root
+      not_loaded = []
       if root
         resolver = OntologyLineageResolver.new
-        outside = peco_terms.select { |term| resolver.exists?(term) && !resolver.descendant_of?(term, root) }
+        not_loaded = peco_terms.reject { |term| resolver.exists?(term) }
+        outside = (peco_terms - not_loaded).reject { |term| resolver.descendant_of?(term, root) }
         issues << "#{outside.first(3).join(', ')}: must be under #{root}" if outside.any?
       end
 
@@ -471,14 +525,15 @@ module Scfair
         end
       end
 
+      message = "#{prefixes.join('/')} experimental condition terms are valid for this plant dataset"
       if issues.any?
         record_failure(errors, valid_checks, check_field:, message: issues.join('; '))
+      elsif not_loaded.any?
+        record_warning(valid_checks, check_field:,
+                       message: "#{message}; not verified under #{root} (not in the ontology tables loaded in ASAP): " \
+                                "#{example_list(not_loaded)}")
       else
-        valid_checks << {
-          field: check_field,
-          status: 'passed',
-          message: "#{prefixes.join('/')} experimental condition terms are valid for this plant dataset"
-        }
+        valid_checks << { field: check_field, status: 'passed', message: message }
       end
     end
 
@@ -544,6 +599,11 @@ module Scfair
     def record_failure(errors, valid_checks, check_field:, message:)
       errors << { field: check_field, message: message }
       valid_checks << { field: check_field, status: 'failed', message: message }
+    end
+
+    # A rule ASAP cannot verify for lack of data (the compliance report promotes it to a warning).
+    def record_warning(valid_checks, check_field:, message:)
+      valid_checks << { field: check_field, status: 'warning', message: message }
     end
   end
 end

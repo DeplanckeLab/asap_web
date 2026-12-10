@@ -5,7 +5,7 @@ module Scfair
   # NCBITaxon:33208 for Metazoa or NCBITaxon:33090 for Viridiplantae, or a descendant of either."
   # The clades come from rules.yaml ontology_fields.organism_ontology_term_id.allowed_clades; the lineage
   # from the ASAP NCBI taxonomy table (NcbiTaxonomyLineageResolver, loaded by ncbi_taxonomy:load_nodes).
-  # Without that table, or for a taxon absent from it, the check is skipped (it cannot be decided).
+  # Without that table, or for a taxon absent from it, the rule is not verified: a warning (maintainer decision 8).
   class UnsOrganismCladeValidator
     CHECK_FIELD = 'ontology.semantics.organism_ontology_term_id.lineage'
     TERM_FIELD = 'organism_ontology_term_id'
@@ -29,10 +29,10 @@ module Scfair
       clade = clades.find { |_term, id| id == tax_id }&.first
       return pass(term_id, clade) if clade
 
-      return skip('NCBI taxonomy not loaded in ASAP; cannot check the organism kingdom') unless @lineage.taxonomy_available?
+      return not_verified('NCBI taxonomy not loaded in ASAP') unless @lineage.taxonomy_available?
 
       ancestors = Array(@lineage.self_and_ancestors(tax_id))
-      return skip("#{term_id} is not in the ASAP NCBI taxonomy table; cannot check the organism kingdom") if ancestors.size <= 1
+      return not_verified("#{term_id} is not in the ASAP NCBI taxonomy table") if ancestors.size <= 1
 
       clade = clades.find { |_term, id| ancestors.include?(id) }&.first
       return pass(term_id, clade) if clade
@@ -65,6 +65,11 @@ module Scfair
 
     def skip(message)
       { errors: [], valid_checks: [{ field: CHECK_FIELD, status: 'skipped', message: message }] }
+    end
+
+    def not_verified(reason)
+      message = "Organism kingdom not verified: #{reason}"
+      { errors: [], valid_checks: [{ field: CHECK_FIELD, status: 'warning', message: message }] }
     end
   end
 end

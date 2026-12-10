@@ -88,14 +88,33 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
     [result, result[:valid_checks].find { |entry| entry[:field] == 'obs.experimental_condition.plant_condition_terms' }]
   end
 
+  # PECO terms loaded in ASAP, all under PECO:0001001 (plant exposure).
+  PecoLoaded = Struct.new(:loaded) do
+    def exists?(term) = loaded.include?(term)
+    def descendant_of?(_term, _root) = true
+  end
+
   test 'accepts PECO terms with a matching perturbation type for Viridiplantae' do
-    result, check = plant_condition_check(
-      organism: 'NCBITaxon:33090',
-      ids: ['PECO:0007183', 'na'],
-      types: ['environmental', 'no perturbations']
-    )
+    result, check = Scfair::OntologyLineageResolver.stub(:new, PecoLoaded.new(%w[PECO:0007183])) do
+      plant_condition_check(
+        organism: 'NCBITaxon:33090',
+        ids: ['PECO:0007183', 'na'],
+        types: ['environmental', 'no perturbations']
+      )
+    end
 
     assert_equal 'passed', check[:status]
+    assert_empty result[:errors]
+  end
+
+  # Maintainer decision 8: a PECO term not in the ontology tables loaded in ASAP is not verified (a warning).
+  test 'PECO terms not loaded in ASAP are not verified' do
+    result, check = Scfair::OntologyLineageResolver.stub(:new, PecoLoaded.new([])) do
+      plant_condition_check(organism: 'NCBITaxon:33090', ids: ['PECO:0007183'], types: ['environmental'])
+    end
+
+    assert_equal 'warning', check[:status]
+    assert_match(/not verified under PECO:0001001 \(not in the ontology tables loaded in ASAP\): PECO:0007183/, check[:message])
     assert_empty result[:errors]
   end
 

@@ -135,6 +135,40 @@ class ScfairObsLabelPairConstraintEvaluatorTest < TestBaseWithoutFixtures
     assert_equal 'failed', label_pair[:status]
   end
 
+  # Maintainer decision 8: an ID not in ASAP's ontology tables leaves its label not verified (a warning); a
+  # mismatch on another ID is still an error.
+  test 'labels of IDs absent from the ASAP ontology tables are not verified' do
+    lookup = { 'FBbt:00000015' => Struct.new(:name).new('thorax') }
+    loaded = Object.new
+    def loaded.exists?(identifier:) = identifier == 'FBbt:00000015'
+    evaluate = lambda do |pairs|
+      CellOntologyTerm.stub(:active_original_by_identifier, ->(identifier) { lookup[identifier] }) do
+        CellOntologyTerm.stub(:active_original_or_successor, ->(_identifier) { nil }) do
+          CellOntologyTerm.stub(:original, loaded) do
+            Scfair::ObsLabelPairConstraintEvaluator.new(
+              field_values: {
+                'obs/tissue_ontology_term_id' => ['FBbt:00000015 || FBbt:99999999'],
+                'obs/tissue_ontology_term_id#label_pairs' => [pairs]
+              },
+              format: 'h5ad'
+            ).call
+          end
+        end
+      end
+    end
+
+    result = evaluate.call('FBbt:00000015 || FBbt:99999999 || thorax || new structure')
+    label_pair = result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }
+    assert_equal 'warning', label_pair[:status]
+    assert_equal 'obs/tissue not verified for FBbt:99999999: term not in the ontology tables loaded in ASAP', label_pair[:message]
+    assert_empty result[:errors]
+
+    result = evaluate.call('FBbt:00000015 || FBbt:99999999 || abdomen || new structure')
+    label_pair = result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }
+    assert_equal 'failed', label_pair[:status]
+    assert_match(/ID\/label mismatch for FBbt:00000015/, label_pair[:message])
+  end
+
   test 'label_pair_token_pairs splits ids and labels in half' do
     assert_equal [%w[A a]], Scfair::Rules.label_pair_token_pairs('A || a')
     assert_equal [%w[A a], %w[B b]], Scfair::Rules.label_pair_token_pairs('A || B || a || b')

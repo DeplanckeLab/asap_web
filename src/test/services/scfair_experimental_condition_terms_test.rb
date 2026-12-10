@@ -32,9 +32,51 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
   end
 
   test 'accepts chemical, protein, antibody, diet and temperature terms' do
-    result = validate(['CHEBI:16412 || EFO:0001702 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112', 'na'])
-
+    result = validate(['CHEBI:16412 || EFO:0001702 || EFO:0002757', 'na'])
     assert_equal 'passed', check(result, 'terms')[:status], result[:errors].inspect
+
+    # UniProt is not loaded in ASAP: the accessions are checked for format only, a "not verified" warning.
+    result = validate(['CHEBI:16412 || EFO:0001702 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112', 'na'])
+    terms = check(result, 'terms')
+    assert_equal 'warning', terms[:status]
+    assert_includes terms[:message], 'not verified: UniProt accessions checked for format only (UniProt is not loaded in ASAP): ' \
+                                     'anti-uniprot:Q99467, uniprot:P05112'
+    refute result[:errors].any? { |entry| entry[:field] == 'obs.experimental_condition.terms' }
+  end
+
+  # Maintainer decision 8: CHEBI and EFO terms absent from the ontology tables loaded in ASAP are not verified
+  # (warning); an EFO term ASAP does not know may be a diet term, so "diet" is accepted for it.
+  test 'CHEBI and EFO terms not loaded in ASAP are not verified' do
+    partial = Struct.new(:loaded) do
+      def exists?(term) = loaded.include?(term)
+      def descendant_of?(_term, _root) = false
+    end
+    values = {
+      Scfair::Rules.metadata_column_list_key('obs') => COLUMNS,
+      'obs/experimental_condition_ontology_term_id' => ['CHEBI:16412 || EFO:9999999', 'CHEBI:24431'],
+      'obs/experimental_condition' => ['label || label', 'label'],
+      'obs/perturbation_types' => ['chemical || diet', 'chemical']
+    }
+    result = Scfair::OntologyLineageResolver.stub(:new, partial.new([])) do
+      Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+    end
+    terms = check(result, 'terms')
+    assert_equal 'failed', terms[:status], 'a forbidden CHEBI term is still an error'
+    assert_includes terms[:message], 'CHEBI:24431 is a CHEBI term that MUST NOT be used'
+
+    values['obs/experimental_condition_ontology_term_id'] = ['CHEBI:16412 || EFO:9999999']
+    values['obs/experimental_condition'] = ['label || label']
+    values['obs/perturbation_types'] = ['chemical || diet']
+    values[KEY] = { 'experimental_condition' => { 'columns' => COLUMNS, 'rows' => [['CHEBI:16412 || EFO:9999999', 'label || label', 'chemical || diet', 3]] } }
+    result = Scfair::OntologyLineageResolver.stub(:new, partial.new([])) do
+      Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+    end
+    terms = check(result, 'terms')
+    assert_equal 'warning', terms[:status]
+    assert_includes terms[:message], 'CHEBI terms not in the ontology tables loaded in ASAP, forbidden branches not checked: CHEBI:16412'
+    assert_includes terms[:message], 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked: EFO:9999999'
+    assert_equal 'passed', check(result, 'perturbation_type_derivation')[:status], result[:errors].inspect
+    assert_empty result[:errors]
   end
 
   test 'rejects forbidden CHEBI terms, forbidden branches, other EFO terms and unknown prefixes' do
@@ -104,11 +146,21 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
 
   test 'experimental_condition labels name each term in the same order' do
     ok = validate_labels([
+      ['EFO:0001702 || EFO:0002757', 'temperature || high fat diet', 'diet || temperature', 3],
+      ['na', 'na', 'no perturbations', 2]
+    ])
+    assert_equal 'passed', check(ok, 'label_values')[:status], ok[:errors].inspect
+
+    # ChEBI and UniProt names are not loaded in ASAP: those names are not verified (a warning).
+    unverified = validate_labels([
       ['CHEBI:16412 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112',
        'lipopolysaccharide || high fat diet || anti-CD180_HUMAN || IL4_HUMAN', 'chemical || diet || protein', 3],
       ['na', 'na', 'no perturbations', 2]
     ])
-    assert_equal 'passed', check(ok, 'label_values')[:status], ok[:errors].inspect
+    label_values = check(unverified, 'label_values')
+    assert_equal 'warning', label_values[:status], unverified[:errors].inspect
+    assert_includes label_values[:message], 'names not verified (term not in the ontology tables loaded in ASAP; ' \
+                                            'ChEBI and UniProt names are not loaded): CHEBI:16412, anti-uniprot:Q99467, uniprot:P05112'
 
     bad = validate_labels([
       ['CHEBI:16412 || EFO:0002757', 'lipopolysaccharide', 'chemical || diet', 1],

@@ -195,13 +195,18 @@ module Scfair
 
       release = parse_ensembl_release
       if release.blank?
-        record_skip(valid_checks, check_id, 'ensembl_release not set; cannot verify feature_name against gene reference')
+        if genebuild_release
+          record_warning(valid_checks, check_id, "feature_name not verified: #{genebuild_release_reason}")
+        else
+          record_skip(valid_checks, check_id, 'ensembl_release not set; cannot verify feature_name against gene reference')
+        end
         return
       end
 
       preload_release_gene_names(rows, release)
 
       issues = rows.filter_map { |row| feature_name_index_issue(row, release:) }
+      names_unverified = rows.count { |row| gene_name_from_current_genes?(row, release) }
 
       if issues.any?
         message = build_failure_message(
@@ -214,7 +219,42 @@ module Scfair
         return
       end
 
-      record_pass(valid_checks, check_id, "feature_name values match var index per schema (#{rows.size} features checked)")
+      message = "feature_name values match var index per schema (#{rows.size} features checked)"
+      unless names_unverified.positive?
+        record_pass(valid_checks, check_id, message)
+        return
+      end
+
+      record_warning(valid_checks, check_id, "#{message}; #{names_unverified} gene #{names_unverified == 1 ? 'name' : 'names'} " \
+                                             "compared with ASAP's current gene names, not verified against Ensembl release " \
+                                             "#{release} (gene tables of the release not available in ASAP)")
+    end
+
+    # A gene row whose expected name came from ASAP's current gene table: the gene tables of its annotation
+    # release are not in ASAP (EnsemblReferenceLookup#expected_feature_name then falls back to the current name).
+    def gene_name_from_current_genes?(row, release)
+      return false unless row['feature_biotype'].to_s == GENE_BIOTYPE
+      return false if row['feature_name'].to_s.blank? || row[INDEX_FIELD].to_s.blank?
+      return false if VarIndexValidator.unknown_id?(row[INDEX_FIELD])
+
+      reference = row['feature_reference'].presence || first_uns_value('organism_ontology_term_id')
+      return false if reference.blank?
+
+      @lookup.gene_annotation_at_release(
+        feature_reference: reference,
+        ensembl_id: VarIndexValidator.made_unique_base(row[INDEX_FIELD]) || row[INDEX_FIELD],
+        release: annotation_release(reference, release)
+      ).blank?
+    end
+
+    # ensembl_release as a genebuild date "YYYY_MM" (species only on the new Ensembl platform), or nil.
+    def genebuild_release
+      raw = first_uns_value('ensembl_release')
+      UnsEnsemblValidator.genebuild_date?(raw) ? raw : nil
+    end
+
+    def genebuild_release_reason
+      "ensembl_release #{genebuild_release.inspect} is a genebuild date (new Ensembl platform); ASAP has no gene tables for it"
     end
 
     def feature_name_index_issue(row, release: nil)
@@ -333,18 +373,28 @@ module Scfair
         return
       end
 
+      # Genes ASAP cannot check are a "not verified" warning (maintainer decision 8), except when ensembl_release
+      # is missing or malformed: the core uns checks report that error.
       unverified_note = if genes_unverified.positive?
-                          reason = release.blank? ? 'ensembl_release not set' : "gene tables of the annotation release not available in ASAP"
+                          reason = if genebuild_release then genebuild_release_reason
+                                   elsif release.blank? then 'ensembl_release not set'
+                                   else 'gene tables of the annotation release not available in ASAP'
+                                   end
                           "#{genes_unverified} gene #{genes_unverified == 1 ? 'feature' : 'features'} not verified (#{reason})"
                         end
+      not_verified = genes_unverified.positive? && (release.present? || genebuild_release)
       if spike_ins.zero? && genes_checked.zero?
-        record_skip(valid_checks, check_id, unverified_note || "No gene or spike-in features to verify for #{field_name}")
+        if not_verified
+          record_warning(valid_checks, check_id, "#{field_name}: #{unverified_note}")
+        else
+          record_skip(valid_checks, check_id, unverified_note || "No gene or spike-in features to verify for #{field_name}")
+        end
         return
       end
 
       message = "#{field_name} values match the schema (#{spike_ins} spike-ins and #{genes_checked} genes checked)"
       message += "; #{unverified_note}" if unverified_note
-      record_pass(valid_checks, check_id, message)
+      not_verified ? record_warning(valid_checks, check_id, message) : record_pass(valid_checks, check_id, message)
     end
 
     def gene_annotation_value(row, field_name, release)
@@ -464,14 +514,23 @@ module Scfair
       check_id = "#{CHECK_PREFIX}.index.release"
 
       if release.blank?
-        record_skip(valid_checks, check_id, 'ensembl_release not set; cannot verify var index gene identifiers against the annotation release')
+        if genebuild_release
+          record_warning(valid_checks, check_id, "var index gene identifiers not verified: #{genebuild_release_reason}")
+        else
+          record_skip(valid_checks, check_id, 'ensembl_release not set; cannot verify var index gene identifiers against the annotation release')
+        end
         return
       end
 
       tax_id = extract_tax_id(organism_term)
-      remote_organism = tax_id.present? ? @lookup.remote_organism_for_tax_id(tax_id) : nil
+      if tax_id.blank?
+        record_skip(valid_checks, check_id, 'organism_ontology_term_id missing or invalid')
+        return
+      end
+
+      remote_organism = @lookup.remote_organism_for_tax_id(tax_id)
       unless remote_organism
-        record_skip(valid_checks, check_id, 'ASAP reference genes unavailable for this organism')
+        record_warning(valid_checks, check_id, "var index gene identifiers not verified: ASAP reference genes unavailable for #{organism_term}")
         return
       end
 
@@ -522,7 +581,7 @@ module Scfair
           when :too_new, :deprecated
             issues << "#{feature_id} (not present at Ensembl release #{group_release})"
           when :unavailable
-            record_skip(valid_checks, check_id, 'ASAP reference gene database unavailable')
+            record_warning(valid_checks, check_id, 'var index gene identifiers not verified: ASAP reference gene database unavailable')
             return
           end
         end
@@ -549,7 +608,9 @@ module Scfair
       end
 
       note = left_out ? "; #{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl, left out of the scFAIR H5AD" : ''
-      record_pass(valid_checks, check_id, "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked#{note})#{covid_note}")
+      message = "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked#{note})#{covid_note}"
+      # SARS-CoV-2 genes that ASAP cannot look up are not verified: a warning (maintainer decision 8)
+      covid_ids.any? && covid_organism.nil? ? record_warning(valid_checks, check_id, message) : record_pass(valid_checks, check_id, message)
     end
 
     # Var index values of the gene features whose feature_reference is SARS-CoV-2.
@@ -641,6 +702,11 @@ module Scfair
 
     def record_skip(valid_checks, field, message)
       valid_checks << { field: field, status: 'skipped', message: message }
+    end
+
+    # A rule ASAP cannot verify for lack of data (the compliance report promotes it to a warning).
+    def record_warning(valid_checks, field, message)
+      valid_checks << { field: field, status: 'warning', message: message }
     end
 
     def record_failure(errors, valid_checks, check_id:, message:)

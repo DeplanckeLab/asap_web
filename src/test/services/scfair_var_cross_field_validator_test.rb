@@ -150,7 +150,8 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
       gene_statuses: {},
       genes_by_reference_index: {
         ['NCBITaxon:9606', 'ENSG00000141510'] => Struct.new(:name).new('TP53')
-      }
+      },
+      annotations: { ['NCBITaxon:9606', 'ENSG00000141510', 114] => { biotype: 'protein_coding', chromosome: '17' } }
     )
     result = Scfair::VarCrossFieldValidator.new(
       field_values: {
@@ -168,8 +169,82 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', check[:status]
   end
 
+  # Maintainer decision 8: a gene name ASAP can only compare with its current gene table (the gene tables of
+  # the declared release are not loaded) is "not verified", a warning; a mismatch is still an error.
+  test 'feature_name compared with the current gene names only is not verified' do
+    lookup = LookupStub.new(
+      remote_available: true,
+      remote_organism: Struct.new(:id).new(1),
+      gene_statuses: {},
+      genes_by_reference_index: { ['NCBITaxon:9606', 'ENSG00000141510'] => Struct.new(:name).new('TP53') }
+    )
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene spike-in],
+        'var/feature_reference#series' => ['NCBITaxon:9606', 'NCBITaxon:32630'],
+        'var/feature_name#series' => ['TP53', 'ERCC-00003 (spike-in control)'],
+        'var/_index#series' => %w[ENSG00000141510 ERCC-00003]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_name.index' }
+    assert_equal 'warning', check[:status]
+    assert_match(/1 gene name compared with ASAP's current gene names, not verified against Ensembl release 114/, check[:message])
+    assert_empty result[:errors]
+  end
+
+  test 'a genebuild-date ensembl_release leaves the gene checks not verified' do
+    lookup = LookupStub.new(remote_available: true, remote_organism: Struct.new(:id).new(1), gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+        'uns/ensembl_release' => ['2023_03'],
+        'var/feature_biotype#series' => %w[gene],
+        'var/feature_reference#series' => ['NCBITaxon:9606'],
+        'var/feature_name#series' => %w[TP53],
+        'var/feature_type#series' => %w[protein_coding],
+        'var/feature_chromosome#series' => %w[17],
+        'var/_index#series' => %w[ENSG00000141510]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    %w[feature_name.index feature_type feature_chromosome index.release].each do |name|
+      check = result[:valid_checks].find { |entry| entry[:field] == "var.cross_field.#{name}" }
+      assert_equal 'warning', check[:status], name
+      assert_match(/ensembl_release "2023_03" is a genebuild date \(new Ensembl platform\); ASAP has no gene tables for it/, check[:message], name)
+    end
+    assert_empty result[:errors]
+  end
+
+  test 'var index identifiers are not verified when ASAP has no reference genes for the organism or no gene database' do
+    field_values = {
+      'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+      'uns/ensembl_release' => ['114'],
+      'var/_index#series' => %w[ENSG00000141510]
+    }
+    no_organism = LookupStub.new(remote_available: true, remote_organism: nil, gene_statuses: {})
+    check = Scfair::VarCrossFieldValidator.new(field_values: field_values, format: 'h5ad', lookup: no_organism).call[:valid_checks]
+                                         .find { |entry| entry[:field] == 'var.cross_field.index.release' }
+    assert_equal 'warning', check[:status]
+    assert_match(/not verified: ASAP reference genes unavailable for NCBITaxon:9606/, check[:message])
+
+    unavailable = LookupStub.new(remote_available: true, remote_organism: Struct.new(:id).new(1),
+                                 gene_statuses: { 'ENSG00000141510' => :unavailable })
+    check = Scfair::VarCrossFieldValidator.new(field_values: field_values, format: 'h5ad', lookup: unavailable).call[:valid_checks]
+                                         .find { |entry| entry[:field] == 'var.cross_field.index.release' }
+    assert_equal 'warning', check[:status]
+    assert_match(/ASAP reference gene database unavailable/, check[:message])
+  end
+
   test 'gene feature_name defaults to var index when gene_name is absent in reference' do
-    lookup = LookupStub.new(remote_available: true, remote_organism: Struct.new(:id).new(1), gene_statuses: {}, genes_by_reference_index: {})
+    # The gene is in the annotation of release 114 (without a name): the comparison is verified.
+    lookup = LookupStub.new(remote_available: true, remote_organism: Struct.new(:id).new(1), gene_statuses: {}, genes_by_reference_index: {},
+                            annotations: { ['NCBITaxon:9606', 'ENSG00000141510', 114] => { biotype: 'protein_coding', chromosome: '17' } })
     result = Scfair::VarCrossFieldValidator.new(
       field_values: {
         'uns/ensembl_release' => ['114'],
@@ -266,6 +341,10 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
 
       def expected_feature_name(feature_reference:, index_id:, biotype:, release: nil)
         release == 114 ? 'NCMAP-DT' : 'RCAN3AS'
+      end
+
+      def gene_annotation_at_release(feature_reference:, ensembl_id:, release:)
+        release == 114 ? { biotype: 'lncRNA', chromosome: '10' } : nil
       end
 
       def allowed_feature_reference?(reference, biotype:)
@@ -459,7 +538,7 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     ).call
 
     check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }
-    assert_equal 'passed', check[:status]
+    assert_equal 'warning', check[:status]
     assert_match(/1 SARS-CoV-2 gene not verified \(no SARS-CoV-2 annotation in ASAP\)/, check[:message])
   end
 
@@ -510,7 +589,7 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
 
     ok = run.call(%w[protein_coding protein_coding lncRNA unknown_type], %w[17 MT 1 Z])
     type_check = ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_type' }
-    assert_equal 'passed', type_check[:status]
+    assert_equal 'warning', type_check[:status]
     assert_match(/3 genes checked\); 1 gene feature not verified/, type_check[:message])
 
     bad = run.call(%w[protein_coding protein_coding lincRNA x], %w[chr17 chrM 1 Z])
@@ -542,7 +621,7 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     ).call
 
     check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_type' }
-    assert_equal 'skipped', check[:status]
+    assert_equal 'warning', check[:status]
     assert_match(/gene tables of the annotation release not available in ASAP/, check[:message])
   end
 

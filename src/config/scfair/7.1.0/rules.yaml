@@ -485,6 +485,9 @@ experimental_condition_rules:
   # one label per term in the same order, "anti-" before the label of an anti-uniprot term, and the
   # term name for terms found in the ASAP ontology database (EFO, PECO; CHEBI and UniProt names are
   # not loaded and are not compared).
+  # Maintainer decision 8: what ASAP cannot verify for lack of data is a "not verified" warning: CHEBI
+  # terms not in ASAP (forbidden branches), UniProt accessions (format only), EFO and PECO terms not in
+  # ASAP (diet lineage, PECO:0001001 lineage), and the names of terms not in ASAP.
   terms:
     chemical_prefix: CHEBI
     protein_prefixes: [uniprot, anti-uniprot]
@@ -616,7 +619,8 @@ ontology_fields:
     format_example: NCBITaxon:9606
     # schema.md: "this MUST be NCBITaxon:33208 for Metazoa or NCBITaxon:33090 for Viridiplantae,
     # or a descendant of either" (the clade terms themselves included). Checked against the
-    # ASAP NCBI taxonomy table (ncbi_taxonomy_nodes) by UnsOrganismCladeValidator.
+    # ASAP NCBI taxonomy table (ncbi_taxonomy_nodes) by UnsOrganismCladeValidator; without that
+    # table, or for a taxon absent from it, a "not verified" warning.
     allowed_clades: [NCBITaxon:33208, NCBITaxon:33090]
 
 # Shared reference data for validators (not keyed as "column X allowed values").
@@ -1053,6 +1057,8 @@ label_pair_validation:
     fail_count_mismatch: '%{id_path} and %{label_path} must contain the same number of " || "-separated values'
     fail_special_mismatch: 'Label must match special ontology id value -- expected %{id_val}, got %{label_val}'
     fail_mismatch: "ID/label mismatch for %{id_val}: expected '%{expected}', got '%{label_val}'"
+    # Maintainer decision 8: a term ID not in ASAP's ontology tables leaves its label not verified (a warning).
+    warning_not_verified: '%{label_path} not verified for %{ids}: term not in the ontology tables loaded in ASAP'
   display:
     category_label: 'Observation label / ontology ID pairs'
     category_summary: 'Each obs ontology term ID field listed in label_pairs must have a consistent paired label column.'
@@ -1830,6 +1836,7 @@ checks:
     - Paired label column must be present when the ontology ID column is present
     - Special placeholder IDs must match the label exactly
     - Real ontology terms must match the authorised label from the ontology database
+    - Labels of IDs not in the ontology tables loaded in ASAP are not verified (a warning)
     - Multi-value fields use row-aligned obs/{id}#label_pairs extraction when available
   obs.required_presence:
     label: Required observation metadata fields
@@ -1886,6 +1893,9 @@ checks:
       temperature (EFO:0001702)'
     - 'experimental_condition holds one name per term in the same order ("na" for "na"): "anti-"
       before an antibody name, the ontology name for terms loaded in ASAP (EFO, PECO)'
+    - 'Not verified (a warning): CHEBI, EFO and PECO terms not in the ontology tables loaded in ASAP
+      (forbidden branches, diet and PECO:0001001 lineage), UniProt accessions (format only), and the
+      names of terms ASAP does not hold (ChEBI and UniProt names are not loaded)'
     - perturbation_types of each observation must match its condition terms (CHEBI chemical,
       EFO diet or fasting, UniProt protein, EFO:0001702 temperature)
     - perturbation_types contains "genetic" only where genetic_perturbation_id is present and not
@@ -1970,6 +1980,8 @@ checks:
           index
         - Gene feature_name must match gene_name from the reference for the index,
           or default to the index when gene_name is absent
+        - 'Not verified (a warning) when ensembl_release is a genebuild date "YYYY_MM", and for gene names
+          compared only with ASAP''s current gene names (gene tables of the release not in ASAP)'
       feature_type:
         title: feature_type vs gene annotation
         summary: 'feature_type must be the gene type of the var index in its gene annotation;
@@ -1977,7 +1989,8 @@ checks:
         checks_performed:
         - 'Spike-in rows: feature_type must be "synthetic"'
         - Gene rows are compared with the gene type at ensembl_release (SARS-CoV-2 genes at the SARS-CoV-2 annotation release)
-        - Gene rows are not verified when ASAP does not hold the gene tables of that release
+        - 'Gene rows are not verified (a warning) when ASAP does not hold the gene tables of that release
+          or ensembl_release is a genebuild date "YYYY_MM"'
       feature_chromosome:
         title: feature_chromosome vs gene annotation
         summary: 'feature_chromosome must be the Ensembl sequence name of the var index
@@ -1985,7 +1998,8 @@ checks:
         checks_performed:
         - 'Spike-in rows: feature_chromosome must be "na"'
         - Gene rows are compared with the sequence name at ensembl_release (e.g. "MT" for Homo sapiens GRCh38)
-        - Gene rows are not verified when ASAP does not hold the gene tables of that release
+        - 'Gene rows are not verified (a warning) when ASAP does not hold the gene tables of that release
+          or ensembl_release is a genebuild date "YYYY_MM"'
       index.release:
         title: var index vs ensembl_release
         summary: Gene identifiers in var index must resolve in ASAP genes for the
@@ -1995,6 +2009,8 @@ checks:
         - Strips Ensembl version suffixes before lookup
         - Skips ERCC spike-in identifiers
         - Looks up SARS-CoV-2 genes (feature_reference NCBITaxon:2697049) in the SARS-CoV-2 annotation of ASAP
+        - 'Not verified (a warning) for a genebuild date "YYYY_MM", an organism without ASAP reference genes,
+          an unavailable gene database, or SARS-CoV-2 genes without a SARS-CoV-2 annotation in ASAP'
       atac.index:
         title: ATAC var index
         summary: 'ATAC features (unpaired scATAC-seq): each var index value is a genomic region
@@ -2016,8 +2032,9 @@ checks:
     rollup:
     - ensembl_release must be supported by at least one ASAP assembly for the organism
     - ensembl_assembly must match a known assembly for the organism and release
-    - Skipped for a species only on the new Ensembl platform (ensembl_release "YYYY_MM",
-      ensembl_assembly a GCA/GCF accession), which ASAP reference assemblies do not cover
+    - Not verified (a warning) for a species only on the new Ensembl platform (ensembl_release "YYYY_MM",
+      ensembl_assembly a GCA/GCF accession), which ASAP reference assemblies do not cover, or when ASAP
+      has no assemblies for the organism
     checks:
       release:
         title: ensembl_release vs organism
@@ -2161,7 +2178,7 @@ checks:
     - organism_ontology_term_id and organism label must match the ASAP organisms table
       (NCBITaxon tax_id and name)
     - organism_ontology_term_id must be NCBITaxon:33208 (Metazoa) or NCBITaxon:33090 (Viridiplantae),
-      or a descendant (ASAP NCBI taxonomy; skipped when the taxon is not in it)
+      or a descendant (ASAP NCBI taxonomy; not verified, a warning, when the taxon is not in it)
     semantic_labels:
       titles:
         allowed_terms: Allowed / known terms

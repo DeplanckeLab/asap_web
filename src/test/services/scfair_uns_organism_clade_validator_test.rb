@@ -63,11 +63,15 @@ class ScfairUnsOrganismCladeValidatorTest < TestBaseWithoutFixtures
     end
   end
 
-  test 'skips when the taxonomy is not loaded or the taxon is not in it' do
-    assert_equal 'skipped', check(validate('NCBITaxon:4932', available: false))[:status]
+  # Maintainer decision 8: a kingdom ASAP cannot check for lack of data is "not verified", a warning.
+  test 'warns not verified when the taxonomy is not loaded or the taxon is not in it' do
+    not_loaded = check(validate('NCBITaxon:4932', available: false))
+    assert_equal 'warning', not_loaded[:status]
+    assert_equal 'Organism kingdom not verified: NCBI taxonomy not loaded in ASAP', not_loaded[:message]
 
     unknown = validate('NCBITaxon:123456789')
-    assert_equal 'skipped', check(unknown)[:status]
+    assert_equal 'warning', check(unknown)[:status]
+    assert_equal 'Organism kingdom not verified: NCBITaxon:123456789 is not in the ASAP NCBI taxonomy table', check(unknown)[:message]
     assert_empty unknown[:errors]
   end
 

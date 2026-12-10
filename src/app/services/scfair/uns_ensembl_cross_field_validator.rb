@@ -3,8 +3,9 @@
 module Scfair
   # Cross-field checks between uns Ensembl metadata and organism reference assemblies.
   # ASAP reference assemblies carry numbered Ensembl releases and Ensembl assembly names, so both checks
-  # are skipped for a species only on the new Ensembl platform (ensembl_release a genebuild date
-  # "YYYY_MM", ensembl_assembly a GCA/GCF accession; their format is checked by UnsEnsemblValidator).
+  # are not verified (a warning, maintainer decision 8) for a species only on the new Ensembl platform
+  # (ensembl_release a genebuild date "YYYY_MM", ensembl_assembly a GCA/GCF accession; their format is
+  # checked by UnsEnsemblValidator), or when ASAP has no assemblies for the organism.
   class UnsEnsemblCrossFieldValidator
     CHECK_PREFIX = 'cross-field.uns_ensembl'
 
@@ -23,10 +24,10 @@ module Scfair
       assembly = first_uns_value('ensembl_assembly')
 
       if UnsEnsemblValidator.genebuild_date?(first_uns_value('ensembl_release'))
-        message = 'ensembl_release is a genebuild date (new Ensembl platform); ASAP reference assemblies ' \
-                  'only carry numbered Ensembl releases and assembly names'
-        record_skip(valid_checks, "#{CHECK_PREFIX}.release", message)
-        record_skip(valid_checks, "#{CHECK_PREFIX}.assembly", message)
+        message = 'not verified: ensembl_release is a genebuild date (new Ensembl platform); ASAP reference ' \
+                  'assemblies only carry numbered Ensembl releases and assembly names'
+        record_warning(valid_checks, "#{CHECK_PREFIX}.release", "Organism compatibility #{message}")
+        record_warning(valid_checks, "#{CHECK_PREFIX}.assembly", "Organism compatibility #{message}")
         return { errors: errors, valid_checks: valid_checks }
       end
 
@@ -52,13 +53,13 @@ module Scfair
       end
 
       unless @lookup.remote_available?
-        record_skip(valid_checks, check_id, 'ASAP reference assemblies unavailable')
+        record_warning(valid_checks, check_id, 'Organism compatibility not verified: ASAP reference assemblies unavailable')
         return
       end
 
       assemblies = @lookup.assemblies_for_tax_id(tax_id)
       if assemblies.empty?
-        record_skip(valid_checks, check_id, 'No assemblies found in ASAP for this organism')
+        record_warning(valid_checks, check_id, "Organism compatibility not verified: no assemblies in ASAP for #{organism_term}")
         return
       end
 
@@ -89,13 +90,13 @@ module Scfair
       end
 
       unless @lookup.remote_available?
-        record_skip(valid_checks, check_id, 'ASAP reference assemblies unavailable')
+        record_warning(valid_checks, check_id, 'Organism compatibility not verified: ASAP reference assemblies unavailable')
         return
       end
 
       assemblies = @lookup.assemblies_for_tax_id(tax_id)
       if assemblies.empty?
-        record_skip(valid_checks, check_id, 'No assemblies found in ASAP for this organism')
+        record_warning(valid_checks, check_id, "Organism compatibility not verified: no assemblies in ASAP for #{organism_term}")
         return
       end
 
@@ -135,6 +136,11 @@ module Scfair
 
     def record_pass(valid_checks, field, message)
       valid_checks << { field: field, status: 'passed', message: message }
+    end
+
+    # A rule ASAP cannot verify for lack of data (the compliance report promotes it to a warning).
+    def record_warning(valid_checks, field, message)
+      valid_checks << { field: field, status: 'warning', message: message }
     end
 
     def record_skip(valid_checks, field, message)

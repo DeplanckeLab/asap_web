@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 module Scfair
+  # Checks that an obs label column matches the names of the ontology terms in its paired *_ontology_term_id
+  # column. An ID that is not in ASAP's ontology tables at all (ontology not loaded, or a term newer than the
+  # loaded release) leaves its label not verified: a warning (maintainer decision 8). Whether the ID itself is a
+  # valid term is reported by the ontology checks.
   class LabelIdPairValidator
     def initialize(field_values:, format:, id_field:, label_field:, check_field:, allowed_special_values: [])
       @field_values = field_values || {}
@@ -9,6 +13,7 @@ module Scfair
       @label_field = label_field.to_s
       @check_field = check_field.to_s
       @allowed_special_values = Array(allowed_special_values).map(&:to_s).freeze
+      @unverified_ids = []
     end
 
     def call
@@ -50,11 +55,7 @@ module Scfair
         return pair_error if pair_error
       end
 
-      result(
-        status: 'passed',
-        message: Rules.label_pair_pass_message(@id_field, @label_field, format: @format),
-        errors: []
-      )
+      pass_or_not_verified
     end
 
     private
@@ -87,11 +88,31 @@ module Scfair
         end
       end
 
+      pass_or_not_verified
+    end
+
+    # Passed, or a warning when some labels could not be compared (IDs not in ASAP's ontology tables).
+    def pass_or_not_verified
+      if @unverified_ids.empty?
+        return result(
+          status: 'passed',
+          message: Rules.label_pair_pass_message(@id_field, @label_field, format: @format),
+          errors: []
+        )
+      end
+
+      ids = @unverified_ids.uniq
+      shown = ids.first(3).join(', ')
+      shown += " and #{ids.size - 3} more" if ids.size > 3
       result(
-        status: 'passed',
-        message: Rules.label_pair_pass_message(@id_field, @label_field, format: @format),
+        status: 'warning',
+        message: Rules.label_pair_message(:warning_not_verified, **label_pair_paths, ids: shown),
         errors: []
       )
+    end
+
+    def label_pair_paths
+      { id_path: path_for(@id_field), label_path: path_for(@label_field) }
     end
 
     def validate_label_for_identifier(identifier, label)
@@ -110,6 +131,12 @@ module Scfair
         if successor
           message = "ID/label mismatch for obsolete #{identifier}: replace with #{successor.identifier} ('#{successor.name}'), got '#{label}'"
           return result(status: 'failed', message: message, errors: [{ field: @check_field, message: message }])
+        end
+
+        # Not in ASAP's ontology tables at all: the label cannot be compared.
+        unless CellOntologyTerm.original.exists?(identifier: identifier.to_s)
+          @unverified_ids << identifier.to_s
+          return nil
         end
       end
 

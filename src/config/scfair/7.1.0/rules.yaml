@@ -758,6 +758,11 @@ spatial_extension:
     # REQUIRED when a library has a segmentation, MUST NOT be present otherwise; "na" or a
     # segment_id of the cell's library segmentation, unique within a library except "na".
     segment_column: segment_id
+  # Visium spot-based with is_single true: rows of the unfiltered raw matrix (raw_feature_bc_matrix),
+  # per assay (schema_spatial.md X table); checked by MatrixContentValidator.
+  raw_matrix_rows:
+    EFO:0022860: 14336
+    default: 4992
   display:
     rollup_sub_checks: 'structure, obs, assets'
     hires_max_dimension_template: '%{default} px (CytAssist 11mm %{assay}: %{cytassist} px)'
@@ -2364,7 +2369,10 @@ checks:
     rollup:
     - /matrix dataset exists with valid genes x cells shape
     - Matrix dimensions (n_cells, n_genes) are reported
-    - Matrix values are readable where checked
+    - 'Matrix content (CSR encoding, raw counts rules of X, raw.X and layers) is checked on .h5ad files only:
+      a warning "not verified" for Loom'
+    messages:
+      content_not_verified: 'Not verified: the content rules of X, raw.X and layers (CSR encoding, raw counts) are checked on .h5ad files; they are not extracted from Loom files'
   loom.mapping_manifest:
     label: anndata_mapping manifest checks
     formats:
@@ -2457,14 +2465,50 @@ checks:
     - Row counts match n_obs where applicable
     - No all-NaN or infinite values in embeddings
   h5ad.matrix_encoding:
-    label: Matrix encoding and finite value checks
+    label: Matrix encoding and content checks
     formats:
     - h5ad
-    summary: Expression matrix encoding and finite numeric values.
+    summary: 'Encoding of X, raw.X and layers, and the "raw" rules of the assay tables (schema.md "X (Matrix
+      Layers)", schema_spatial.md, schema_atac.md, schema_multiome.md).'
     rollup:
     - Expression matrix X has valid shape and encoding
-    - Sparse matrices use supported CSR/CSC layouts
-    - Numeric values are finite where required by the schema
+    - 'X, raw.X and every layer: with 50% or more zeros, a scipy.sparse.csr_matrix with implicit zeros (CSC or
+      dense is an error); layers and raw.X have the shape of X'
+    - 'Raw matrix (raw.X, or X without raw.X): every non-zero value is a positive integer, stored as
+      numpy.float32'
+    - 'scRNA-seq (core), bead-based, paired assay stored as .h5ad, mod[''rna''] of a .h5mu: each cell has a
+      non-zero value; no two cells are identical'
+    - 'Other spatial assays, unpaired scATAC-seq, mod[''atac''] of a .h5mu: each cell has a non-zero value'
+    - 'Visium spot-based: is_single False, each cell has a non-zero value; is_single True, 4992 rows (14336 for
+      EFO:0022860), in_tissue 1 cells non-zero and distinct, at least one in_tissue 0 cell with a non-zero value'
+    - 'Counts are computed by the extractor over the whole matrix (streamed by blocks of rows); identical cells
+      are found by a 128-bit hash of each cell''s non-zero values'
+    messages:
+      not_extracted: 'Not verified: the extract holds no matrix content summary (extracted before this check existed, or unreadable); re-run the check to verify X, raw.X and layers'
+      unreadable: '%{matrix} could not be read as a matrix (%{detail})'
+      encoding_passed: '%{matrix}: %{encoding}, %{percent}%% zeros'
+      not_csr: '%{matrix} has %{percent}%% zero values and is stored as %{encoding}: a matrix with 50%% or more zeros MUST be a scipy.sparse.csr_matrix'
+      explicit_zeros: '%{matrix} stores %{count} explicit zeros: in a matrix with 50%% or more zeros, zeros MUST be implicit (e.g. eliminate_zeros())'
+      shape_mismatch: '%{matrix} has shape %{shape} and X %{x_shape}: all matrix layers MUST have the same shape'
+      raw_values: '%{matrix} (raw counts): all non-zero values MUST be positive integers; found %{details}'
+      raw_dtype: '%{matrix} (raw counts): values MUST be stored as numpy.float32; found %{dtype}'
+      raw_empty_rows: '%{matrix} (raw counts): each cell MUST contain at least one non-zero value; %{count} cells have none (e.g. %{examples})'
+      raw_duplicates: '%{matrix} (raw counts): any two cells MUST NOT contain identical values for all their features; %{count} cells repeat another one (e.g. %{examples})'
+      visium_rows: '%{matrix} (raw counts): with uns[''spatial''][''is_single''] True, the unfiltered feature-barcode matrix (raw_feature_bc_matrix) MUST be used, with %{expected} rows for %{assay}; found %{found}'
+      visium_in_tissue_empty: '%{matrix} (raw counts): each cell with obs[''in_tissue''] 1 MUST contain at least one non-zero value; %{count} cells have none (e.g. %{examples})'
+      visium_in_tissue_duplicates: '%{matrix} (raw counts): any two cells with obs[''in_tissue''] 1 MUST NOT contain identical values for all their features; %{count} cells repeat another one (e.g. %{examples})'
+      visium_out_of_tissue_empty: '%{matrix} (raw counts): at least one cell with obs[''in_tissue''] 0 MUST contain a non-zero value; none of the %{count} cells does'
+      visium_in_tissue_not_verified: 'Not verified: obs[''in_tissue''] is not available, so the in_tissue rules of %{matrix} (raw counts) were not checked'
+      raw_passed: '%{matrix} holds raw counts (%{family}): %{rules}'
+      rule_values: 'non-zero values are positive integers stored as float32'
+      rule_nonzero: 'each cell has a non-zero value'
+      rule_unique: 'no two identical cells'
+      rule_visium_single: 'unfiltered matrix row count, in_tissue rules'
+      family_core: 'scRNA-seq rules'
+      family_bead_based: 'bead-based rules'
+      family_other_spatial: 'other spatial assay rules'
+      family_unpaired_atac: 'unpaired scATAC-seq rules'
+      family_visium_spot_based: 'Visium spot-based rules'
   extension.atac:
     label: ATAC schema extension checks
     summary: 'scATAC-seq extension (schema_atac.md): applies when any assay is sc/snATAC-seq (EFO:0920117) or a descendant.'

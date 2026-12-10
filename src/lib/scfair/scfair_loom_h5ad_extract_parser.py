@@ -580,6 +580,273 @@ def top_level_groups(f: h5py.File, candidates: list[str]) -> list[str]:
     return sorted(name for name in candidates if name in f)
 
 
+# Matrix content (schema.md "X (Matrix Layers)" and the assay tables of the core, spatial and atac schemas):
+# per matrix, its encoding, dtype and zero count; for the raw matrix (raw.X, or X without raw), the counts
+# rules too: non-zero values that are not finite, negative or not integers, cells without a non-zero value,
+# and cells identical to another cell. Matrices are streamed in blocks of rows (columns for CSC), so memory
+# stays bounded on files of tens of GB; identical cells are found by a 128-bit hash of each row's non-zero
+# (column, value) pairs, which does not depend on the encoding.
+MATRIX_BLOCK_VALUES = 4_000_000
+MATRIX_EXAMPLES = 3
+_HASH_SEED = np.uint64(0x9E3779B97F4A7C15)
+
+
+def mix64(x: np.ndarray) -> np.ndarray:
+    """splitmix64 finaliser on a uint64 array (wrapping arithmetic)."""
+    x = x ^ (x >> np.uint64(30))
+    x = x * np.uint64(0xBF58476D1CE4E5B9)
+    x = x ^ (x >> np.uint64(27))
+    x = x * np.uint64(0x94D049BB133111EB)
+    return x ^ (x >> np.uint64(31))
+
+
+def matrix_parts(node: Any) -> dict[str, Any] | None:
+    """Encoding, shape and dtype of an AnnData matrix (dense array, csr_matrix or csc_matrix group)."""
+    if is_array(node):
+        if node.ndim != 2:
+            return {"encoding": "array", "shape": [int(s) for s in node.shape], "dtype": str(node.dtype), "readable": False}
+        return {"encoding": "array", "shape": [int(s) for s in node.shape], "dtype": str(node.dtype)}
+    if not is_group(node):
+        return None
+    encoding = str(decode_attr(node.attrs.get("encoding-type")) or "unknown")
+    shape = node.attrs.get("shape")
+    info: dict[str, Any] = {"encoding": encoding, "shape": [int(s) for s in shape] if shape is not None else None}
+    if "data" in node and is_array(node["data"]):
+        info["dtype"] = str(node["data"].dtype)
+    if encoding not in ("csr_matrix", "csc_matrix") or not all(k in node for k in ("data", "indices", "indptr")) \
+            or info["shape"] is None or len(info["shape"]) != 2:
+        info["readable"] = False
+    return info
+
+
+class MatrixScan:
+    """Accumulates the value and row statistics of one matrix over its blocks."""
+
+    def __init__(self, n_rows: int, n_cols: int, content: bool):
+        self.content = content
+        self.n_nonzero = 0
+        self.n_explicit_zeros = 0
+        self.n_nonfinite = 0
+        self.n_negative = 0
+        self.n_non_integer = 0
+        self.non_integer_examples: list[float] = []
+        self.integer_dtype = False
+        if content:
+            self.row_nonzero = np.zeros(n_rows, dtype=bool)
+            self.hashes = np.zeros((n_rows, 2), dtype=np.uint64)
+            self.weight = mix64(np.arange(n_cols, dtype=np.uint64) + _HASH_SEED)
+
+    def values(self, data: np.ndarray, stored_zeros_count: bool) -> np.ndarray:
+        """Counts over one block of values; returns the non-zero mask."""
+        nonzero = data != 0
+        n_nonzero = int(np.count_nonzero(nonzero))
+        self.n_nonzero += n_nonzero
+        if stored_zeros_count:
+            self.n_explicit_zeros += int(data.size - n_nonzero)
+        if not self.content or n_nonzero == 0:
+            return nonzero
+        if data.dtype.kind in "iub":
+            self.integer_dtype = True
+            if data.dtype.kind == "i":
+                self.n_negative += int(np.count_nonzero(data < 0))
+            return nonzero
+        values = data[nonzero]
+        finite = np.isfinite(values)
+        self.n_nonfinite += int(values.size - np.count_nonzero(finite))
+        values = values[finite]
+        self.n_negative += int(np.count_nonzero(values < 0))
+        fractional = values != np.floor(values)
+        n_fractional = int(np.count_nonzero(fractional))
+        if n_fractional:
+            self.n_non_integer += n_fractional
+            room = MATRIX_EXAMPLES - len(self.non_integer_examples)
+            if room > 0:
+                self.non_integer_examples.extend(float(v) for v in values[fractional][:room])
+        return nonzero
+
+    def entry_hashes(self, data: np.ndarray, columns: np.ndarray, nonzero: np.ndarray) -> list[np.ndarray]:
+        """Two 64-bit hashes of each (column, value) entry, 0 for a zero value. The second is a non-linear
+        function of the first, so the row sums of the two make a 128-bit row hash."""
+        first = mix64(data.astype(np.float64).view(np.uint64) ^ self.weight[columns])
+        if not nonzero.all():
+            first[~nonzero] = 0
+        second = (first ^ (first >> np.uint64(29))) * np.uint64(0xBF58476D1CE4E5B9)
+        second ^= second >> np.uint64(32)
+        return [first, second]
+
+    def csr_block(self, row0: int, indptr: np.ndarray, data: np.ndarray, indices: np.ndarray) -> None:
+        nonzero = self.values(data, stored_zeros_count=True)
+        if not self.content:
+            return
+        offsets = (indptr - indptr[0]).astype(np.int64)
+        rows = slice(row0, row0 + len(indptr) - 1)
+        counts = np.concatenate(([0], np.cumsum(nonzero, dtype=np.int64)))
+        self.row_nonzero[rows] = (counts[offsets[1:]] - counts[offsets[:-1]]) > 0
+        for k, entry in enumerate(self.entry_hashes(data, indices.astype(np.int64), nonzero)):
+            cumulative = np.concatenate((np.zeros(1, dtype=np.uint64), np.cumsum(entry, dtype=np.uint64)))
+            self.hashes[rows, k] = cumulative[offsets[1:]] - cumulative[offsets[:-1]]
+
+    def csc_block(self, col0: int, indptr: np.ndarray, data: np.ndarray, indices: np.ndarray) -> None:
+        nonzero = self.values(data, stored_zeros_count=True)
+        if not self.content:
+            return
+        rows = indices.astype(np.int64)
+        self.row_nonzero[rows[nonzero]] = True
+        columns = np.repeat(np.arange(col0, col0 + len(indptr) - 1, dtype=np.int64), np.diff(indptr).astype(np.int64))
+        if rows.size == 0:
+            return
+        order = np.argsort(rows, kind="stable")
+        sorted_rows = rows[order]
+        starts = np.flatnonzero(np.concatenate(([True], sorted_rows[1:] != sorted_rows[:-1])))
+        for k, entry in enumerate(self.entry_hashes(data, columns, nonzero)):
+            self.hashes[sorted_rows[starts], k] += np.add.reduceat(entry[order], starts)
+
+    def dense_block(self, row0: int, block: np.ndarray) -> None:
+        nonzero = self.values(block, stored_zeros_count=False)
+        if not self.content:
+            return
+        rows = slice(row0, row0 + block.shape[0])
+        self.row_nonzero[rows] = nonzero.any(axis=1)
+        columns = np.broadcast_to(np.arange(block.shape[1], dtype=np.int64), block.shape)
+        for k, entry in enumerate(self.entry_hashes(block, columns, nonzero)):
+            self.hashes[rows, k] = entry.sum(axis=1, dtype=np.uint64)
+
+
+def duplicate_rows(hashes: np.ndarray, rows: np.ndarray) -> tuple[int, list[tuple[int, int]]]:
+    """Rows (among rows) identical to an earlier one, and a few (first, duplicate) pairs."""
+    if rows.size < 2:
+        return 0, []
+    subset = hashes[rows]
+    order = np.lexsort((rows, subset[:, 1], subset[:, 0]))
+    sorted_hashes = subset[order]
+    same = np.all(sorted_hashes[1:] == sorted_hashes[:-1], axis=1)
+    n_duplicates = int(np.count_nonzero(same))
+    examples: list[tuple[int, int]] = []
+    if n_duplicates:
+        sorted_rows = rows[order]
+        start = 0
+        for i in range(1, len(order)):
+            if not same[i - 1]:
+                start = i
+            elif len(examples) < MATRIX_EXAMPLES:
+                examples.append((int(sorted_rows[start]), int(sorted_rows[i])))
+            else:
+                break
+    return n_duplicates, examples
+
+
+def summarize_matrix(node: Any, content: bool, row_groups: dict[str, np.ndarray] | None = None,
+                     obs_names: Any = None) -> dict[str, Any] | None:
+    """Encoding, dtype and zeros of a matrix; with content, the counts rules (see MATRIX_BLOCK_VALUES).
+    row_groups: named boolean masks over the rows (e.g. in_tissue values), each summarised apart."""
+    info = matrix_parts(node)
+    if info is None or info.get("readable") is False:
+        return info
+    n_rows, n_cols = info["shape"]
+    scan = MatrixScan(n_rows, n_cols, content)
+    try:
+        if info["encoding"] == "array":
+            step = max(1, MATRIX_BLOCK_VALUES // max(n_cols, 1))
+            for row0 in range(0, n_rows, step):
+                scan.dense_block(row0, np.asarray(node[row0:row0 + step]))
+            info["n_stored"] = n_rows * n_cols
+        else:
+            indptr = np.asarray(node["indptr"][()], dtype=np.int64)
+            data_node, indices_node = node["data"], node["indices"]
+            block = scan.csr_block if info["encoding"] == "csr_matrix" else scan.csc_block
+            n_outer = len(indptr) - 1
+            start = 0
+            while start < n_outer:
+                stop = int(np.searchsorted(indptr, indptr[start] + MATRIX_BLOCK_VALUES, side="right")) - 1
+                stop = min(max(stop, start + 1), n_outer)
+                lo, hi = int(indptr[start]), int(indptr[stop])
+                block(start, indptr[start:stop + 1], np.asarray(data_node[lo:hi]), np.asarray(indices_node[lo:hi]))
+                start = stop
+            info["n_stored"] = int(indptr[-1])
+    except Exception as exc:  # noqa: BLE001 - a corrupt or unexpected matrix is reported, not fatal
+        info["readable"] = False
+        info["error"] = f"{type(exc).__name__}: {exc}"
+        return info
+    info["n_values"] = n_rows * n_cols
+    info["n_zeros"] = n_rows * n_cols - scan.n_nonzero
+    if info["encoding"] != "array":
+        info["n_explicit_zeros"] = scan.n_explicit_zeros
+    if not content:
+        return info
+    info["n_nonfinite"] = scan.n_nonfinite
+    info["n_negative"] = scan.n_negative
+    info["n_non_integer"] = scan.n_non_integer
+    info["non_integer_examples"] = scan.non_integer_examples
+    all_rows = np.arange(n_rows, dtype=np.int64)
+    info.update(row_summary(scan, all_rows, obs_names))
+    if row_groups:
+        info["row_groups"] = {
+            name: {"n_rows": int(mask.sum()), **row_summary(scan, all_rows[mask[:n_rows]], obs_names)}
+            for name, mask in row_groups.items() if mask.size >= n_rows
+        }
+    return info
+
+
+def row_summary(scan: MatrixScan, rows: np.ndarray, obs_names: Any) -> dict[str, Any]:
+    empty = rows[~scan.row_nonzero[rows]]
+    n_duplicates, pairs = duplicate_rows(scan.hashes, rows)
+    names = obs_names() if callable(obs_names) and (empty.size or pairs) else None
+
+    def label(row: int) -> str:
+        return names[row] if names is not None and row < len(names) else f"row {row}"
+
+    return {
+        "n_empty_rows": int(empty.size),
+        "empty_row_examples": [label(int(r)) for r in empty[:MATRIX_EXAMPLES]],
+        "n_duplicate_rows": n_duplicates,
+        "duplicate_examples": [[label(a), label(b)] for a, b in pairs],
+    }
+
+
+def in_tissue_groups(obs_series: dict[str, list[str | None]]) -> dict[str, np.ndarray] | None:
+    """Rows per obs['in_tissue'] value (Visium raw matrix rules), or None without the column."""
+    series = obs_series.get("in_tissue")
+    if not series:
+        return None
+
+    def as_int(value: str | None) -> int | None:
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return int(number) if number in (0.0, 1.0) else None
+
+    values = np.array([as_int(v) if v is not None else None for v in series], dtype=object)
+    return {f"in_tissue={flag}": values == flag for flag in (1, 0)}
+
+
+def summarize_matrices(data: Any, obs_series: dict[str, list[str | None]], obs_group: Any = None) -> dict[str, Any]:
+    """X, raw/X and every layer; the raw matrix (raw/X, or X without raw/X) with the counts rules."""
+    raw_present = "raw" in data and is_group(data["raw"]) and "X" in data["raw"]
+    raw_path = "raw/X" if raw_present else "X"
+    groups = in_tissue_groups(obs_series)
+    cache: dict[str, Any] = {}
+
+    def obs_names() -> list[str] | None:
+        if "names" not in cache:
+            cache["names"] = resolve_var_index_series(obs_group) if obs_group is not None and is_group(obs_group) else None
+        return cache["names"]
+
+    paths = ["X"] + (["raw/X"] if raw_present else [])
+    if "layers" in data and is_group(data["layers"]):
+        paths += [f"layers/{key}" for key in sorted(data["layers"].keys())]
+    out: dict[str, Any] = {}
+    for path in paths:
+        if path not in data:
+            continue
+        content = path == raw_path
+        summary = summarize_matrix(data[path], content, groups if content else None, obs_names if content else None)
+        if summary is not None:
+            summary["raw_counts"] = content
+            out[path] = summary
+    return out
+
+
 def read_matrix_dims_h5ad(f: h5py.File) -> dict[str, Any]:
     n_obs = None
     n_vars = None
@@ -998,6 +1265,7 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
         if var_index_series:
             var_index = var_column(var_index_series)
     raw_doc = describe_raw(data, var_index_series)
+    matrices = summarize_matrices(data, obs_series, f["obs"] if "obs" in f else None)
 
     obsm_keys = list(f["obsm"].keys()) if "obsm" in f else []
     obsm: dict[str, Any] = {}
@@ -1040,6 +1308,7 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
             "obsm": {"keys": obsm_keys},
         },
         "raw": raw_doc,
+        "matrices": matrices,
         "uns": uns,
         "paired_fields": {"obs": paired_obs, "uns": paired_uns},
         "facet_pairs": facet_pairs,
@@ -1111,6 +1380,7 @@ def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) 
             var_doc["index"] = var_column(index_series)
         out["var"] = var_doc
         out["raw"] = describe_raw(mod, index_series)
+        out["matrices"] = summarize_matrices(mod, {}, obs)
     return out
 
 
@@ -1515,6 +1785,94 @@ def run_h5mu_self_tests(tmp: Path, assert_true: Any) -> None:
                 "global obs and uns")
     assert_true(list(ex["obsm"]) == ["X_wnn_umap"] and multiome["obsm_modality_masks"] == ["rna"], "MuData masks left out of obsm")
     assert_true(ex["file_inventory"]["structure"]["groups_present"] == ["mod", "obs", "obsm", "uns"], "h5mu groups")
+    assert_true(list(ex["matrices"]) == ["X"] and ex["matrices"]["X"]["n_stored"] == 3, "matrices of mod['rna']")
+    atac_x = multiome["modality"]["atac"]["matrices"]["X"]
+    assert_true(atac_x["raw_counts"] and atac_x["n_empty_rows"] == 0 and atac_x["empty_row_examples"] == [], "matrices of mod['atac']")
+
+
+def run_matrix_self_tests(tmp: Path, assert_true: Any) -> None:
+    """Matrix summaries: the same counts and row hashes from CSR, CSC and dense storage, across blocks."""
+    global MATRIX_BLOCK_VALUES
+    counts = np.array([
+        [1, 0, 2, 0],
+        [0, 0, 0, 0],   # empty
+        [3, 0, 0, 1],
+        [1, 0, 2, 0],   # same as row 0
+        [0, 2.5, 0, -1],  # non-integer, negative
+        [0, 0, 0, 0],   # empty, same as row 1
+        [0, 4, 0, 0],
+    ], dtype=np.float32)
+    n_rows, n_cols = counts.shape
+    path = tmp / "matrices.h5"
+    with h5py.File(path, "w") as h:
+        h.create_dataset("dense", data=counts)
+        rows, cols = np.nonzero(counts)
+        csr = h.create_group("csr")
+        csr.attrs.update({"encoding-type": "csr_matrix", "shape": [n_rows, n_cols]})
+        csr["data"], csr["indices"] = counts[rows, cols], cols
+        csr["indptr"] = np.concatenate(([0], np.cumsum(np.bincount(rows, minlength=n_rows))))
+        order = np.lexsort((rows, cols))
+        csc = h.create_group("csc")
+        csc.attrs.update({"encoding-type": "csc_matrix", "shape": [n_rows, n_cols]})
+        csc["data"], csc["indices"] = counts[rows[order], cols[order]], rows[order]
+        csc["indptr"] = np.concatenate(([0], np.cumsum(np.bincount(cols, minlength=n_cols))))
+        explicit = h.create_group("explicit")  # row 0 stores an explicit zero
+        explicit.attrs.update({"encoding-type": "csr_matrix", "shape": [1, 3]})
+        explicit["data"], explicit["indices"], explicit["indptr"] = np.array([1.0, 0.0], dtype=np.float32), [0, 2], [0, 2]
+        h.create_dataset("ints", data=np.array([[1, 0], [0, 3]], dtype=np.int32))
+        h.create_dataset("vector", data=np.zeros(3))
+    saved = MATRIX_BLOCK_VALUES
+    try:
+        with h5py.File(path, "r") as h:
+            groups = {"in_tissue=1": np.array([True, True, True, True, False, False, False]),
+                      "in_tissue=0": np.array([False, False, False, False, True, True, True])}
+            summaries = {}
+            for block in (saved, 3, 1):
+                MATRIX_BLOCK_VALUES = block
+                for key in ("dense", "csr", "csc"):
+                    summaries[(key, block)] = summarize_matrix(h[key], True, groups, lambda: [f"c{i}" for i in range(n_rows)])
+            explicit = summarize_matrix(h["explicit"], True)
+            ints = summarize_matrix(h["ints"], True)
+            vector = summarize_matrix(h["vector"], True)
+            light = summarize_matrix(h["csr"], False)
+    finally:
+        MATRIX_BLOCK_VALUES = saved
+    reference = summaries[("csr", saved)]
+    assert_true(reference["encoding"] == "csr_matrix" and reference["dtype"] == "float32" and reference["n_stored"] == 9,
+                "matrix encoding, dtype, stored values")
+    assert_true(reference["n_values"] == 28 and reference["n_zeros"] == 19 and reference["n_explicit_zeros"] == 0, "matrix zeros")
+    assert_true(reference["n_negative"] == 1 and reference["n_non_integer"] == 1 and reference["non_integer_examples"] == [2.5],
+                "matrix counts rules")
+    assert_true(reference["n_empty_rows"] == 2 and reference["empty_row_examples"] == ["c1", "c5"], "empty rows")
+    assert_true(reference["n_duplicate_rows"] == 2
+                and sorted(reference["duplicate_examples"]) == [["c0", "c3"], ["c1", "c5"]], "duplicate rows")
+    tissue = reference["row_groups"]
+    assert_true(tissue["in_tissue=1"]["n_rows"] == 4 and tissue["in_tissue=1"]["n_empty_rows"] == 1
+                and tissue["in_tissue=1"]["n_duplicate_rows"] == 1, "in_tissue=1 rows")
+    assert_true(tissue["in_tissue=0"]["n_empty_rows"] == 1 and tissue["in_tissue=0"]["n_duplicate_rows"] == 0, "in_tissue=0 rows")
+    comparable = ("n_values", "n_zeros", "n_negative", "n_non_integer", "n_empty_rows", "n_duplicate_rows",
+                  "empty_row_examples", "duplicate_examples", "row_groups")
+    for (key, block), summary in summaries.items():
+        assert_true({k: summary[k] for k in comparable} == {k: reference[k] for k in comparable},
+                    f"{key} matrix read in blocks of {block} values gives the CSR summary")
+    assert_true(summaries[("dense", saved)]["encoding"] == "array" and "n_explicit_zeros" not in summaries[("dense", saved)],
+                "dense matrix")
+    assert_true(explicit["n_explicit_zeros"] == 1 and explicit["n_zeros"] == 2 and explicit["n_empty_rows"] == 0, "explicit zeros")
+    assert_true(ints["dtype"] == "int32" and ints["n_non_integer"] == 0 and ints["n_empty_rows"] == 0, "integer matrix")
+    assert_true(vector["readable"] is False, "a 1-D array is not a matrix")
+    assert_true("n_empty_rows" not in light and light["n_zeros"] == 19, "summary without the counts rules")
+    groups = in_tissue_groups({"in_tissue": ["1", "0", "1.0", None]})
+    assert_true(groups is not None and groups["in_tissue=1"].tolist() == [True, False, True, False], "in_tissue groups")
+
+    adata_path = tmp / "matrices.h5ad"
+    with h5py.File(adata_path, "w") as h:
+        write_test_anndata(h, lambda group, key, values: group.create_dataset(
+            key, data=np.array(values, dtype=object), dtype=h5py.string_dtype()))
+        h.create_dataset("layers/dense", data=np.ones((3, 2), dtype=np.float32))
+    ex = parse_file(adata_path)
+    matrices = ex["matrices"]
+    assert_true(sorted(matrices) == ["X", "layers/dense"], "matrices of an .h5ad file")
+    assert_true(matrices["X"]["raw_counts"] and not matrices["layers/dense"]["raw_counts"], "X is the raw matrix without raw.X")
 
 
 def run_self_tests(fixture_path: Path | None = None) -> None:
@@ -1716,6 +2074,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
             assert_true(summarize_segment_ids(h, "uns/spatial", {"segment_id": ["na"]}) is None, "segment summary needs both columns")
         run_zarr_self_tests(Path(tmp), assert_true)
         run_h5mu_self_tests(Path(tmp), assert_true)
+        run_matrix_self_tests(Path(tmp), assert_true)
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

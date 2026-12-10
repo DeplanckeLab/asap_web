@@ -98,7 +98,8 @@
             "obsm": "object — modality obsm array metadata, as the top-level obsm section",
             "matrix": "object — modality X dimensions, as file_inventory.matrix",
             "var": "object — atac only: {column_names, columns, index} as file_inventory.var.column_names and the var section",
-            "raw": "object — atac only: as the raw section"
+            "raw": "object — atac only: as the raw section",
+            "matrices": "object — atac only: as the matrices section"
           }
         }
       }
@@ -143,6 +144,33 @@
           "column_names": "string[] — raw.var stored columns",
           "n_vars": "integer — raw.var index length",
           "index_matches_var": "boolean — raw.var index identical to the var index"
+        }
+      }
+    },
+
+    "matrices": {
+      "description": "h5ad, Zarr and h5mu (mod['rna']): content of X, raw/X and every layers/<name>, read in blocks of rows (columns for CSC) over the whole matrix. Used for the matrix rules of schema.md \"X (Matrix Layers)\" and the assay tables of the sub-schemas. The raw matrix (raw/X, or X without raw/X) also gets the counts rules (raw_counts true).",
+      "shape": {
+        "matrix_path": {
+          "encoding": "string — csr_matrix | csc_matrix | array (dense) | the encoding-type attribute of another group",
+          "shape": "integer[2] — rows (cells), columns (features)",
+          "dtype": "string — numpy dtype of the stored values",
+          "readable": "boolean optional — false when the node is not a readable 2-D matrix (with error when reading failed)",
+          "error": "string optional — read error",
+          "n_stored": "integer — stored values (nnz of a sparse matrix, rows x columns of a dense one)",
+          "n_values": "integer — rows x columns",
+          "n_zeros": "integer — zero values, implicit and explicit",
+          "n_explicit_zeros": "integer — sparse only: stored values equal to 0",
+          "raw_counts": "boolean — this is the raw matrix; the fields below are present only then",
+          "n_nonfinite": "integer — non-zero values that are NaN or infinite",
+          "n_negative": "integer — negative values",
+          "n_non_integer": "integer — finite non-zero values with a fractional part",
+          "non_integer_examples": "number[] — up to 3 of them",
+          "n_empty_rows": "integer — cells without a non-zero value",
+          "empty_row_examples": "string[] — up to 3 obs index values (\"row <n>\" when the index is unreadable)",
+          "n_duplicate_rows": "integer — cells identical (same non-zero values in the same features, by a 128-bit hash) to an earlier cell",
+          "duplicate_examples": "string[2][] — up to 3 pairs of obs index values",
+          "row_groups": "object optional — with obs in_tissue: {\"in_tissue=1\": {n_rows, n_empty_rows, empty_row_examples, n_duplicate_rows, duplicate_examples}, \"in_tissue=0\": {...}}"
         }
       }
     },

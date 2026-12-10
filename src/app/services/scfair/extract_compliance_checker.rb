@@ -50,6 +50,12 @@ module Scfair
       warnings.concat(embeddings[:warnings])
       valid_checks.concat(embeddings[:valid_checks])
 
+      tick('matrices', 'Checking the content of X, raw.X and layers', 67)
+      matrices = MatrixContentValidator.new(extract: @extract, format: @format, field_values: field_values).call
+      errors.concat(matrices[:errors])
+      warnings.concat(matrices[:warnings])
+      valid_checks.concat(matrices[:valid_checks])
+
       if MultiomeStructureValidator.applies?(@extract)
         tick('multiome', 'Checking the multiome (.h5mu) structure', 68)
         multiome = MultiomeStructureValidator.new(extract: @extract, field_values: field_values).call

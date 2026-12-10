@@ -628,6 +628,7 @@ module Scfair
       array_raw = images_raw[:array] || {}
       hires_dims = images_raw[:hires_max_dimension] || {}
       obsm_raw = raw[:obsm_spatial] || {}
+      raw_rows = raw[:raw_matrix_rows] || {}
       {
         root_scalar_key: raw.dig(:root_scalar_key).to_s,
         coordinate_unit_key: raw[:coordinate_unit_key].to_s,
@@ -654,6 +655,10 @@ module Scfair
         },
         scalefactors: symbolize_spatial_section(raw[:scalefactors]),
         obs: spatial_extension_obs_rules,
+        raw_matrix_rows: {
+          default: raw_rows[:default].to_i,
+          by_assay: raw_rows.except(:default).each_with_object({}) { |(assay, rows), out| out[assay.to_s] = rows.to_i }
+        },
         display: spatial_extension_display_rules
       }.freeze
     end

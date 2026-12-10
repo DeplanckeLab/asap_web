@@ -6,15 +6,28 @@ require 'uri'
 
 module Scfair
   # Validates the analysis_pipeline JSON string (schema.md uns analysis_pipeline: "The JSON MUST follow the
-  # standard defined in schema_analysis_json.md"). MUST rules give errors; the SHOULD rules checked here
-  # give warnings: a Docker image or conda environment for a step whose command is not null, and unique
-  # step_label values. Other SHOULD / RECOMMENDED statements (Semantic Versioning of pipeline_version,
-  # RECOMMENDED fields, parameter type names, EDAM formats) are not checked.
+  # standard defined in schema_analysis_json.md"). MUST rules give errors. The SHOULD / RECOMMENDED rules
+  # that a program can check give warnings (maintainer decision, 2026-12-10): a Docker image or conda
+  # environment for a step whose command is not null; unique step_label values; Semantic Versioning of a
+  # non-null pipeline_version; the parameter type vocabulary; the RECOMMENDED fields (software_version,
+  # parameters[*].type, inputs/outputs[*].location) and the conditional ones (docker_repo when a Docker
+  # image was used, docker_image_url and docker_image_name when docker_repo is not null,
+  # docker_image_digest when docker_image_name is not null, parameters / inputs / outputs when command is
+  # not null, inputs/outputs[*].format when the type is "file"). A RECOMMENDED field counts as missing when
+  # it is absent or null, except where the schema gives null a meaning that meets the recommendation
+  # (software_version: "null if not applicable or unknown"; parameters: "null if not applicable").
+  # Not checked: EDAM formats (free text is accepted), random_seed ("if the method involves any stochastic
+  # component" cannot be decided), the most specific step_category, the order of parameters within the
+  # command, and the Python-style accessor of metadata_key locations.
   #
   # Vocabularies: rules.yaml analysis_json_rules; accepted schema_version values: schema.published_versions.
   # Returns { errors: [message, ...], warnings: [message, ...] }.
   class AnalysisPipelineValidator
     ISSUE_LIMIT = 10
+    # Paths listed per RECOMMENDED-field warning before "and N more".
+    PATH_EXAMPLES = 3
+    # https://semver.org/ (2.0.0), the suggested regular expression.
+    SEMVER = /\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?\z/
     BOM = "﻿"
     # schema_analysis_json.md Dates: "YYYY-MM-DDTHH:MM:SSZ (UTC preferred) or with an explicit timezone offset".
     ISO8601_DATE_TIME = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})\z/
@@ -87,9 +100,16 @@ module Scfair
     def call
       @errors = []
       @warnings = []
+      # recommendation message => paths that do not follow it (one warning per recommendation)
+      @recommendations = Hash.new { |hash, key| hash[key] = [] }
       document = parse
       validate_document(document) if document
+      flush_recommendations
       { errors: capped(@errors), warnings: capped(@warnings) }
+    end
+
+    def self.semantic_version?(value)
+      value.is_a?(String) && value.match?(SEMVER)
     end
 
     private
@@ -117,6 +137,7 @@ module Scfair
     def validate_document(document)
       check_fields(document, TOP_LEVEL_FIELDS, 'analysis_pipeline')
       check_schema_version(document['schema_version'])
+      check_pipeline_version(document['pipeline_version'])
       steps = document['steps']
       return unless steps.is_a?(Array)
 
@@ -133,6 +154,95 @@ module Scfair
       check_chronological_order(step_objects)
       check_unique_labels(step_objects)
       check_environments(step_objects)
+      step_objects.each { |step, index| check_step_recommendations(step, "steps[#{index}]") }
+    end
+
+    # "pipeline_version ... SHOULD follow Semantic Versioning. SHOULD be null if not versioned."
+    def check_pipeline_version(version)
+      return unless version.is_a?(String)
+      return if self.class.semantic_version?(version)
+
+      @warnings << "analysis_pipeline pipeline_version SHOULD follow Semantic Versioning, e.g. \"5.0.0\" " \
+                   "(found #{version.inspect}); it SHOULD be null if the pipeline is not versioned"
+    end
+
+    # RECOMMENDED fields of a step and of its parameters, inputs and outputs (see the class comment).
+    def check_step_recommendations(step, path)
+      recommend(path, 'software_version is RECOMMENDED (null if not applicable or unknown)') unless step.key?('software_version')
+
+      command = step['command'].is_a?(String)
+      if command
+        docker_image = %w[docker_image_url docker_image_name docker_image_digest].any? { |key| filled?(step[key]) }
+        recommend(path, 'docker_repo is RECOMMENDED when command is not null and a Docker image was used') if docker_image && !filled?(step['docker_repo'])
+        recommend(path, 'parameters is RECOMMENDED when command is not null (null if not applicable)') unless step.key?('parameters')
+        %w[inputs outputs].each do |key|
+          recommend(path, "#{key} is RECOMMENDED when command is not null") if step[key].nil?
+        end
+      end
+      if filled?(step['docker_repo'])
+        %w[docker_image_url docker_image_name].each do |key|
+          recommend(path, "#{key} is RECOMMENDED when docker_repo is not null") unless filled?(step[key])
+        end
+      end
+      if filled?(step['docker_image_name']) && !filled?(step['docker_image_digest'])
+        recommend(path, 'docker_image_digest is RECOMMENDED when docker_image_name is not null')
+      end
+
+      check_parameter_recommendations(step['parameters'], "#{path}.parameters")
+      %w[inputs outputs].each { |key| check_io_recommendations(step[key], "#{path}.#{key}") }
+    end
+
+    # parameters[*].type: RECOMMENDED; "SHOULD be one of: "string", "integer", "float", "boolean", "array"".
+    def check_parameter_recommendations(parameters, path)
+      return unless parameters.is_a?(Array)
+
+      allowed = @rules[:parameter_type_values]
+      parameters.each_with_index do |parameter, index|
+        next unless parameter.is_a?(Hash)
+
+        type = parameter['type']
+        item = "#{path}[#{index}]"
+        if !filled?(type)
+          recommend(item, 'parameter type is RECOMMENDED')
+        elsif type.is_a?(String) && allowed.any? && !allowed.include?(type)
+          recommend("#{item} (#{type.inspect})", "parameter type SHOULD be one of #{allowed.map(&:inspect).join(', ')}", where: 'other values in')
+        end
+      end
+    end
+
+    # inputs/outputs[*].location: RECOMMENDED; [*].format: RECOMMENDED if [*].type is "file" (EDAM terms are
+    # preferred, but free text is accepted, so the value itself is not checked).
+    def check_io_recommendations(items, path)
+      return unless items.is_a?(Array)
+
+      items.each_with_index do |item, index|
+        next unless item.is_a?(Hash)
+
+        item_path = "#{path}[#{index}]"
+        recommend(item_path, 'input/output location is RECOMMENDED') unless filled?(item['location'])
+        recommend(item_path, 'input/output format is RECOMMENDED when type is "file"') if item['type'] == 'file' && !filled?(item['format'])
+      end
+    end
+
+    def recommend(path, message, where: 'missing in')
+      @recommendations[[message, where]] << path
+    end
+
+    # One warning per recommendation, listing the first paths that do not follow it.
+    def flush_recommendations
+      @recommendations.each do |(message, where), paths|
+        paths = paths.uniq
+        more = paths.size > PATH_EXAMPLES ? " and #{paths.size - PATH_EXAMPLES} more" : ''
+        @warnings << "#{message}: #{where} #{paths.first(PATH_EXAMPLES).join(', ')}#{more}"
+      end
+    end
+
+    # A value that is present: not null and, for a string, not blank.
+    def filled?(value)
+      return false if value.nil?
+      return !value.strip.empty? if value.is_a?(String)
+
+      true
     end
 
     def check_schema_version(version)

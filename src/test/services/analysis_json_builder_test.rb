@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'test_helper'
+require 'minitest/mock'
 
 class AnalysisJsonBuilderTest < ActiveSupport::TestCase
   test 'builds scFAIR analysis_json document from successful loom runs' do
@@ -354,5 +355,50 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
     step_doc = doc['steps'].first
     assert step_doc
     assert_in_delta 1.3223, step_doc['resources']['memory_gb'], 0.0001
+  end
+  # schema_analysis_json.md pipeline_version "SHOULD follow Semantic Versioning": no number is invented.
+  test 'pipeline_version keeps a Semantic Version of asap_run and ASAP tags otherwise' do
+    assert_equal '8.1.0', AnalysisJsonBuilder.pipeline_version_for('tag' => 'v8.1.0')
+    assert_equal '8.1.0', AnalysisJsonBuilder.pipeline_version_for('version' => '8.1.0')
+    assert_equal 'v8', AnalysisJsonBuilder.pipeline_version_for('tag' => 'v8')
+    assert_equal 'v8', AnalysisJsonBuilder.pipeline_version_for('version' => 8)
+    assert_nil AnalysisJsonBuilder.pipeline_version_for({})
+    assert_nil AnalysisJsonBuilder.pipeline_version_for(nil)
+  end
+
+  # Which analysis_json recommendations an ASAP export misses (no database rows: the run is a stub).
+  test 'an exported step passes the analysis_json MUST rules; its warnings are data ASAP lacks' do
+    project = Struct.new(:user_id, :key, :version_id, :organism_id, :input_filename, :group_filename,
+                         :parsing_attrs_json, keyword_init: true).new(user_id: 1, key: 'stubproj')
+    step = Struct.new(:name, :label, :description, :docker_image).new('clustering', 'Clustering', nil, nil)
+    std_method = Struct.new(:name, :label, :description, :command_program, :docker_image)
+                       .new('louvain', 'Louvain', 'Louvain clustering', nil, nil)
+    run = Struct.new(:id, :step, :std_method, :command_json, :attrs_json, :output_json, :docker_build, :start_time,
+                     :duration, :nber_cores, :max_ram_gb, keyword_init: true).new(
+      id: 12, step: step, std_method: std_method, docker_build: nil,
+      command_json: { 'program' => 'Rscript clustering.R',
+                      'opts' => [{ 'opt' => '-k', 'param_key' => 'k', 'value' => '10' },
+                                 { 'opt' => '-f', 'param_key' => 'loom_filename', 'value' => 'parsing/output.loom' }] }.to_json,
+      attrs_json: { 'seed' => '42' }.to_json,
+      output_json: { 'clusters' => { 'parsing/output.loom:/col_attrs/cluster' => {} } }.to_json,
+      start_time: Time.utc(2026, 1, 2, 3, 4, 5), duration: 3.0, nber_cores: 2, max_ram_gb: 1.5
+    )
+    h_env = { 'docker_images' => { 'asap_run' => { 'name' => 'fabdavid/asap_run', 'tag' => 'v8' } } }
+    builder = AnalysisJsonBuilder.new(project: project, loom_filepath: 'parsing/output.loom')
+    step_doc = DockerImage.stub(:find_by, nil) { builder.send(:build_step, run, h_env) }
+    doc = {
+      'schema_version' => AnalysisJsonBuilder::SCHEMA_VERSION,
+      'pipeline_name' => 'ASAP',
+      'pipeline_version' => AnalysisJsonBuilder.pipeline_version_for(h_env['docker_images']['asap_run']),
+      'steps' => [step_doc]
+    }
+
+    result = Scfair::AnalysisPipelineValidator.new(JSON.generate(doc)).call
+
+    assert_empty result[:errors]
+    assert_equal ['analysis_pipeline pipeline_version SHOULD follow Semantic Versioning, e.g. "5.0.0" (found "v8"); ' \
+                  'it SHOULD be null if the pipeline is not versioned',
+                  'docker_image_digest is RECOMMENDED when docker_image_name is not null: missing in steps[0]'],
+                 result[:warnings]
   end
 end

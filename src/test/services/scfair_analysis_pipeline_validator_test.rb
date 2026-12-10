@@ -120,6 +120,82 @@ class ScfairAnalysisPipelineValidatorTest < TestBaseWithoutFixtures
     refute validate(doc)[:warnings].any? { |m| m.start_with?('A Docker image') }
   end
 
+  # Maintainer decision (2026-12-10): every SHOULD / RECOMMENDED rule a program can check is a warning.
+  test 'pipeline_version SHOULD follow Semantic Versioning when it is not null' do
+    %w[5.0.0 1.3.2 1.0.0-rc.1+build.5].each do |version|
+      doc = example
+      doc['pipeline_version'] = version
+      assert_empty validate(doc)[:warnings], version
+    end
+
+    %w[v5 5 5.0 v5.0.0 05.0.0].each do |version|
+      doc = example
+      doc['pipeline_version'] = version
+      result = validate(doc)
+      assert_empty result[:errors], version
+      assert result[:warnings].any? { |m| m.start_with?('analysis_pipeline pipeline_version SHOULD follow Semantic Versioning') && m.include?(version.inspect) }, version
+    end
+  end
+
+  test 'parameter types SHOULD come from the schema vocabulary and are RECOMMENDED' do
+    doc = example
+    doc['steps'][0]['parameters'][0]['type'] = 'int'
+    doc['steps'][1]['parameters'][0].delete('type')
+    doc['steps'][1]['parameters'][1]['type'] = nil
+
+    warnings = validate(doc)[:warnings]
+
+    assert_includes warnings, 'parameter type SHOULD be one of "string", "integer", "float", "boolean", "array": other values in steps[0].parameters[0] ("int")'
+    assert_includes warnings, 'parameter type is RECOMMENDED: missing in steps[1].parameters[0], steps[1].parameters[1]'
+  end
+
+  test 'RECOMMENDED and conditionally RECOMMENDED step fields are warnings' do
+    doc = example
+    doc['steps'][0].delete('software_version')
+    doc['steps'][1]['docker_repo'] = nil
+    doc['steps'][2]['docker_image_url'] = nil
+    doc['steps'][2]['docker_image_name'] = nil
+    doc['steps'][3]['docker_image_digest'] = nil
+    doc['steps'][4].delete('parameters')
+    doc['steps'][4]['inputs'] = nil
+    doc['steps'][5].delete('outputs')
+    doc['steps'][0]['inputs'][0]['format'] = nil
+    doc['steps'][6]['outputs'][0]['location'] = nil
+
+    result = validate(doc)
+
+    assert_empty result[:errors]
+    warnings = result[:warnings]
+    assert_includes warnings, 'software_version is RECOMMENDED (null if not applicable or unknown): missing in steps[0]'
+    assert_includes warnings, 'docker_repo is RECOMMENDED when command is not null and a Docker image was used: missing in steps[1]'
+    assert_includes warnings, 'docker_image_url is RECOMMENDED when docker_repo is not null: missing in steps[2]'
+    assert_includes warnings, 'docker_image_name is RECOMMENDED when docker_repo is not null: missing in steps[2]'
+    assert_includes warnings, 'docker_image_digest is RECOMMENDED when docker_image_name is not null: missing in steps[3]'
+    assert_includes warnings, 'parameters is RECOMMENDED when command is not null (null if not applicable): missing in steps[4]'
+    assert_includes warnings, 'inputs is RECOMMENDED when command is not null: missing in steps[4]'
+    assert_includes warnings, 'outputs is RECOMMENDED when command is not null: missing in steps[5]'
+    assert_includes warnings, 'input/output format is RECOMMENDED when type is "file": missing in steps[0].inputs[0]'
+    assert_includes warnings, 'input/output location is RECOMMENDED: missing in steps[6].outputs[0]'
+  end
+
+  test 'null values that the schema allows meet the recommendation' do
+    doc = example
+    doc['steps'][0]['software_version'] = nil
+    doc['steps'][0]['parameters'] = nil
+    doc['steps'][0]['inputs'] = []
+    doc['steps'][0]['inputs'] << { 'label' => 'PCA', 'type' => 'metadata_key', 'format' => nil, 'location' => "obsm['X_pca']" }
+
+    assert_empty validate(doc)[:warnings]
+  end
+
+  test 'a RECOMMENDED-field warning lists three paths and counts the rest' do
+    doc = example
+    doc['steps'].each { |step| step.delete('software_version') }
+
+    assert_includes validate(doc)[:warnings],
+                    'software_version is RECOMMENDED (null if not applicable or unknown): missing in steps[0], steps[1], steps[2] and 5 more'
+  end
+
   test 'a non-reproducible step (command null) needs no environment' do
     doc = example
     last = doc['steps'].last

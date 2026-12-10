@@ -680,7 +680,8 @@ module Scfair
         check_field: (raw[:check_field] || 'extension.analysis_json').to_s,
         step_categories: Array(raw[:step_categories]).map(&:to_s).freeze,
         docker_repo_values: Array(raw[:docker_repo_values]).map(&:to_s).freeze,
-        io_type_values: Array(raw[:io_type_values]).map(&:to_s).freeze
+        io_type_values: Array(raw[:io_type_values]).map(&:to_s).freeze,
+        parameter_type_values: Array(raw[:parameter_type_values]).map(&:to_s).freeze
       }.freeze
     end
 

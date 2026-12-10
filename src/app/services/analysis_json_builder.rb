@@ -50,6 +50,20 @@ class AnalysisJsonBuilder
     def call(project:, loom_filepath:)
       new(project: project, loom_filepath: loom_filepath).call
     end
+
+    # pipeline_version "SHOULD follow Semantic Versioning" (schema_analysis_json.md): a Semantic Version of the
+    # asap_run image is written as it is, without a leading "v" ("v8.1.0" -> "8.1.0"); otherwise ASAP's tag
+    # is kept ("v8": not a Semantic Version, so the validator warns; no minor or patch number is invented).
+    def pipeline_version_for(asap_run)
+      asap_run = {} unless asap_run.is_a?(Hash)
+      version = (asap_run['tag'].presence || asap_run['version']).to_s.strip
+      return nil if version.blank?
+
+      bare = version.delete_prefix('v')
+      return bare if Scfair::AnalysisPipelineValidator.semantic_version?(bare)
+
+      version.start_with?('v') ? version : "v#{version}"
+    end
   end
 
   def initialize(project:, loom_filepath:)
@@ -61,9 +75,7 @@ class AnalysisJsonBuilder
   def call
     version = @project.version
     h_env = Basic.safe_parse_json(version&.env_json, {})
-    asap_run = h_env.dig('docker_images', 'asap_run') || {}
-    pipeline_version = asap_run['tag'].presence || asap_run['version']&.to_s
-    pipeline_version = "v#{pipeline_version}" if pipeline_version.present? && !pipeline_version.to_s.start_with?('v')
+    pipeline_version = self.class.pipeline_version_for(h_env.dig('docker_images', 'asap_run'))
 
     {
       'schema_version' => SCHEMA_VERSION,

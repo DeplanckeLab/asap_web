@@ -793,8 +793,10 @@ perturb_extension:
 # analysis_json schema (schema_analysis_json.md): the JSON string in uns/analysis_pipeline (Loom
 # /attrs/analysis_pipeline), validated under extension.analysis_json by AnalysisPipelineValidator. Field
 # names and JSON types are in that class; the controlled vocabularies are here. MUST rules are errors;
-# the SHOULD rules checked (a Docker image or conda environment for a step whose command is not null,
-# unique step_label values) are warnings. schema_version must be one of schema.published_versions.
+# the SHOULD / RECOMMENDED rules a program can check are warnings: a Docker image or conda environment
+# for a step whose command is not null, unique step_label values, Semantic Versioning of a non-null
+# pipeline_version, parameter_type_values, and the RECOMMENDED (and "RECOMMENDED if ...") fields. EDAM
+# formats are not checked (free text is accepted). schema_version must be one of schema.published_versions.
 analysis_json_rules:
   check_field: extension.analysis_json
   # step_category: "MUST be one of the following values, or "Other" if no term applies".
@@ -848,6 +850,8 @@ analysis_json_rules:
     - Other
   docker_repo_values: [dockerhub, ghcr, quay, custom]
   io_type_values: [file, metadata_key, url]
+  # parameters[*].type "SHOULD be one of" these (a warning otherwise).
+  parameter_type_values: [string, integer, float, boolean, array]
 
 # scATAC-seq extension (schema_atac.md). Validated under extension.atac.* (assays, is_primary_data,
 # fragments file) and var.* (ATAC features). The schema applies as soon as one assay_ontology_term_id
@@ -2329,7 +2333,15 @@ checks:
     - docker_repo, inputs/outputs type values, valid URLs, ISO 8601 dates, no custom key starting with "__"
     - Steps in chronological order of execution_timestamp
     - 'Warnings (SHOULD): a Docker image or conda environment for steps whose command is not null;
-      unique step_label values'
+      unique step_label values; pipeline_version follows Semantic Versioning (when not null); parameter
+      type one of analysis_json_rules.parameter_type_values'
+    - 'Warnings (RECOMMENDED fields, absent or null): software_version (absent only; null means not
+      applicable or unknown), parameters[*].type, inputs/outputs[*].location; docker_repo when a Docker
+      image was used; docker_image_url and docker_image_name when docker_repo is not null;
+      docker_image_digest when docker_image_name is not null; parameters (absent only), inputs and
+      outputs when command is not null; inputs/outputs[*].format when type is "file"'
+    - 'Not checked: EDAM formats (free text accepted), random_seed (stochastic methods cannot be told
+      apart), the most specific step_category'
     - ASAP writes /attrs/analysis_pipeline (Loom) or uns/analysis_pipeline (H5AD) before project validation and at download time
   extension.spatial.structure:
     summary: uns/spatial dictionary layout (is_single, coordinate_unit, library identifiers, scalefactors).

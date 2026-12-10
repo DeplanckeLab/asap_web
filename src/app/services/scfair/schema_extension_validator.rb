@@ -221,9 +221,10 @@ module Scfair
       PerturbAssayHelper.perturb_enabled?(@field_values, @format)
     end
 
-    # True when the atac schema applies: any assay_ontology_term_id is scATAC-seq EFO:0010891 or a descendant,
-    # also when mixed with other assays (decision D3: such a dataset is then invalid); or, with no assay terms,
-    # when ASAP ATAC attributes are present. The fragments file is then required.
+    # True when the atac schema applies: any assay_ontology_term_id is sc/snATAC-seq EFO:0920117 or a descendant
+    # (e.g. scATAC-seq EFO:0010891, sciATAC-seq EFO:0920119), also when mixed with other assays (decision D3: such a
+    # dataset is then invalid); or, with no assay terms, when ASAP ATAC attributes are present. The fragments
+    # file is then required.
     def self.atac_enabled?(field_values:, format: 'loom')
       new(field_values: field_values || {}, format: format).send(:atac_enabled?)
     end

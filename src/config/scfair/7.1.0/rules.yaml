@@ -850,11 +850,13 @@ analysis_json_rules:
 
 # scATAC-seq extension (schema_atac.md). Validated under extension.atac.* (assays, is_primary_data,
 # fragments file) and var.* (ATAC features). The schema applies as soon as one assay_ontology_term_id
-# is assay_root or a descendant (is_a). A paired assay is also a descendant of paired_root; an unpaired
-# assay is not. paired_assay_terms / unpaired_assay_terms are a fast path checked in OLS (EFO, 2026-12);
-# other descendants are classified through the ontology lineage.
+# is assay_root (EFO:0920117 sc/snATAC-seq, the parent of EFO:0010891 scATAC-seq and of EFO:0920119
+# sciATAC-seq in EFO) or a descendant (is_a). A paired assay is also a descendant of paired_root; an
+# unpaired assay is not. paired_assay_terms / unpaired_assay_terms are a fast path checked in OLS (EFO,
+# 2026-12: the is_a descendants of EFO:0920117, split by descent from EFO:0008913); other descendants are
+# classified through the ontology lineage.
 atac_extension:
-  assay_root: EFO:0010891
+  assay_root: EFO:0920117
   paired_root: EFO:0008913
   paired_assay_terms:
     - EFO:0022962   # SHARE-seq
@@ -862,6 +864,8 @@ atac_extension:
     - EFO:0920134   # 10x GEM-X Epi Multiome
     - EFO:0920135   # 10x Next-GEM Multiome
   unpaired_assay_terms:
+    - EFO:0920117   # sc/snATAC-seq
+    - EFO:0920119   # sciATAC-seq
     - EFO:0010891   # scATAC-seq
     - EFO:0008904   # scATAC-seq (Microfluidics)
     - EFO:0008925   # scATAC-seq (cell index)
@@ -2262,9 +2266,9 @@ checks:
     - Numeric values are finite where required by the schema
   extension.atac:
     label: ATAC schema extension checks
-    summary: 'scATAC-seq extension (schema_atac.md): applies when any assay is scATAC-seq (EFO:0010891) or a descendant.'
+    summary: 'scATAC-seq extension (schema_atac.md): applies when any assay is sc/snATAC-seq (EFO:0920117) or a descendant.'
     rollup:
-    - Detects scATAC-seq assays (EFO:0010891 or a descendant, e.g. 10x multiome) via ontology lineage
+    - Detects scATAC-seq assays (EFO:0920117 sc/snATAC-seq or a descendant, e.g. EFO:0010891 scATAC-seq, EFO:0920119 sciATAC-seq, 10x multiome) via ontology lineage
     - 'Assays all paired (also descendants of EFO:0008913) or all unpaired; scATAC-seq mixed with other assays fails'
     - is_primary_data must be True for every observation
     - 'Exactly one fragments file is required (an error in project validation; a warning in a single-file check, which cannot receive it); a missing tabix index is a warning'
@@ -2274,9 +2278,9 @@ checks:
         title: ATAC assays
         summary: assay_ontology_term_id values must be either all paired or all unpaired scATAC-seq assays.
         checks_performed:
-        - 'Paired: a descendant of both EFO:0010891 (scATAC-seq) and EFO:0008913 (single-cell RNA sequencing), e.g. EFO:0030059 10x multiome'
-        - 'Unpaired: EFO:0010891 or a descendant that is not a descendant of EFO:0008913'
-        - Any assay outside EFO:0010891 makes the dataset invalid
+        - 'Paired: a descendant of both EFO:0920117 (sc/snATAC-seq) and EFO:0008913 (single-cell RNA sequencing), e.g. EFO:0030059 10x multiome'
+        - 'Unpaired: EFO:0920117 or a descendant that is not a descendant of EFO:0008913, e.g. EFO:0010891 scATAC-seq, EFO:0920119 sciATAC-seq'
+        - Any assay outside EFO:0920117 makes the dataset invalid
       is_primary_data:
         title: ATAC is_primary_data
         summary: is_primary_data values must be all True for scATAC-seq datasets.

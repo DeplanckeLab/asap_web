@@ -52,20 +52,27 @@ module Scfair
       terms.all? { |term| atac_like_term?(term, resolver: resolver) }
     end
 
-    # In the scope of the atac schema: scATAC-seq EFO:0010891 or one of its descendants (schema_atac.md
-    # "Scope and file formats"). 10x multiome is such a descendant (EFO).
+    # In the scope of the atac schema: sc/snATAC-seq EFO:0920117 or one of its descendants (schema_atac.md
+    # "Scope and file formats"), e.g. scATAC-seq EFO:0010891, sciATAC-seq EFO:0920119, 10x multiome. The
+    # rules.yaml term lists are a fast path that also works when the loaded EFO predates EFO:0920117.
     def atac_like_term?(term, resolver: nil)
       t = term.to_s
       return false if t.blank?
 
       rules = Rules.atac_extension_rules
-      return true if t == MULTIOME_ASSAY || t == ATAC_ASSAY_ROOT
+      root = atac_assay_root
+      return true if t == MULTIOME_ASSAY || t == root
       return true if rules[:paired_assay_terms].include?(t) || rules[:unpaired_assay_terms].include?(t)
 
-      (resolver || OntologyLineageResolver.new).descendant_of?(t, ATAC_ASSAY_ROOT)
+      (resolver || OntologyLineageResolver.new).descendant_of?(t, root)
     end
 
-    # Paired assay: a descendant of both scATAC-seq EFO:0010891 and single-cell RNA sequencing EFO:0008913.
+    # Scope root of the atac schema (rules.yaml atac_extension.assay_root).
+    def atac_assay_root
+      Rules.atac_extension_rules[:assay_root].presence || ATAC_ASSAY_ROOT
+    end
+
+    # Paired assay: a descendant of both sc/snATAC-seq EFO:0920117 and single-cell RNA sequencing EFO:0008913.
     def paired_atac_term?(term, resolver: nil)
       t = term.to_s
       rules = Rules.atac_extension_rules
@@ -121,8 +128,7 @@ module Scfair
 
     def atac_assay?(terms, field_values, format, resolver:)
       terms = Array(terms).map(&:to_s)
-      return true if terms.include?(ATAC_ASSAY_ROOT)
-      return true if terms.any? { |term| term.present? && resolver.descendant_of?(term, ATAC_ASSAY_ROOT) }
+      return true if terms.any? { |term| atac_like_term?(term, resolver: resolver) }
 
       atac_attrs_present?(field_values, format)
     end

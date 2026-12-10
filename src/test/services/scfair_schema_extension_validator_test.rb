@@ -65,6 +65,18 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     assert_match(/unpaired scATAC-seq/, atac_check(unpaired, 'extension.atac.assays')[:message])
   end
 
+  test 'sciATAC-seq EFO:0920119, outside scATAC-seq EFO:0010891 in EFO, brings the atac schema' do
+    result = Scfair::SchemaExtensionValidator.new(
+      field_values: { 'obs/assay_ontology_term_id' => ['EFO:0920119'] },
+      format: 'h5ad'
+    ).call
+
+    assert_equal 'passed', atac_check(result, 'extension.atac.assays')[:status]
+    assert_match(/unpaired scATAC-seq/, atac_check(result, 'extension.atac.assays')[:message])
+    assert result[:warnings].any? { |entry| entry[:field] == 'extension.atac.fragments' }
+    assert Scfair::SchemaExtensionValidator.atac_enabled?(field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0920117'] })
+  end
+
   test 'ATAC datasets require is_primary_data True for every observation' do
     run = lambda do |values|
       Scfair::SchemaExtensionValidator.new(

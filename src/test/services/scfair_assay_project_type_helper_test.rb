@@ -36,7 +36,7 @@ class ScfairAssayProjectTypeHelperTest < TestBaseWithoutFixtures
   test 'ATAC descendant maps to atac via ontology lineage' do
     resolver = Object.new
     def resolver.descendant_of?(term, root)
-      term == 'EFO:NEW_ATAC' && root == 'EFO:0010891'
+      term == 'EFO:NEW_ATAC' && root == 'EFO:0920117'
     end
     field_values = { 'obs/assay_ontology_term_id' => ['EFO:NEW_ATAC'] }
 
@@ -111,13 +111,37 @@ class ScfairAssayProjectTypeHelperTest < TestBaseWithoutFixtures
   test 'a scATAC-seq descendant is paired when it also descends from single-cell RNA sequencing' do
     resolver = Object.new
     def resolver.descendant_of?(term, root)
-      { 'EFO:NEW_PAIRED' => %w[EFO:0010891 EFO:0008913], 'EFO:NEW_ATAC' => %w[EFO:0010891] }.fetch(term, []).include?(root)
+      { 'EFO:NEW_PAIRED' => %w[EFO:0920117 EFO:0008913], 'EFO:NEW_ATAC' => %w[EFO:0920117] }.fetch(term, []).include?(root)
     end
 
     classes = Scfair::AssayProjectTypeHelper.atac_assay_classes(%w[EFO:NEW_PAIRED EFO:NEW_ATAC], resolver: resolver)
 
     assert_equal %w[EFO:NEW_PAIRED], classes[:paired]
     assert_equal %w[EFO:NEW_ATAC], classes[:unpaired]
+  end
+
+  # schema_atac.md (c92e823): the scope root is EFO:0920117 sc/snATAC-seq, so sciATAC-seq EFO:0920119, which EFO
+  # places outside scATAC-seq EFO:0010891, is an unpaired ATAC assay; so is the root itself.
+  test 'sc/snATAC-seq and sciATAC-seq are unpaired ATAC assays, without the ontology lineage' do
+    resolver = Object.new
+    def resolver.descendant_of?(_term, _root)
+      false
+    end
+
+    classes = Scfair::AssayProjectTypeHelper.atac_assay_classes(%w[EFO:0920117 EFO:0920119 EFO:0009899], resolver: resolver)
+
+    assert_equal %w[EFO:0920117 EFO:0920119], classes[:unpaired]
+    assert_equal %w[EFO:0009899], classes[:other]
+    assert_equal 'atac', Scfair::AssayProjectTypeHelper.tag_for(
+      field_values: { 'obs/assay_ontology_term_id' => ['EFO:0920119'] }, format: 'h5ad', resolver: resolver
+    )
+    assert Scfair::AssayProjectTypeHelper.atac_feature_var?({ 'obs/assay_ontology_term_id' => %w[EFO:0920119] }, 'h5ad',
+                                                            resolver: resolver)
+  end
+
+  test 'the ATAC scope root comes from rules.yaml' do
+    assert_equal 'EFO:0920117', Scfair::Rules.atac_extension_rules[:assay_root]
+    assert_equal 'EFO:0920117', Scfair::AssayProjectTypeHelper.atac_assay_root
   end
 
   test 'the var holds ATAC features only when every assay is an unpaired scATAC-seq assay' do

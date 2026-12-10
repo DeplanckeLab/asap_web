@@ -151,10 +151,12 @@
     },
 
     "matrices": {
-      "description": "h5ad, Zarr and h5mu (mod['rna']): content of X, raw/X and every layers/<name>, read in blocks of rows (columns for CSC) over the whole matrix. Used for the matrix rules of schema.md \"X (Matrix Layers)\" and the assay tables of the sub-schemas. The raw matrix (raw/X, or X without raw/X) also gets the counts rules (raw_counts true).",
+      "description": "h5ad, Zarr and h5mu (mod['rna']): content of X, raw/X and every layers/<name>, read in blocks of rows (columns for CSC) over the whole matrix. Used for the matrix rules of schema.md \"X (Matrix Layers)\" and the assay tables of the sub-schemas. The raw matrix (raw/X, or X without raw/X) also gets the counts rules (raw_counts true). Loom: the same keys for the Loom datasets in their AnnData role (/attrs/anndata_mapping x_path, raw_x_path and layers as ASAP's H5AD export applies them; without a mapping /matrix is X and /layers/<name> layers/<name>, no raw/X); only the raw matrix is read, in chunk-aligned tiles of genes x cells, the others give shape and dtype.",
       "shape": {
         "matrix_path": {
           "encoding": "string — csr_matrix | csc_matrix | array (dense) | the encoding-type attribute of another group",
+          "orientation": "string — Loom only: genes_x_cells (the stored orientation; shape is given cells x genes)",
+          "loom_path": "string — Loom only: the Loom dataset path (e.g. /matrix, /layers/X)",
           "shape": "integer[2] — rows (cells), columns (features)",
           "dtype": "string — numpy dtype of the stored values",
           "readable": "boolean optional — false when the node is not a readable 2-D matrix (with error when reading failed)",

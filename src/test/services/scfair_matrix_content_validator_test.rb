@@ -207,6 +207,67 @@ class ScfairMatrixContentValidatorTest < TestBaseWithoutFixtures
 
     loom = Scfair::MatrixContentValidator.new(extract: {}, format: 'loom', field_values: {}, resolver: resolver).call
     assert_equal 'loom.matrix_encoding', loom[:warnings].first[:check_id]
-    assert_match(/\ANot verified: the content rules of X, raw.X and layers/, loom[:warnings].first[:message])
+    assert_match(/\ANot verified: the extract holds no matrix content summary for this Loom file/, loom[:warnings].first[:message])
+  end
+
+  # Maintainer decision 11: Loom matrices (dense, genes x cells) get the .h5ad content rules in their AnnData
+  # role, except the CSR / implicit-zero rule.
+  def loom_matrix(summary, loom_path)
+    summary.merge('encoding' => 'array', 'orientation' => 'genes_x_cells', 'loom_path' => loom_path).except('n_explicit_zeros')
+  end
+
+  def validate_loom(matrices = {}, assays: ['EFO:0009922'], fields: {}, **paths)
+    matrices = matrices.merge(paths.transform_keys(&:to_s))
+    field_values = { '/col_attrs/assay_ontology_term_id' => assays }.merge(fields)
+    Scfair::MatrixContentValidator.new(extract: { 'matrices' => matrices }, format: 'loom', field_values: field_values,
+                                       resolver: resolver).call
+  end
+
+  test 'Loom: raw counts in /matrix pass, the CSR rule is skipped for the dense Loom matrices' do
+    result = validate_loom('X' => loom_matrix(raw_counts('n_zeros' => 30), '/matrix'),
+                           'layers/data' => loom_matrix(normalized.except('n_zeros', 'n_values', 'n_stored'), '/layers/data'))
+    assert_empty result[:errors]
+    assert_empty result[:warnings]
+    assert(result[:valid_checks].all? { |entry| entry[:check_id] == 'loom.matrix_encoding' })
+    skipped = result[:valid_checks].select { |entry| entry[:status] == 'skipped' }.map { |entry| entry[:message] }
+    assert_equal ['X (Loom /matrix): the CSR / implicit-zero rule does not apply to Loom, which stores every matrix dense ' \
+                  '(genes x cells); the H5AD export writes CSR',
+                  "layers['data'] (Loom /layers/data): the CSR / implicit-zero rule does not apply to Loom, which stores " \
+                  'every matrix dense (genes x cells); the H5AD export writes CSR'], skipped
+    assert_includes messages(result, :valid_checks), 'X (Loom /matrix) holds raw counts (scRNA-seq rules): non-zero values are ' \
+                                                     'positive integers stored as float32; each cell has a non-zero value; no two identical cells'
+  end
+
+  test 'Loom: the raw rules apply to raw.X from anndata_mapping, or to X, with the assay rows read from col_attrs' do
+    result = validate_loom(
+      'X' => loom_matrix(normalized, '/layers/X'),
+      'raw/X' => loom_matrix(raw_counts('dtype' => 'float64', 'n_duplicate_rows' => 1, 'duplicate_examples' => [%w[c1 c2]]), '/matrix'),
+      'layers/spliced' => loom_matrix(normalized('shape' => [10, 3]), '/layers/spliced')
+    )
+    assert_equal ['raw.X (Loom /matrix) (raw counts): values MUST be stored as numpy.float32; found float64',
+                  'raw.X (Loom /matrix) (raw counts): any two cells MUST NOT contain identical values for all their features; ' \
+                  '1 cells repeat another one (e.g. c1 = c2)',
+                  "layers['spliced'] (Loom /layers/spliced) has shape 10 x 3 and X 10 x 4: all matrix layers MUST have the same shape"].sort,
+                 messages(result).sort
+    assert(result[:errors].all? { |entry| entry[:check_id] == 'loom.matrix_encoding' })
+
+    normalized_x = loom_matrix(raw_counts('n_non_integer' => 5, 'non_integer_examples' => [0.5]), '/matrix')
+    assert_equal ['X (Loom /matrix) (raw counts): all non-zero values MUST be positive integers; found 5 not integers (e.g. 0.5)'],
+                 messages(validate_loom('X' => normalized_x))
+
+    # Other spatial assay from /col_attrs: identical cells allowed; Visium with /attrs/spatial/is_single true: row count.
+    duplicated = loom_matrix(raw_counts('n_duplicate_rows' => 2, 'duplicate_examples' => [%w[a b]]), '/matrix')
+    assert_empty validate_loom({ 'X' => duplicated }, assays: ['EFO:0920126'])[:errors]
+    visium = validate_loom({ 'X' => loom_matrix(visium_single(4000), '/matrix') }, assays: ['EFO:0022857'],
+                           fields: { '/attrs/spatial/is_single' => ['true'] })
+    assert_match(/\AX \(Loom \/matrix\) \(raw counts\): with uns\['spatial'\]\['is_single'\] True.*4992 rows for EFO:0022857; found 4000/,
+                 messages(visium).first)
+  end
+
+  test 'Loom: a mapped matrix missing from the file is an error' do
+    missing = { 'encoding' => 'array', 'orientation' => 'genes_x_cells', 'loom_path' => '/layers/absent', 'shape' => nil,
+                'readable' => false, 'error' => '/layers/absent not found in the Loom file', 'raw_counts' => true }
+    result = validate_loom('X' => loom_matrix(normalized, '/matrix'), 'raw/X' => missing)
+    assert_equal ['raw.X (Loom /layers/absent) could not be read as a matrix (/layers/absent not found in the Loom file)'], messages(result)
   end
 end

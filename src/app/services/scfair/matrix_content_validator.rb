@@ -9,6 +9,9 @@ module Scfair
   #   non-zero values are positive integers stored as float32, plus, per row of the tables, at least one
   #   non-zero value per cell, no two identical cells, and the Visium row counts and in_tissue rules.
   # A .h5mu file: mod['rna'] follows the scRNA-seq (UMI) row, mod['atac'] the unpaired scATAC-seq row.
+  # A Loom file (maintainer decision 11): the same rules on the matrices in their AnnData role (the extractor
+  # reads /attrs/anndata_mapping, else /matrix is X), except the CSR / implicit-zero rule, skipped because Loom
+  # stores every matrix dense (genes x cells) and ASAP's H5AD export writes them as CSR.
   class MatrixContentValidator
     CHECK_ID = 'h5ad.matrix_encoding'
     LOOM_CHECK_ID = 'loom.matrix_encoding'
@@ -35,10 +38,12 @@ module Scfair
     end
 
     def call
-      if @format == 'loom'
-        record('/matrix', 'warning', Rules.check_message(LOOM_CHECK_ID, 'content_not_verified', format: 'loom'), check_id: LOOM_CHECK_ID)
-      elsif !@extract['matrices'].is_a?(Hash)
-        record('X', 'warning', message('not_extracted'))
+      if !@extract['matrices'].is_a?(Hash)
+        if loom?
+          record('/matrix', 'warning', Rules.check_message(LOOM_CHECK_ID, 'content_not_verified', format: 'loom'))
+        else
+          record('X', 'warning', message('not_extracted'))
+        end
       else
         validate_object(@extract['matrices'], prefix: '', family: dataset_family)
         validate_atac_modality
@@ -52,7 +57,7 @@ module Scfair
       Rules.check_message(CHECK_ID, code, format: @format, **kwargs)
     end
 
-    def record(field, status, text, check_id: CHECK_ID)
+    def record(field, status, text, check_id: loom? ? LOOM_CHECK_ID : CHECK_ID)
       entry = { field: field, check_id: check_id, message: text }
       @errors << entry if status == 'failed'
       @warnings << entry if status == 'warning'
@@ -67,8 +72,17 @@ module Scfair
       @extract.dig('container', 'type').to_s == 'h5mu'
     end
 
+    def loom?
+      @format == 'loom'
+    end
+
+    # Format of the field value paths (obs/... or /col_attrs/...).
+    def fields_format
+      loom? ? 'loom' : FORMAT
+    end
+
     def assay_terms
-      @assay_terms ||= SpatialAssayHelper.assay_terms(@field_values, FORMAT)
+      @assay_terms ||= SpatialAssayHelper.assay_terms(@field_values, fields_format)
     end
 
     # The assay row whose "raw" rules apply: the spatial family, unpaired scATAC-seq (every assay unpaired),
@@ -76,7 +90,7 @@ module Scfair
     def dataset_family
       return :core if h5mu?
 
-      spatial = SpatialAssayHelper.dataset_spatial_family(@field_values, FORMAT, resolver: resolver)
+      spatial = SpatialAssayHelper.dataset_spatial_family(@field_values, fields_format, resolver: resolver)
       return spatial if spatial
 
       classes = AssayProjectTypeHelper.atac_assay_classes(assay_terms, resolver: resolver)
@@ -100,19 +114,31 @@ module Scfair
         next unless summary.is_a?(Hash)
 
         name = "#{prefix}#{path}"
+        loom_paths[name] = summary['loom_path'].to_s if loom? && summary['loom_path'].present?
         next record(name, 'failed', message('unreadable', matrix: label(name), detail: unreadable_detail(summary))) if summary['readable'] == false
 
-        validate_encoding(name, summary)
+        loom? ? skip_encoding(name) : validate_encoding(name, summary)
         validate_shape(name, summary, x_shape) unless path == 'X'
         validate_raw(name, summary, family) if summary['raw_counts']
       end
     end
 
-    # "X", "raw.X", "layers['counts']", "mod['atac'].raw.X".
+    # "X", "raw.X", "layers['counts']", "mod['atac'].raw.X"; for Loom with the dataset: "raw.X (Loom /matrix)".
     def label(name)
       modality, path = name.match(%r{\Amod/([^/]+)/(.+)\z})&.captures || [nil, name]
       body = path.start_with?('layers/') ? "layers['#{path.delete_prefix('layers/')}']" : path.tr('/', '.')
+      body = "#{body} (Loom #{loom_paths[name]})" if loom_paths[name]
       modality ? "mod['#{modality}'].#{body}" : body
+    end
+
+    def loom_paths
+      @loom_paths ||= {}
+    end
+
+    # schema.md "X (Matrix Layers)": the scipy.sparse.csr_matrix rule concerns AnnData storage; a Loom matrix is
+    # always dense, and ASAP's H5AD export writes CSR.
+    def skip_encoding(name)
+      record(name, 'skipped', Rules.check_message(LOOM_CHECK_ID, 'csr_skipped', format: 'loom', matrix: label(name)))
     end
 
     def unreadable_detail(summary)
@@ -210,7 +236,7 @@ module Scfair
     # True, the unfiltered matrix (4992 rows, 14336 for CytAssist 11mm), in_tissue 1 cells non-zero and
     # distinct, and at least one in_tissue 0 cell with a non-zero value.
     def visium_row_failures(name, summary, matrix)
-      return empty_rows(name, summary, matrix, 'raw_empty_rows') unless SpatialAssayHelper.spatial_is_single?(@field_values, FORMAT)
+      return empty_rows(name, summary, matrix, 'raw_empty_rows') unless SpatialAssayHelper.spatial_is_single?(@field_values, fields_format)
 
       failures = 0
       rows = Rules.spatial_extension_rules[:raw_matrix_rows]
@@ -245,7 +271,7 @@ module Scfair
     def rules_label(family)
       parts = [message('rule_values')]
       if family == :visium_spot_based
-        parts << message(SpatialAssayHelper.spatial_is_single?(@field_values, FORMAT) ? 'rule_visium_single' : 'rule_nonzero')
+        parts << message(SpatialAssayHelper.spatial_is_single?(@field_values, fields_format) ? 'rule_visium_single' : 'rule_nonzero')
       else
         parts << message('rule_nonzero') if ROW_RULES.fetch(family)[:nonzero_rows]
         parts << message('rule_unique') if ROW_RULES.fetch(family)[:unique_rows]

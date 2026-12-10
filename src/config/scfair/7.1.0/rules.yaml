@@ -2422,14 +2422,20 @@ checks:
     label: Matrix encoding and dimension checks
     formats:
     - loom
-    summary: Expression matrix /matrix dataset shape and readability.
+    summary: 'Expression matrix /matrix dataset shape and readability, and the content rules of X, raw.X and layers
+      (as h5ad.matrix_encoding) on the Loom matrices in their AnnData role.'
     rollup:
     - /matrix dataset exists with valid genes x cells shape
     - Matrix dimensions (n_cells, n_genes) are reported
-    - 'Matrix content (CSR encoding, raw counts rules of X, raw.X and layers) is checked on .h5ad files only:
-      a warning "not verified" for Loom'
+    - 'AnnData role of each Loom matrix as ASAP''s H5AD export applies it: /attrs/anndata_mapping x_path is X,
+      raw_x_path raw.X, layers layers[name]; without a mapping /matrix is X and /layers/<name> layers[name], with no raw.X'
+    - 'The h5ad.matrix_encoding rules apply: layers and raw.X have the shape of X; the raw matrix (raw.X, or X
+      without raw.X) follows the raw counts rules of the assay rows'
+    - 'Skipped: the CSR / implicit-zero rule (Loom stores every matrix dense, genes x cells; the H5AD export writes CSR)'
+    - 'The raw matrix is read in chunk-aligned tiles of genes x cells (bounded memory); the other matrices are not read'
     messages:
-      content_not_verified: 'Not verified: the content rules of X, raw.X and layers (CSR encoding, raw counts) are checked on .h5ad files; they are not extracted from Loom files'
+      content_not_verified: 'Not verified: the extract holds no matrix content summary for this Loom file (extracted before Loom matrices were read, or unreadable); re-run the check to verify X, raw.X and layers'
+      csr_skipped: '%{matrix}: the CSR / implicit-zero rule does not apply to Loom, which stores every matrix dense (genes x cells); the H5AD export writes CSR'
   loom.mapping_manifest:
     label: anndata_mapping manifest checks
     formats:

@@ -701,15 +701,25 @@ class MatrixScan:
         for k, entry in enumerate(self.entry_hashes(data, columns, nonzero)):
             self.hashes[sorted_rows[starts], k] += np.add.reduceat(entry[order], starts)
 
-    def dense_block(self, row0: int, block: np.ndarray) -> None:
+    def dense_block(self, row0: int, block: np.ndarray, col0: int = 0) -> None:
+        """Rows row0.. and columns col0.. of a dense matrix. Accumulates: a row read in several tiles (a Loom
+        matrix, read in chunk-aligned tiles of features x cells) gets the same hash as a row read at once."""
         nonzero = self.values(block, stored_zeros_count=False)
         if not self.content:
             return
+        # Only the non-zero entries are hashed (a zero adds nothing to a row hash), in row-major order, so each
+        # row's entries are contiguous as in a CSR block.
+        row_of, column_of = np.nonzero(nonzero)
+        per_row = np.bincount(row_of, minlength=block.shape[0])
         rows = slice(row0, row0 + block.shape[0])
-        self.row_nonzero[rows] = nonzero.any(axis=1)
-        columns = np.broadcast_to(np.arange(block.shape[1], dtype=np.int64), block.shape)
-        for k, entry in enumerate(self.entry_hashes(block, columns, nonzero)):
-            self.hashes[rows, k] = entry.sum(axis=1, dtype=np.uint64)
+        self.row_nonzero[rows] |= per_row > 0
+        if row_of.size == 0:
+            return
+        offsets = np.concatenate(([0], np.cumsum(per_row)))
+        data = block[row_of, column_of]
+        for k, entry in enumerate(self.entry_hashes(data, column_of + col0, np.ones(data.size, dtype=bool))):
+            cumulative = np.concatenate((np.zeros(1, dtype=np.uint64), np.cumsum(entry, dtype=np.uint64)))
+            self.hashes[rows, k] += cumulative[offsets[1:]] - cumulative[offsets[:-1]]
 
 
 def duplicate_rows(hashes: np.ndarray, rows: np.ndarray) -> tuple[int, list[tuple[int, int]]]:
@@ -773,6 +783,12 @@ def summarize_matrix(node: Any, content: bool, row_groups: dict[str, np.ndarray]
         info["n_explicit_zeros"] = scan.n_explicit_zeros
     if not content:
         return info
+    return add_counts_summary(info, scan, n_rows, row_groups, obs_names)
+
+
+def add_counts_summary(info: dict[str, Any], scan: MatrixScan, n_rows: int, row_groups: dict[str, np.ndarray] | None,
+                       obs_names: Any) -> dict[str, Any]:
+    """The counts rules of a scanned raw matrix: values, empty and identical rows (also per row group)."""
     info["n_nonfinite"] = scan.n_nonfinite
     info["n_negative"] = scan.n_negative
     info["n_non_integer"] = scan.n_non_integer
@@ -844,6 +860,115 @@ def summarize_matrices(data: Any, obs_series: dict[str, list[str | None]], obs_g
         if summary is not None:
             summary["raw_counts"] = content
             out[path] = summary
+    return out
+
+
+# Loom matrices (dense, genes x cells) take the AnnData role ASAP's H5AD export gives them (asap_run
+# anndata_mapping_loom_export.py): /attrs/anndata_mapping x_path -> X, raw_x_path -> raw.X, layers -> layers[name]
+# (a path used as X or raw.X is not a layer). Without a mapping, the Loom convention (anndata.read_loom and the
+# mapping defaults): /matrix -> X, /layers/<name> -> layers[name], no raw.X.
+LOOM_MAPPING_KEY = "anndata_mapping"
+LOOM_DEFAULT_X = "/matrix"
+
+
+def read_loom_mapping(f: h5py.File) -> dict[str, Any] | None:
+    """/attrs/anndata_mapping as a JSON object, or None (absent or not valid JSON)."""
+    if "attrs" not in f or not is_group(f["attrs"]):
+        return None
+    text = read_dataset_scalar(f["attrs"], LOOM_MAPPING_KEY)
+    if not isinstance(text, str):
+        return None
+    try:
+        mapping = json.loads(text)
+    except ValueError:
+        return None
+    return mapping if isinstance(mapping, dict) and mapping.get("x_path") else None
+
+
+def loom_matrix_roles(f: h5py.File, mapping: dict[str, Any] | None) -> tuple[str, str | None, dict[str, str]]:
+    """Loom dataset paths of X, raw.X (or None) and each layer."""
+
+    def absolute(path: Any) -> str | None:
+        text = str(path).strip() if path is not None else ""
+        return (text if text.startswith("/") else f"/{text}") if text else None
+
+    if mapping:
+        x_path = absolute(mapping.get("x_path")) or LOOM_DEFAULT_X
+        raw_path = absolute(mapping.get("raw_x_path"))
+        declared = mapping.get("layers") if isinstance(mapping.get("layers"), dict) else {}
+        layers = {str(name): path for name, value in declared.items() if (path := absolute(value))}
+    else:
+        x_path, raw_path = LOOM_DEFAULT_X, None
+        layers = {key: f"/layers/{key}" for key in sorted(f["layers"].keys())} if "layers" in f and is_group(f["layers"]) else {}
+    return x_path, raw_path, {name: path for name, path in layers.items() if path not in (x_path, raw_path)}
+
+
+def loom_tile_shape(node: h5py.Dataset) -> tuple[int, int]:
+    """Genes x cells of a read tile: whole HDF5 chunks (each decompressed once), as many as fit in
+    MATRIX_BLOCK_VALUES (at least one), along the genes first. A contiguous dataset is read by whole gene rows."""
+    n_genes, n_cells = (int(s) for s in node.shape)
+    chunk_genes, chunk_cells = node.chunks or (1, n_cells)
+    chunk_genes = max(1, min(int(chunk_genes), n_genes))
+    chunk_cells = max(1, min(int(chunk_cells), n_cells))
+    n_chunks = max(1, MATRIX_BLOCK_VALUES // (chunk_genes * chunk_cells))
+    along_genes = min(-(-n_genes // chunk_genes), n_chunks)
+    along_cells = max(1, n_chunks // along_genes)
+    return min(chunk_genes * along_genes, n_genes), min(chunk_cells * along_cells, n_cells)
+
+
+def summarize_loom_matrix(f: h5py.File, path: str, content: bool, row_groups: dict[str, np.ndarray] | None = None,
+                          obs_names: Any = None) -> dict[str, Any]:
+    """A Loom matrix in AnnData orientation (shape cells x genes). Loom stores dense matrices, so there is no
+    sparse encoding to check: without content only shape and dtype are read; with content (the raw matrix) the
+    counts rules, streamed in chunk-aligned tiles of genes x cells."""
+    info: dict[str, Any] = {"encoding": "array", "orientation": "genes_x_cells", "loom_path": path}
+    node = f[path] if path in f else None
+    if node is None or not is_array(node) or node.ndim != 2:
+        detail = "not found in the Loom file" if node is None else "not a 2-D dataset"
+        info.update({"shape": [int(s) for s in node.shape][::-1] if node is not None and is_array(node) else None,
+                     "readable": False, "error": f"{path} {detail}"})
+        return info
+    n_genes, n_cells = (int(s) for s in node.shape)
+    info.update({"shape": [n_cells, n_genes], "dtype": str(node.dtype)})
+    if not content:
+        return info
+    scan = MatrixScan(n_cells, n_genes, True)
+    tile_genes, tile_cells = loom_tile_shape(node)
+    try:
+        for cell0 in range(0, n_cells, tile_cells):
+            for gene0 in range(0, n_genes, tile_genes):
+                tile = np.asarray(node[gene0:gene0 + tile_genes, cell0:cell0 + tile_cells])
+                scan.dense_block(cell0, tile.T, col0=gene0)
+    except Exception as exc:  # noqa: BLE001 - a corrupt or unexpected matrix is reported, not fatal
+        info["readable"] = False
+        info["error"] = f"{type(exc).__name__}: {exc}"
+        return info
+    info["n_stored"] = info["n_values"] = n_cells * n_genes
+    info["n_zeros"] = n_cells * n_genes - scan.n_nonzero
+    return add_counts_summary(info, scan, n_cells, row_groups, obs_names)
+
+
+def summarize_loom_matrices(f: h5py.File, obs_series: dict[str, list[str | None]]) -> dict[str, Any]:
+    """X, raw/X and layers of a Loom file, keyed as in an .h5ad extract; the raw matrix (raw.X, or X without
+    raw.X) with the counts rules."""
+    mapping = read_loom_mapping(f)
+    x_path, raw_path, layers = loom_matrix_roles(f, mapping)
+    raw_role = "raw/X" if raw_path else "X"
+    index_key = str((mapping or {}).get("obs_index_key") or "CellID")
+
+    def obs_names() -> list[str] | None:
+        cols = f["col_attrs"] if "col_attrs" in f and is_group(f["col_attrs"]) else None
+        series = read_string_series(cols, index_key) if cols is not None and index_key in cols else None
+        return [v if v is not None else "" for v in series] if series else None
+
+    roles = [("X", x_path)] + ([("raw/X", raw_path)] if raw_path else []) + [(f"layers/{name}", path) for name, path in layers.items()]
+    out: dict[str, Any] = {}
+    for role, path in roles:
+        content = role == raw_role
+        summary = summarize_loom_matrix(f, path, content, in_tissue_groups(obs_series) if content else None,
+                                        obs_names if content else None)
+        summary["raw_counts"] = content
+        out[role] = summary
     return out
 
 
@@ -1821,6 +1946,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
         var_doc: dict[str, Any] = {"columns": var_columns}
         if var_index is not None:
             var_doc["index"] = var_index
+        matrices = summarize_loom_matrices(f, obs_series)
 
         return {
             "source_url": str(file_path.resolve()),
@@ -1848,6 +1974,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
             "extensions": extensions or None,
             "obsm": None,
             "col_embeddings": col_embeddings or None,
+            "matrices": matrices,
         }
 
 
@@ -2119,6 +2246,75 @@ def run_matrix_self_tests(tmp: Path, assert_true: Any) -> None:
     matrices = ex["matrices"]
     assert_true(sorted(matrices) == ["X", "layers/dense"], "matrices of an .h5ad file")
     assert_true(matrices["X"]["raw_counts"] and not matrices["layers/dense"]["raw_counts"], "X is the raw matrix without raw.X")
+    run_loom_matrix_self_tests(tmp, assert_true, counts, reference, comparable)
+
+
+def run_loom_matrix_self_tests(tmp: Path, assert_true: Any, counts: np.ndarray, reference: dict[str, Any],
+                               comparable: tuple[str, ...]) -> None:
+    """Loom matrices (genes x cells, chunked or contiguous): the same counts summary as the CSR reference, read in
+    chunk-aligned tiles of any size; the AnnData roles from /attrs/anndata_mapping or the Loom convention."""
+    global MATRIX_BLOCK_VALUES
+    n_cells, n_genes = counts.shape
+
+    def h5_strings(group: Any, key: str, values: Any) -> None:
+        group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
+
+    def write_loom(name: str, chunks: Any, mapping: dict[str, Any] | None = None) -> Path:
+        path = tmp / name
+        with h5py.File(path, "w") as h:
+            h.create_dataset("matrix", data=counts.T, chunks=chunks)
+            h.create_dataset("layers/X", data=np.log1p(np.abs(counts.T)), chunks=chunks)
+            h.create_dataset("layers/spliced", data=counts.T, chunks=chunks)
+            h5_strings(h.create_group("col_attrs"), "CellID", [f"c{i}" for i in range(n_cells)])
+            h["col_attrs"].create_dataset("in_tissue", data=np.array([1, 1, 1, 1, 0, 0, 0], dtype=np.float64))
+            h5_strings(h.create_group("row_attrs"), "Accession", [f"ENSG{i:011d}" for i in range(n_genes)])
+            h5_strings(h.create_group("attrs"), "LOOM_SPEC_VERSION", "3.0.0")
+            if mapping is not None:
+                h5_strings(h["attrs"], "anndata_mapping", json.dumps(mapping))
+        return path
+
+    in_tissue = {"in_tissue": ["1.0"] * 4 + ["0.0"] * 3}
+    plain = write_loom("plain.loom", (2, 3))
+    contiguous = write_loom("contiguous.loom", None)
+    saved = MATRIX_BLOCK_VALUES
+    summaries = {}
+    try:
+        for block in (saved, 6, 1):
+            MATRIX_BLOCK_VALUES = block
+            for path in (plain, contiguous):
+                with h5py.File(path, "r") as h:
+                    summaries[(path.name, block)] = summarize_loom_matrices(h, in_tissue)
+                    if path == plain:
+                        assert_true(loom_tile_shape(h["matrix"]) == ((4, 7) if block == saved else (2, 3)), "chunk-aligned tiles")
+                    else:
+                        assert_true(loom_tile_shape(h["matrix"]) == ((4, 7) if block == saved else (1, 7)), "contiguous: gene rows")
+    finally:
+        MATRIX_BLOCK_VALUES = saved
+    for (name, block), matrices in summaries.items():
+        assert_true(sorted(matrices) == ["X", "layers/X", "layers/spliced"], f"{name}: Loom convention without a mapping")
+        x = matrices["X"]
+        assert_true({k: x[k] for k in comparable} == {k: reference[k] for k in comparable},
+                    f"{name} read in tiles of {block} values gives the CSR summary: {x}")
+        assert_true(x["shape"] == [n_cells, n_genes] and x["loom_path"] == "/matrix" and x["raw_counts"]
+                    and x["dtype"] == "float32" and x["orientation"] == "genes_x_cells", f"{name}: X is /matrix, in AnnData orientation")
+        layer = matrices["layers/X"]
+        assert_true(not layer["raw_counts"] and layer["shape"] == [n_cells, n_genes] and "n_zeros" not in layer,
+                    f"{name}: a layer that is not the raw matrix is not read")
+
+    mapped = write_loom("mapped.loom", (2, 3), {"x_path": "/layers/X", "raw_x_path": "/matrix", "obs_index_key": "CellID",
+                                                "layers": {"X": "/layers/X", "spliced": "/layers/spliced"}})
+    matrices = parse_file(mapped)["matrices"]
+    assert_true(sorted(matrices) == ["X", "layers/spliced", "raw/X"], f"anndata_mapping roles: {sorted(matrices)}")
+    assert_true(matrices["X"]["loom_path"] == "/layers/X" and not matrices["X"]["raw_counts"], "X from x_path")
+    raw = matrices["raw/X"]
+    assert_true(raw["loom_path"] == "/matrix" and raw["raw_counts"] and raw["n_duplicate_rows"] == 2
+                and raw["empty_row_examples"] == ["c1", "c5"] and raw["row_groups"]["in_tissue=1"]["n_rows"] == 4,
+                "raw.X from raw_x_path, with the counts rules, obs names and in_tissue groups")
+    broken = write_loom("broken.loom", (2, 3), {"x_path": "matrix", "raw_x_path": "/layers/absent"})
+    matrices = parse_file(broken)["matrices"]
+    assert_true(matrices["X"]["loom_path"] == "/matrix" and not matrices["X"]["raw_counts"], "relative x_path")
+    assert_true(matrices["raw/X"]["readable"] is False and "not found" in matrices["raw/X"]["error"], "missing raw_x_path dataset")
+    assert_true("layers/X" not in matrices, "a mapping without layers maps none")
 
 
 def run_segmentation_self_tests(tmp: Path, assert_true: Any) -> None:

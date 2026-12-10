@@ -447,4 +447,42 @@ class BasicH5adExportStatusTest < ActiveSupport::TestCase
     results = Basic.refresh_analysis_pipeline_for_project(Rails.logger, @project)
     assert_equal [], results
   end
+
+  # The downloads window shows this text under a failed export (run_output_dir is stubbed: no Run row needed).
+  def with_export_run_dir(output_json: nil)
+    run_dir = @project_dir + 'export_h5ad' + '838706'
+    FileUtils.mkdir_p(run_dir)
+    File.write(run_dir + 'output.json', output_json.to_json) if output_json
+    Basic.stub(:run_output_dir, run_dir) { yield }
+  end
+
+  test 'h5ad_export_error is nil unless the export failed' do
+    run = Struct.new(:id, :status_id, :error).new(1, 3, nil)
+    assert_nil Basic.h5ad_export_error(run, 'ready')
+    assert_nil Basic.h5ad_export_error(nil, 'failed')
+  end
+
+  test 'h5ad_export_error shows the displayed_error of the export output.json before runs.error' do
+    run = Struct.new(:id, :status_id, :error).new(1, 4, 'SLURM job finished with status: failed')
+    message = 'Loom to H5AD conversion failed: Accession values are not unique (27929 unique / 27998)'
+    with_export_run_dir(output_json: { displayed_error: message }) do
+      assert_equal message, Basic.h5ad_export_error(run, 'failed')
+    end
+    with_export_run_dir(output_json: { displayed_error: ['first', ' ', 'second'] }) do
+      assert_equal "first\nsecond", Basic.h5ad_export_error(run, 'failed')
+    end
+  end
+
+  test 'h5ad_export_error falls back to runs.error, then to the run status' do
+    with_export_run_dir do
+      failed = Struct.new(:id, :status_id, :error).new(1, 4, ' SLURM job finished with status: failed ')
+      assert_equal 'SLURM job finished with status: failed', Basic.h5ad_export_error(failed, 'failed')
+      stopped = Struct.new(:id, :status_id, :error).new(2, 5, nil)
+      assert_equal 'The export was stopped.', Basic.h5ad_export_error(stopped, 'failed')
+      done = Struct.new(:id, :status_id, :error).new(3, 3, nil)
+      assert_match(/H5AD file is missing/, Basic.h5ad_export_error(done, 'failed'))
+      unknown = Struct.new(:id, :status_id, :error).new(4, 4, nil)
+      assert_nil Basic.h5ad_export_error(unknown, 'failed')
+    end
+  end
 end

@@ -6145,6 +6145,7 @@ class ProjectsController < ApplicationController
         h5ad_status: h5ad_status,
         h5ad_run_id: export_run&.id,
         h5ad_status_id: export_run&.status_id,
+        h5ad_error: Basic.h5ad_export_error(export_run, h5ad_status),
         content: h_annots_by_path[rel_path]
       )
     end

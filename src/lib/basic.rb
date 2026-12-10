@@ -4265,6 +4265,34 @@ module Basic
       'missing'
     end
 
+    # Text shown under a failed H5AD export in the Loom/H5AD downloads window; nil unless status is 'failed'.
+    # The export script's own message comes first (asap_run writes it as displayed_error), then runs.error.
+    def h5ad_export_error(run, status)
+      return nil unless status == 'failed' && run
+
+      message = run_displayed_error(run)
+      return message if message.present?
+      return 'The export was stopped.' if run.status_id.to_i == 5
+      return 'The export finished but the H5AD file is missing or has no expression matrix (X).' if run.status_id.to_i == 3
+
+      nil
+    end
+
+    # A run's error message: displayed_error from its output.json (a string or a list), else runs.error.
+    def run_displayed_error(run)
+      output_json = run_output_dir(run) + 'output.json'
+      if File.exist?(output_json)
+        h_results = safe_parse_json(File.read(output_json), {})
+        displayed = h_results.is_a?(Hash) ? h_results['displayed_error'] : nil
+        text = Array(displayed).map { |m| m.to_s.strip }.reject(&:blank?).join("\n")
+        return text if text.present?
+      end
+      run.error.to_s.strip.presence
+    rescue StandardError => e
+      Rails.logger.warn("run_displayed_error: run #{run&.id}: #{e.class}: #{e.message}")
+      run&.error.to_s.strip.presence
+    end
+
     # True when a successful non-export analysis linked to this loom finished after the H5AD mtime.
     def loom_analysis_newer_than_h5ad?(project, loom_rel, h5ad_abs)
       activity_at = latest_loom_analysis_activity_at(project, loom_rel)

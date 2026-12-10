@@ -136,7 +136,9 @@ export default class extends Controller {
       return `<div class="flex items-center gap-2">${icon}<span class="text-gray-600 text-sm">${label}</span></div>`
     }
     const label = status === "failed" ? "Retry export" : (status === "stale" ? "Re-export H5AD" : "Export H5AD")
-    return `<div class="flex items-center gap-2">${icon}<button type="button" class="text-blue-700 hover:text-blue-900 hover:underline font-medium" data-h5ad-export-loom="${loomName}">${label}</button></div>`
+    const button = `<div class="flex items-center gap-2">${icon}<button type="button" class="text-blue-700 hover:text-blue-900 hover:underline font-medium" data-h5ad-export-loom="${loomName}">${label}</button></div>`
+    if (status !== "failed" || !item.h5ad_error) return button
+    return `${button}<p class="mt-1 text-xs text-red-700 whitespace-pre-line break-words max-w-md">${this.escapeHtml(item.h5ad_error)}</p>`
   }
 
   needsPolling(items) {

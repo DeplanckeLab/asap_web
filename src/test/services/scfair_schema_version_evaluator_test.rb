@@ -52,16 +52,27 @@ class ScfairSchemaVersionEvaluatorTest < TestBaseWithoutFixtures
     assert_match(/schema_version "7\.1\.0" is not a published scFAIR schema version/, result[:errors].first[:message])
   end
 
-  test 'fails when file version uses legacy underscore identifier' do
+  test 'passes the earlier published version 7.1.0_scfair (required by schema.md Feb-Jun 2026)' do
     result = Scfair::SchemaVersionEvaluator.call(
       file_version: '7.1.0_scfair',
       expected_identifier: EXPECTED,
       format: 'loom'
     )
 
+    assert_empty result[:errors]
+    assert_equal 'passed', result[:valid_checks].first[:status]
+  end
+
+  test 'fails on an unpublished scFAIR-like version' do
+    result = Scfair::SchemaVersionEvaluator.call(
+      file_version: '7.1.0+scfair2.0',
+      expected_identifier: EXPECTED,
+      format: 'loom'
+    )
+
     assert_equal 1, result[:errors].size
     assert_equal '/attrs/schema_version', result[:errors].first[:field]
-    assert_match(/schema_version "7\.1\.0_scfair" is not a published scFAIR schema version/, result[:errors].first[:message])
+    assert_match(/schema_version "7\.1\.0\+scfair2\.0" is not a published scFAIR schema version/, result[:errors].first[:message])
   end
 
   test 'fails when major version is lower' do

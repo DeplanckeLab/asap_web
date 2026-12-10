@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -183,6 +183,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
     t.boolean "obsolete", default: false
     t.text "url_mask"
     t.text "file_url_bkp"
+    t.integer "obo_format_version"
+    t.integer "isa_lineage_version"
   end
 
   create_table "cell_ontologies_organisms", id: false, force: :cascade do |t|
@@ -212,6 +214,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
     t.boolean "original", default: false
     t.integer "tax_id"
     t.text "comment"
+    t.text "isa_lineage"
+    t.index ["identifier", "cell_ontology_id"], name: "idx_cot_identifier_cell_ontology"
     t.index ["original", "identifier"], name: "idx_cot_original_identifier"
     t.index ["original", "name"], name: "idx_cot_original_name"
   end

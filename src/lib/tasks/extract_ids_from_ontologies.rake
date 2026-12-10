@@ -217,5 +217,16 @@ task extract_ids_from_ontologies: :environment do
     h_terms2[e].update!(children_term_ids: Array(h_children[e]).join(','))
   end
 
+  # The lineage written above (lineage, parent_term_ids, children_term_ids, related_gene_ids) also follows
+  # part_of and cross-ontology bridges; ASAP's gene sets and annotation types read it. The scFAIR
+  # validator reads isa_lineage instead: is_a plus intersection_of genus, within each ontology file
+  # (scFAIR schema.md "Descendants and cross-referenced terms"; AsapData::OntologyIsaLineage).
+  puts ' - write is_a lineages (scFAIR descendants)...'
+  CellOntology.all.each do |co|
+    next if ENV['ONTOLOGY_TAG'].present? && co.tag != ENV['ONTOLOGY_TAG']
+
+    puts "   #{co.tag}: #{AsapData::OntologyIsaLineage.compute_for_ontology!(co)}"
+  end
+
   puts "extract_ids_from_ontologies finished in #{(Time.now - now).round(1)}s"
 end

@@ -262,6 +262,15 @@ task load_ontologies: :environment do
             v = m[2]
             v.gsub!(%r{http://flybase.org/reports/}, '')
             h_term['relationship'][m[1]].push(v)
+          elsif (entry = AsapData::OntologyOboParsing.intersection_of_entry(l))
+            # Logical definition, kept for the is_a lineage (AsapData::OntologyIsaLineage): the genus is
+            # the entry without a relation ("UBERON:0000105"), the differentiae carry one
+            # ("in_taxon NCBITaxon:9606"). As before, an NCBITaxon in the line also sets tax_id.
+            h_term['intersection_of'] ||= []
+            h_term['intersection_of'].push(entry)
+            if (taxon = l.match(/NCBITaxon:(\d+)/))
+              h_term['tax_id'] = taxon[1]
+            end
           elsif ((m = l.match(/^(\w+): (.+?) \!/)) || (m = l.match(/^(\w+): (.+)/))) && multiple_fields.include?(m[1])
             h_term[m[1]] ||= []
             h_term[m[1]].push(OntologyTermLoader.normalize_multi_value(m[1], m[2]))
@@ -275,6 +284,10 @@ task load_ontologies: :environment do
     end
 
     loader.finish!
+    # content_json now keeps intersection_of: rake extract_ids_from_ontologies may compute isa_lineage.
+    if co.has_attribute?(:obo_format_version)
+      co.update_columns(obo_format_version: AsapData::OntologyOboParsing::FORMAT_VERSION)
+    end
   end
 
   h_new_tool_versions.each_key do |k|

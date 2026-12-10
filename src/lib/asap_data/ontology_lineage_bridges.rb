@@ -4,6 +4,11 @@ module AsapData
   # Cross-ontology parent links used when computing CellOntologyTerm lineages.
   # Collected Uberon (and similar) often map species stage roots via xref on the
   # Uberon side (UBERON:0000105 xref ZFS:0100000) rather than is_a on the species term.
+  #
+  # These links (part_of, xref, consider, replaced_by, def, relationship) feed only
+  # cell_ontology_terms.lineage, the wide lineage of ASAP's gene sets and annotation types. The scFAIR
+  # validator follows neither part_of nor bridges: it reads cell_ontology_terms.isa_lineage (is_a and
+  # intersection_of genus, AsapData::OntologyIsaLineage), as the schema defines "descendant".
   module OntologyLineageBridges
     # Ontologies whose files are multi-species merges of other ontologies (Uberon collected-metazoan).
     # Links found on their copies of other ontologies' terms (e.g. CTENO:0000024 is_a UBERON:0000069,

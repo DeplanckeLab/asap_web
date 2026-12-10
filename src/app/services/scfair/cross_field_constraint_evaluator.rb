@@ -89,6 +89,7 @@ module Scfair
         message: is_single_present ? Rules.cross_field_rule_message_for_key('CF-6', cf6_bad ? :fail : :pass) : Rules.cross_field_not_applicable_message
       }
 
+      append_rule_result(rule_checks, errors, cf12_spatial_assay_mix(families))
       rule_checks << cf8_visium_in_tissue_check(prefix, assays)
       rule_checks << cf9_spatial_metadata_presence_check
       append_rule_result(rule_checks, errors, cf10_na_outside_cell_line(prefix, organism, tissue_types), warnings: warnings)
@@ -371,6 +372,22 @@ module Scfair
 
       applicable = tissue_types.any? || rows.present?
       rule_result('CF-11', issues, applicable: applicable)
+    end
+
+    # CF-12 (schema.md assay_ontology_term_id, schema_spatial.md Scope): "If any value of assay_ontology_term_id
+    # is a spatial assay ..., then every value MUST be a spatial assay". families maps each assay value to its
+    # spatial family, nil for a non-spatial assay.
+    def cf12_spatial_assay_mix(families)
+      spatial, other = families.keys.partition { |term| families[term].present? }
+      issues = []
+      if spatial.any? && other.any?
+        issues << Rules.cross_field_rule_message_for_key(
+          'CF-12', :issue,
+          spatial: spatial.first(VIOLATION_EXAMPLES_PER_RULE).join(', '),
+          other: other.first(VIOLATION_EXAMPLES_PER_RULE).join(', ')
+        )
+      end
+      rule_result('CF-12', issues, applicable: spatial.any?)
     end
 
     # CF-8 per spot: every out-of-tissue spot (in_tissue 0) must have cell type "unknown".

@@ -192,6 +192,28 @@ class ScfairCrossFieldConstraintEvaluatorSpatialTest < TestBaseWithoutFixtures
     assert_equal 'skipped', rule_check(result, 'cross-field.CF-8-visium-in-tissue')[:status]
   end
 
+  # schema.md assay_ontology_term_id (scFAIR c92e823): "If any value of assay_ontology_term_id is a spatial assay
+  # ..., then every value MUST be a spatial assay".
+  test 'CF-12 fails when spatial and non-spatial assays are mixed, for every spatial family' do
+    %w[EFO:0920126 EFO:0920058 EFO:0022857 EFO:0920002].each do |spatial|
+      result = evaluate('obs/assay_ontology_term_id' => [spatial, 'EFO:0009899'])
+
+      check = rule_check(result, 'cross-field.CF-12-spatial-assay-mix')
+      assert_equal 'failed', check[:status], spatial
+      error = result[:errors].find { |entry| entry[:field] == 'cross-field.CF-12-spatial-assay-mix' }
+      assert_match(/mixes spatial assays \(#{spatial}\) and non-spatial assays \(EFO:0009899\)/, error[:message], spatial)
+    end
+  end
+
+  test 'CF-12 passes for several spatial assays and does not apply without a spatial assay' do
+    mixed_spatial = evaluate('obs/assay_ontology_term_id' => %w[EFO:0920126 EFO:0008992])
+    non_spatial = evaluate('obs/assay_ontology_term_id' => %w[EFO:0009899 EFO:0009922])
+
+    assert_equal 'passed', rule_check(mixed_spatial, 'cross-field.CF-12-spatial-assay-mix')[:status]
+    refute mixed_spatial[:errors].any? { |entry| entry[:field] == 'cross-field.CF-12-spatial-assay-mix' }
+    assert_equal 'skipped', rule_check(non_spatial, 'cross-field.CF-12-spatial-assay-mix')[:status]
+  end
+
   test 'CF-9 requires uns spatial for every spatial assay family' do
     %w[EFO:0920126 EFO:0008992 EFO:0920058 EFO:0920125 EFO:0920002].each do |assay|
       present = evaluate('obs/assay_ontology_term_id' => [assay], 'uns/spatial/is_single' => ['true'])

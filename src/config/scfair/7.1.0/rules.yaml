@@ -14,7 +14,7 @@
 #   ontology_*              - format, prefixes, semantics, label pairs
 #   constants               - shared lookup tables (not column enums)
 #   spatial_extension, perturb_extension, atac_extension, analysis_json_rules - optional schema extensions
-#   cross_field             - rules that depend on multiple fields (CF-1 .. CF-11)
+#   cross_field             - rules that depend on multiple fields (CF-1 .. CF-12)
 #   organism_specific_*     - taxon-dependent ontology prefix rules (keys match clades, see
 #                             cross_field.organism_taxon_match)
 #   checks                  - compliance report categories, nested checks, defaults, semantic labels
@@ -1295,7 +1295,7 @@ fix_form:
     feature_is_filtered: [is_filtered, filtered, Filtered]
     feature_reference: [feature_reference_legacy, taxon, Taxon]
 # Reference data (maps, organism prefixes) lives here; executable rule definitions
-# are under validation.rules (CF-1 .. CF-11).
+# are under validation.rules (CF-1 .. CF-12).
 cross_field:
   # EFO assay terms used to resolve suspension_type when exact map key is missing. The first
   # ancestor of the assay in this list order wins, so the three spatial roots (schema_spatial.md
@@ -1614,7 +1614,7 @@ cross_field:
           - 'Runs when an assay_ontology_term_id value is Visium spot-based (a descendant of EFO:0010961, except Visium HD EFO:0920058 and its descendants) or bead-based (EFO:0920001 or a descendant, e.g. Slide-seqV2, Curio Seeker)'
           - 'Collects all unique assay values in the dataset'
           - 'Fails if more than one distinct assay value is present while such an assay is detected'
-          - 'Other spatial assays (Visium HD, Xenium, MERFISH, ...) may be combined with other assay values'
+          - 'Other spatial assays (Visium HD, Xenium, MERFISH, ...) may be combined with each other, never with non-spatial assays (CF-12)'
         messages:
           pass: 'Spatial assay uniformity OK'
           fail: 'Visium spot-based and bead-based datasets must use a single assay value'
@@ -1682,6 +1682,20 @@ cross_field:
         messages:
           pass: 'Cell type "na" used consistently and only for cell lines'
           fail: 'Cell type "na" is used outside cell lines, or for only some cell line observations'
+      CF-12:
+        # schema.md assay_ontology_term_id and schema_spatial.md Scope (scFAIR c92e823): "If any value of
+        # assay_ontology_term_id is a spatial assay ..., then every value MUST be a spatial assay".
+        slug: spatial-assay-mix
+        title: 'CF-12: No mix of spatial and non-spatial assays'
+        summary: 'If any assay_ontology_term_id value is a spatial assay, every value must be a spatial assay: spatial and non-spatial assays must not be mixed in a dataset.'
+        checks:
+          - 'Classifies each assay_ontology_term_id value as spatial (EFO:0008994, EFO:0920105 or EFO:0009918, or a descendant; any family) or not'
+          - 'Fails when the dataset holds both spatial and non-spatial assay values'
+          - 'Several spatial assays may be combined (within the limits of CF-5)'
+        messages:
+          pass: 'Every assay is a spatial assay'
+          fail: 'Spatial and non-spatial assays MUST NOT be mixed in a dataset'
+          issue: 'assay_ontology_term_id mixes spatial assays (%{spatial}) and non-spatial assays (%{other}): if any value is a spatial assay, every value MUST be a spatial assay'
 
 # Organism-specific ontology prefix rules (depends on uns/organism_ontology_term_id).
 # Evaluated by OrganismSpecificConstraintEvaluator; UI text in organism_specific_display.
@@ -2050,6 +2064,7 @@ checks:
     - 'CF-4: organoid tissue must not be embryo (UBERON:0000922)'
     - 'CF-5, CF-6, CF-8, CF-9: spatial assay uniformity and is_primary_data (Visium spot-based
       and bead-based), Visium spot-based in_tissue, and uns/spatial presence (every spatial assay)'
+    - 'CF-12: spatial and non-spatial assays must not be mixed in a dataset'
     - 'CF-10, CF-11: "na" development stage and cell type only for cell lines; "na" sex outside
       cell lines is a warning (accepted for Viridiplantae, Porifera, Ctenophora); cell line cell
       types all "na" or none'

@@ -2,14 +2,17 @@
 
 module Scfair
   # Validates scFAIR experimental_condition_* and perturbation_types obs fields. What ASAP cannot verify for lack
-  # of data (a term not in the ontology tables loaded in ASAP, UniProt accessions and names, which are not loaded)
-  # is reported as a "not verified" warning (maintainer decision 8); an error on the same check takes precedence.
+  # of data (a term not in the ontology tables loaded in ASAP; UniProt accessions and names when rest.uniprot.org
+  # cannot be reached) is reported as a "not verified" warning (maintainer decision 8); an error on the same check
+  # takes precedence. UniProt accessions are looked up at rest.uniprot.org (UniprotAccessionLookup, round 3).
   class ExperimentalConditionValidator
     CHECK_PREFIX = 'obs.experimental_condition'
     EXAMPLE_LIMIT = 3
 
-    def initialize(field_values:, format:)
+    # uniprot: a UniprotAccessionLookup (tests inject one that answers without the network).
+    def initialize(field_values:, format:, uniprot: nil)
       @field_values = field_values || {}
+      @uniprot = uniprot
       @format = format.to_s
       @rules = Rules.experimental_condition_rules
       @delimiter = @rules[:delimiter]
@@ -188,7 +191,7 @@ module Scfair
 
     UNVERIFIED_TERM_REASONS = {
       chemical: 'CHEBI terms not in the ontology tables loaded in ASAP, forbidden branches not checked',
-      protein: 'UniProt accessions checked for format only (UniProt is not loaded in ASAP)',
+      protein: 'UniProt accessions checked for format only (rest.uniprot.org could not be reached)',
       efo: 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked'
     }.freeze
 
@@ -218,11 +221,10 @@ module Scfair
           "#{term} is under #{branch}, which MUST NOT be used"
         end
       when :protein
-        accession = term.split(':', 2).last.to_s
+        accession = protein_accession(term)
         return "#{term}: not a UniProt accession" unless accession.match?(@term_rules[:uniprot_accession_pattern])
 
-        @unverified_terms[:protein] << term
-        nil
+        uniprot_term_issue(term, uniprot_entry(accession))
       when :diet, :temperature, :plant
         nil
       when :efo_other
@@ -237,6 +239,47 @@ module Scfair
       else
         "#{term}: not a CHEBI, UniProt, EFO diet/temperature or PECO term"
       end
+    end
+
+    # schema.md experimental_condition_ontology_term_id: "uniprot:" + a UniProtKB accession (round 3: verified at
+    # rest.uniprot.org). An unknown or inactive accession is an error; a merged one names the entry it now belongs to.
+    def uniprot_term_issue(term, entry)
+      case entry&.status
+      when :active
+        nil
+      when nil, :unavailable
+        @unverified_terms[:protein] << term
+        nil
+      when :unknown
+        "#{term}: no UniProtKB entry has this accession"
+      when :secondary
+        primary = entry.primary_accessions.join(', ')
+        "#{term}: a secondary accession, merged into UniProtKB #{primary} (use #{term.sub(/:.*\z/, ":#{entry.primary_accessions.first}")})"
+      when :demerged
+        "#{term}: an inactive UniProtKB accession, demerged into #{entry.primary_accessions.join(', ')}"
+      when :deleted
+        "#{term}: an inactive (deleted) UniProtKB accession#{entry.reason.present? ? " (#{entry.reason})" : ''}"
+      else
+        "#{term}: an inactive UniProtKB accession"
+      end
+    end
+
+    def protein_accession(term)
+      term.to_s.split(':', 2).last.to_s
+    end
+
+    # The UniprotAccessionLookup entry of accession. Every well-formed accession of the dataset is looked up in one
+    # batch on first use.
+    def uniprot_entry(accession)
+      @uniprot_entries ||= begin
+        pattern = @term_rules[:uniprot_accession_pattern]
+        accessions = values_for_obs(@rules[:id_field]).flat_map { |value| split_multi(value) }
+                                                      .select { |term| condition_term_family(term) == :protein }
+                                                      .map { |term| protein_accession(term) }
+                                                      .select { |acc| acc.match?(pattern) }
+        accessions.empty? ? {} : (@uniprot ||= UniprotAccessionLookup.new).lookup(accessions)
+      end
+      @uniprot_entries[accession] || (@uniprot ||= UniprotAccessionLookup.new).lookup([accession])[accession]
     end
 
     # :chemical, :protein, :diet, :temperature, :plant, :efo_other or :other.
@@ -343,8 +386,9 @@ module Scfair
     # schema.md experimental_condition: "na" when the ID is "na"; otherwise one human-readable name
     # per term in the same order, the name of an antibody prefixed with "anti-". Per observation
     # (extract combinations): the "na" pairing, the number of names, the "anti-" prefix of
-    # anti-uniprot terms, and the name of each term found in the ASAP ontology database (EFO, PECO;
-    # ChEBI and UniProt names are not loaded, so those labels are not compared).
+    # anti-uniprot terms, the UniProtKB entry name (uniProtkbId, e.g. IL4_HUMAN) of uniprot terms
+    # (round 3), and the name of each term found in the ASAP ontology database (EFO, PECO; ChEBI
+    # names are not loaded, so those labels are not compared).
     def validate_label_values(errors, valid_checks, label_present:)
       return unless label_present
 
@@ -388,7 +432,8 @@ module Scfair
       elsif @unverified_names.any?
         record_warning(valid_checks, check_field:,
                        message: "#{@rules[:label_field]} matches \"#{@na_value}\" where required; names not verified " \
-                                "(term not in the ontology tables loaded in ASAP; ChEBI and UniProt names are not loaded): " \
+                                "(term not in the ontology tables loaded in ASAP, ChEBI names not loaded, or rest.uniprot.org " \
+                                "not reachable): " \
                                 "#{example_list(@unverified_names.uniq)}")
       else
         valid_checks << {
@@ -409,12 +454,11 @@ module Scfair
       terms.zip(labels).filter_map do |term, label|
         next "#{term}: a name is required, got #{label.inspect}" if label == @na_value
 
-        if term.start_with?(ANTIBODY_PREFIX)
-          next "#{term}: the antibody name MUST start with \"#{ANTIBODY_PREFIX}\" (got #{label.inspect})" unless label.start_with?(ANTIBODY_PREFIX)
-
-          @unverified_names << term
-          next
+        antibody = term.start_with?(ANTIBODY_PREFIX)
+        if antibody && !label.start_with?(ANTIBODY_PREFIX)
+          next "#{term}: the antibody name MUST start with \"#{ANTIBODY_PREFIX}\" (got #{label.inspect})"
         end
+        next uniprot_label_issue(term, label, antibody) if condition_term_family(term) == :protein
 
         expected = condition_term_name(term)
         @unverified_names << term if expected.nil?
@@ -422,6 +466,26 @@ module Scfair
 
         "#{term}: expected #{expected.inspect}, got #{label.inspect}"
       end
+    end
+
+    # Round 3, decision 5: the name of a uniprot term is its UniProtKB entry name (uniProtkbId, e.g. "IL4_HUMAN"),
+    # prefixed with "anti-" for an antibody. Not compared when the accession is malformed, unknown or inactive (the
+    # terms check reports it); not verified when rest.uniprot.org cannot be reached.
+    def uniprot_label_issue(term, label, antibody)
+      accession = protein_accession(term)
+      return nil unless accession.match?(@term_rules[:uniprot_accession_pattern])
+
+      entry = uniprot_entry(accession)
+      if entry.nil? || entry.unavailable?
+        @unverified_names << term
+        return nil
+      end
+      return nil unless entry.active?
+
+      expected = "#{antibody ? ANTIBODY_PREFIX : ''}#{entry.entry_name}"
+      return nil if label == expected
+
+      "#{term}: expected the UniProtKB entry name #{expected.inspect}, got #{label.inspect}"
     end
 
     # Name of term in the ASAP ontology database, or nil when the term is not loaded.

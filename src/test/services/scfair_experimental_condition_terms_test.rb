@@ -2,6 +2,7 @@
 
 require_relative 'test_base_without_fixtures'
 require 'minitest/mock'
+require_relative 'fake_uniprot'
 
 class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
   KEY = Scfair::ObsCombinations::KEY
@@ -14,7 +15,12 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
   end
   EDGES = [%w[EFO:0002757 EFO:0002755], %w[CHEBI:25000 CHEBI:50906]].freeze
 
-  def validate(ids, rows: nil, types: ['chemical'])
+  # UniProt accessions are looked up at rest.uniprot.org (round 3); the tests answer from FakeUniprot.
+  def with_uniprot(transport = FakeUniprot::Transport.new, &block)
+    Scfair::UniprotAccessionLookup.stub(:new, Scfair::UniprotAccessionLookup.new(transport: transport, cache: nil), &block)
+  end
+
+  def validate(ids, rows: nil, types: ['chemical'], uniprot: FakeUniprot::Transport.new)
     values = {
       Scfair::Rules.metadata_column_list_key('obs') => COLUMNS,
       'obs/experimental_condition_ontology_term_id' => ids,
@@ -22,8 +28,10 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
       'obs/perturbation_types' => types
     }
     values[KEY] = { 'experimental_condition' => { 'columns' => COLUMNS, 'rows' => rows } } if rows
-    Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
-      Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+    with_uniprot(uniprot) do
+      Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+        Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+      end
     end
   end
 
@@ -35,11 +43,32 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     result = validate(['CHEBI:16412 || EFO:0001702 || EFO:0002757', 'na'])
     assert_equal 'passed', check(result, 'terms')[:status], result[:errors].inspect
 
-    # UniProt is not loaded in ASAP: the accessions are checked for format only, a "not verified" warning.
-    result = validate(['CHEBI:16412 || EFO:0001702 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112', 'na'])
+    # Active UniProtKB accessions (Swiss-Prot, TrEMBL, an isoform) pass, all looked up in one batch per kind.
+    transport = FakeUniprot::Transport.new
+    result = validate(['CHEBI:16412 || EFO:0001702 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112',
+                       'uniprot:A0A0A0MS99 || uniprot:P05112-2', 'na'], uniprot: transport)
+    assert_equal 'passed', check(result, 'terms')[:status], result[:errors].inspect
+    assert_equal 2, transport.requests.size, 'one request for the accessions, one for the isoform'
+  end
+
+  # Round 3, decision 5: an unknown or inactive UniProt accession is an error; a secondary accession names the entry
+  # it was merged into.
+  test 'rejects unknown, deleted and secondary UniProt accessions' do
+    result = validate(['uniprot:C9Z9Z9Z9Z9', 'uniprot:A0A008APQ8', 'anti-uniprot:Q14630', 'uniprot:P05112'],
+                      types: ['protein'])
+    terms = check(result, 'terms')
+    assert_equal 'failed', terms[:status]
+    assert_includes terms[:message], 'uniprot:C9Z9Z9Z9Z9: no UniProtKB entry has this accession'
+    assert_includes terms[:message], 'uniprot:A0A008APQ8: an inactive (deleted) UniProtKB accession (Not part of a reference proteome)'
+    assert_includes terms[:message], 'anti-uniprot:Q14630: a secondary accession, merged into UniProtKB P05112 (use anti-uniprot:P05112)'
+    refute_includes terms[:message], 'uniprot:P05112:'
+  end
+
+  test 'UniProt accessions are not verified when rest.uniprot.org cannot be reached' do
+    result = validate(['CHEBI:16412 || anti-uniprot:Q99467 || uniprot:P05112', 'na'], uniprot: FakeUniprot::Unreachable.new)
     terms = check(result, 'terms')
     assert_equal 'warning', terms[:status]
-    assert_includes terms[:message], 'not verified: UniProt accessions checked for format only (UniProt is not loaded in ASAP): ' \
+    assert_includes terms[:message], 'not verified: UniProt accessions checked for format only (rest.uniprot.org could not be reached): ' \
                                      'anti-uniprot:Q99467, uniprot:P05112'
     refute result[:errors].any? { |entry| entry[:field] == 'obs.experimental_condition.terms' }
   end
@@ -137,10 +166,10 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
   # Names of the terms loaded in ASAP; CHEBI and UniProt terms are not loaded (nil).
   NAMES = { 'EFO:0002757' => 'high fat diet', 'EFO:0001702' => 'temperature' }.freeze
 
-  def validate_labels(rows)
+  def validate_labels(rows, uniprot: FakeUniprot::Transport.new)
     lookup = ->(identifier) { NAMES.key?(identifier) ? Struct.new(:name).new(NAMES[identifier]) : nil }
     CellOntologyTerm.stub(:active_original_by_identifier, lookup) do
-      validate(rows.map(&:first).uniq, rows: rows)
+      validate(rows.map(&:first).uniq, rows: rows, uniprot: uniprot)
     end
   end
 
@@ -151,16 +180,37 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     ])
     assert_equal 'passed', check(ok, 'label_values')[:status], ok[:errors].inspect
 
-    # ChEBI and UniProt names are not loaded in ASAP: those names are not verified (a warning).
-    unverified = validate_labels([
+    # ChEBI names are not loaded in ASAP: those names are not verified (a warning). UniProt names are the UniProtKB
+    # entry names, "anti-" for an antibody (round 3).
+    rows = [
       ['CHEBI:16412 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112',
        'lipopolysaccharide || high fat diet || anti-CD180_HUMAN || IL4_HUMAN', 'chemical || diet || protein', 3],
       ['na', 'na', 'no perturbations', 2]
-    ])
+    ]
+    unverified = validate_labels(rows)
     label_values = check(unverified, 'label_values')
     assert_equal 'warning', label_values[:status], unverified[:errors].inspect
-    assert_includes label_values[:message], 'names not verified (term not in the ontology tables loaded in ASAP; ' \
-                                            'ChEBI and UniProt names are not loaded): CHEBI:16412, anti-uniprot:Q99467, uniprot:P05112'
+    assert_includes label_values[:message], 'names not verified (term not in the ontology tables loaded in ASAP, ' \
+                                            'ChEBI names not loaded, or rest.uniprot.org not reachable): CHEBI:16412'
+    refute_match(/uniprot:/, label_values[:message])
+
+    # UniProt unreachable: the UniProt names are not verified either.
+    offline = check(validate_labels(rows, uniprot: FakeUniprot::Unreachable.new), 'label_values')
+    assert_equal 'warning', offline[:status]
+    assert_includes offline[:message], 'CHEBI:16412, anti-uniprot:Q99467, uniprot:P05112'
+
+    wrong_names = validate_labels([
+      ['uniprot:P05112', 'IL4', 'protein', 1],
+      ['anti-uniprot:Q99467', 'anti-CD180', 'protein', 1],
+      ['uniprot:P05112-2', 'IL4_HUMAN', 'protein', 1],
+      ['uniprot:C9Z9Z9Z9Z9', 'whatever', 'protein', 1]
+    ])
+    message = check(wrong_names, 'label_values')[:message]
+    assert_equal 'failed', check(wrong_names, 'label_values')[:status]
+    assert_includes message, 'uniprot:P05112: expected the UniProtKB entry name "IL4_HUMAN", got "IL4"'
+    assert_includes message, 'anti-uniprot:Q99467: expected the UniProtKB entry name "anti-CD180_HUMAN", got "anti-CD180"'
+    refute_includes message, 'P05112-2'
+    refute_includes message, 'C9Z9Z9Z9Z9', 'an unknown accession is reported by the terms check, not the names check'
 
     bad = validate_labels([
       ['CHEBI:16412 || EFO:0002757', 'lipopolysaccharide', 'chemical || diet', 1],
@@ -187,8 +237,10 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
       'obs/perturbation_types' => types
     }
     values[KEY] = { 'genetic_perturbation' => { 'columns' => GENETIC_COLUMNS, 'rows' => genetic_rows } } if genetic_rows
-    Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
-      Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+    with_uniprot do
+      Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+        Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
+      end
     end
   end
 

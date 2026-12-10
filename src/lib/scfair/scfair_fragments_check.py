@@ -2,7 +2,8 @@
 """Stream an scATAC-seq fragments file and summarize what schema_atac.md requires of it (no verdicts).
 
 schema_atac.md "scATAC-seq Asset: Fragments File": a tab-separated file compressed with bgzip so that tabix can
-index it, sorted by the first column then by the second column (numerically), five header-less columns
+index it, the rows of each chromosome contiguous (the chromosomes in any order) and sorted by the second column
+(numerically), the file ending with the BGZF end-of-file block (SHOULD), five header-less columns
 (chromosome, 0-based start, end, barcode, read count), each row a unique fragment, every obs index value of the
 associated dataset (global obs for .h5mu) at least once in the barcode column, every barcode an obs index value.
 

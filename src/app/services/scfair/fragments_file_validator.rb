@@ -5,8 +5,9 @@ module Scfair
   # (dna_accessibility.tsv.bgz) from the summary FragmentsCheckRunner returns (lib/scfair/scfair_fragments_check.py
   # streams the file once in the asap_run container; Python because it also reads the dataset's obs index with h5py):
   # - extension.atac.fragments.format: bgzip-compressed (BGZF blocks, so that tabix can index it), five header-less
-  #   tab-separated columns, sorted by chromosome then start, start an integer >= 0 below the end, read count an
-  #   integer >= 1, each row a unique fragment;
+  #   tab-separated columns, the rows of each chromosome contiguous (chromosomes in any order) and sorted by start,
+  #   start an integer >= 0 below the end, read count an integer >= 1, each row a unique fragment; the file SHOULD
+  #   end with the BGZF end-of-file block (a warning);
   # - extension.atac.fragments.chromosomes: chromosome names from the sequence list of the declared organism,
   #   ensembl_release and ensembl_assembly, every end at most the sequence length (a warning "not verified" when ASAP
   #   holds no list for them);

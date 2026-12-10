@@ -794,7 +794,14 @@ class ComplianceController < ApplicationController
       # Prefer active terms; for organism-restricted ontologies, fall back to
       # obsolete names and redirect via replaced_by/consider.
       all_names = plain_values.map(&:strip) + array_values.flat_map { |av| av[:items].map(&:strip) }
-      name_to_term = ontology_ids.present? ? batch_find_ontology_terms_by_name(active_scope, all_names.uniq) : {}
+      # A development stage name present in several allowed ontologies (e.g. "adult") resolves to the
+      # organism's own stage ontology first, then UBERON.
+      prefix_order = development_stage_prefix_preference(prefixes, params[:project_id])
+      name_to_term = if ontology_ids.present?
+                       batch_find_ontology_terms_by_name(active_scope, all_names.uniq, prefix_order: prefix_order)
+                     else
+                       {}
+                     end
       unresolved = all_names.uniq.reject { |n| name_to_term.key?(n) }
       unresolved.each do |name|
         special = canonical_special_value(name, special_values)
@@ -804,7 +811,7 @@ class ComplianceController < ApplicationController
       end
       unresolved = all_names.uniq.reject { |n| name_to_term.key?(n) }
       if unresolved.any? && ontology_ids.present?
-        obsolete_matches = batch_find_ontology_terms_by_name(scope, unresolved)
+        obsolete_matches = batch_find_ontology_terms_by_name(scope, unresolved, prefix_order: prefix_order)
         obsolete_matches.each do |name, match|
           active = resolve_active_ontology_term_by_identifier(scope, match[:identifier])
           next unless active
@@ -896,22 +903,21 @@ class ComplianceController < ApplicationController
   end
 
   # Batch-resolve many names at once using two queries (exact match + underscore-to-space).
-  # Prefer non-obsolete rows when several share a name.
+  # When several rows share a name: non-obsolete first, then (prefix_order) the ontology prefix that
+  # comes first in prefix_order, then the lowest row id.
   # Returns a hash { name => { identifier:, name: } } for found terms.
-  def batch_find_ontology_terms_by_name(scope, names)
+  def batch_find_ontology_terms_by_name(scope, names, prefix_order: nil)
     return {} if names.blank?
 
     result = {}
     remaining = []
-    prefer_active_order = Arel.sql('CASE WHEN cell_ontology_terms.obsolete THEN 1 ELSE 0 END, cell_ontology_terms.id ASC')
 
     # Step 1: batch exact match (case-insensitive) using LOWER()
     lower_map = {}
     names.each { |n| lower_map[n.downcase] = n }
 
-    scope.where('LOWER(cell_ontology_terms.name) IN (?)', lower_map.keys)
-         .order(prefer_active_order)
-         .pluck('cell_ontology_terms.name', :identifier).each do |db_name, identifier|
+    name_matches_in_preference_order(scope.where('LOWER(cell_ontology_terms.name) IN (?)', lower_map.keys), prefix_order)
+      .each do |db_name, identifier|
       original = lower_map[db_name.downcase]
       next unless original && !result.key?(original)
       result[original] = { identifier: identifier, name: db_name }
@@ -926,9 +932,8 @@ class ComplianceController < ApplicationController
       spaced_map = {}
       underscore_names.each { |n| spaced_map[n.tr('_', ' ').downcase] = n }
 
-      scope.where('LOWER(cell_ontology_terms.name) IN (?)', spaced_map.keys)
-           .order(prefer_active_order)
-           .pluck('cell_ontology_terms.name', :identifier).each do |db_name, identifier|
+      name_matches_in_preference_order(scope.where('LOWER(cell_ontology_terms.name) IN (?)', spaced_map.keys), prefix_order)
+        .each do |db_name, identifier|
         original = spaced_map[db_name.downcase]
         next unless original && !result.key?(original)
         result[original] = { identifier: identifier, name: db_name }
@@ -936,6 +941,37 @@ class ComplianceController < ApplicationController
     end
 
     result
+  end
+
+  # [name, identifier] pairs of matches, the preferred row first for each name: non-obsolete, then the
+  # identifier prefix ranked by prefix_order (prefixes not listed last), then the lowest row id.
+  def name_matches_in_preference_order(matches, prefix_order)
+    rows = matches.pluck('cell_ontology_terms.name', 'cell_ontology_terms.identifier',
+                         'cell_ontology_terms.obsolete', 'cell_ontology_terms.id')
+    rank = Array(prefix_order).map(&:to_s).each_with_index.to_h
+    rows.sort_by do |_name, identifier, obsolete, row_id|
+      [obsolete ? 1 : 0, rank.fetch(Scfair::Rules.ontology_term_prefix(identifier).to_s, rank.size), row_id]
+    end.map { |name, identifier, _obsolete, _row_id| [name, identifier] }
+  end
+
+  # Development stage: the prefixes of restrict_development_stage_prefixes for the project's organism
+  # (its species and clade stage ontologies, most specific clade first, then UBERON), used to choose
+  # among same-name terms; nil for other fields, without a project organism, or for unmapped organisms.
+  def development_stage_prefix_preference(prefixes, project_identifier)
+    tax_id = project_for_identifier(project_identifier)&.organism&.tax_id
+    return nil if tax_id.blank?
+
+    restrict_development_stage_prefixes(prefixes, tax_id.to_s)
+  end
+
+  def project_for_identifier(project_identifier)
+    return nil if project_identifier.blank?
+
+    if project_identifier.to_s.match?(/^\d+$/)
+      Project.find_by(id: project_identifier.to_i)
+    else
+      Project.find_by(key: project_identifier)
+    end
   end
 
   # Resolve an identifier to an active original term, following obsolete
@@ -1562,11 +1598,7 @@ class ComplianceController < ApplicationController
     ontologies = CellOntology.where(tag: prefixes).to_a
     return ontologies.map(&:id) unless project_identifier.present?
 
-    project = if project_identifier.to_s.match?(/^\d+$/)
-                Project.find_by(id: project_identifier.to_i)
-              else
-                Project.find_by(key: project_identifier)
-              end
+    project = project_for_identifier(project_identifier)
     return ontologies.map(&:id) unless project&.organism&.tax_id.present?
 
     tax_id_str = project.organism.tax_id.to_s
@@ -1578,14 +1610,19 @@ class ComplianceController < ApplicationController
     ontologies.select { |co| co.applies_to_tax_id?(tax_id_str) }.map(&:id)
   end
 
-  # When the requested prefixes are the development_stage set and the organism
-  # has a mapped stage ontology, return every prefix the validator allows for it
-  # (the mapped prefixes, most specific first, then UBERON unless the clade
-  # replaces it). Otherwise nil.
+  # When the requested prefixes are the development_stage set (all of them development stage
+  # prefixes, one of them a mapped stage ontology) and the organism has a mapped stage ontology,
+  # return every prefix the validator allows for it (the mapped prefixes, most specific first, then
+  # UBERON unless the clade replaces it). Otherwise nil. A cell type or tissue list also holds
+  # mapped stage prefixes (XAO, CEPH, CTENO, PORO, PO) but other prefixes too (CL, ZFA), so it is not
+  # taken for the development stage set.
   def restrict_development_stage_prefixes(prefixes, tax_id)
     prefix_list = Array(prefixes).map(&:to_s)
     organism = "NCBITaxon:#{tax_id}"
     return nil if Scfair::Rules.organism_dev_stage_prefix_for(organism).blank?
+
+    dev_prefixes = Scfair::Rules.ontology_prefixes('development_stage_ontology_term_id').map(&:to_s)
+    return nil if prefix_list.empty? || (prefix_list - dev_prefixes).any?
 
     mapped_dev_prefixes = Scfair::Rules.organism_dev_stage_mapping.values.map(&:to_s).uniq
     return nil unless prefix_list.intersect?(mapped_dev_prefixes)

@@ -31,8 +31,15 @@ module CompliancePipeline
       schema_id: schema_id || DEFAULT_SCHEMA_ID,
       project_compliance: true,
       remote_db: asap_data_db_name_for_project(project),
+      gene_policy: project_gene_policy(project),
       &progress_cb
     )
+  end
+
+  # The project's choice for genes sharing an Ensembl ID (Scfair::GenePolicy), nil when none was made.
+  def project_gene_policy(project)
+    policy = project.try(:scfair_gene_policy).to_s
+    Scfair::GenePolicy.valid?(policy) ? policy : nil
   end
 
   # Publication and catalog-import gate: validates a project's exported H5AD with the same
@@ -105,13 +112,15 @@ module CompliancePipeline
     end
   end
 
-  def validate_loom_file_check(loom_path, logger: Rails.logger, schema_id: DEFAULT_SCHEMA_ID, project_compliance: false, remote_db: nil, &progress_cb)
+  def validate_loom_file_check(loom_path, logger: Rails.logger, schema_id: DEFAULT_SCHEMA_ID, project_compliance: false, remote_db: nil,
+                               gene_policy: nil, &progress_cb)
     core = ScfairComplianceService.new(
       file_path: loom_path,
       schema_id: schema_id,
       logger: logger,
       project_compliance: project_compliance,
       remote_db: remote_db,
+      gene_policy: gene_policy,
       &progress_cb
     ).validate
     wrap_file_check_result(core)

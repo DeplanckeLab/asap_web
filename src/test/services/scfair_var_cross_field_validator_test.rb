@@ -351,4 +351,30 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_match(/1 of 2 are True/, run.call(%w[False True])[:message])
   end
 
+
+  test 'release check of a loom with a gene policy leaves the genes not found in Ensembl out' do
+    lookup = LookupStub.new(
+      remote_available: true,
+      remote_organism: Struct.new(:id).new(1),
+      gene_statuses: { 'ENSG00000141510' => :ok }
+    )
+    field_values = {
+      Scfair::Rules.field_path('loom', :uns, 'organism_ontology_term_id') => ['NCBITaxon:9606'],
+      Scfair::Rules.field_path('loom', :uns, 'ensembl_release') => ['114'],
+      "#{Scfair::Rules.var_index_file_path('loom')}#series" => %w[ENSG00000141510 ENSG00000141510 __unknown __unknown]
+    }
+    check_for = lambda do |policy|
+      Scfair::VarCrossFieldValidator.new(field_values: field_values, format: 'loom', lookup: lookup, gene_policy: policy)
+                                    .call[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }
+    end
+
+    without = check_for.call(nil)
+    assert_equal 'failed', without[:status]
+    assert_match(/2 genes not found in Ensembl \(__unknown\); choose "Genes sharing an Ensembl ID"/, without[:message])
+
+    with = check_for.call('keep_first')
+    assert_equal 'passed', with[:status]
+    assert_match(/2 genes not found in Ensembl, left out of the scFAIR H5AD/, with[:message])
+  end
+
 end

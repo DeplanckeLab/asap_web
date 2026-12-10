@@ -5,9 +5,12 @@ require_relative 'test_base_without_fixtures'
 class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
   SCHEMA_FIELD = Scfair::Rules.var_index_schema_field
 
-  def validate(field_values, format: 'h5ad')
-    Scfair::VarIndexValidator.new(field_values: field_values, format: format).call
+  def validate(field_values, format: 'h5ad', gene_policy: nil)
+    Scfair::VarIndexValidator.new(field_values: field_values, format: format, gene_policy: gene_policy).call
   end
+
+  LOOM_IDS = %w[ENSMUSG00000102439 ENSMUSG00000102439 ENSMUSG00000102439 __unknown __unknown __unknown
+                ENSMUSG00000025900].freeze
 
   test 'fails when var index series is missing' do
     result = validate({})
@@ -79,7 +82,38 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     assert_match(/ENSMUSG00000102439 on 3 rows/, check[:message])
     assert_match(/3 genes were not found in Ensembl and share the placeholder __unknown/, check[:message])
     assert_match(/one row per gene/, check[:message])
+    assert_match(/Genes sharing an Ensembl ID/, check[:message])
     refute_match(/__unknown on/, check[:message])
+  end
+
+  # The project chose how the scFAIR H5AD export reduces its genes: the loom check passes and says what happens.
+  test 'loom with a gene policy passes uniqueness with a note' do
+    loom_path = Scfair::Rules.var_index_file_path('loom')
+    result = validate({ "#{loom_path}#series" => LOOM_IDS }, format: 'loom', gene_policy: 'keep_max')
+
+    assert_empty result[:errors]
+    check = result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }
+    assert_equal 'passed', check[:status]
+    assert_equal 'The scFAIR H5AD export writes one row per Ensembl ID (2 genes): 1 Ensembl ID is shared by 3 rows ' \
+                 '(the row with the most counts is kept); 3 genes not found in Ensembl are left out. ' \
+                 'Choice: keep the most expressed row', check[:message]
+  end
+
+  test 'gene policy needs at least one gene found in Ensembl, and does not apply to an H5AD' do
+    loom_path = Scfair::Rules.var_index_file_path('loom')
+    result = validate({ "#{loom_path}#series" => %w[__unknown __unknown] }, format: 'loom', gene_policy: 'sum')
+    check = result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }
+    assert_equal 'failed', check[:status]
+    assert_match(/None of the 2 genes was found in Ensembl/, check[:message])
+
+    h5ad = validate({ 'var/_index#series' => %w[ENSG00000186092 ENSG00000186092] }, gene_policy: 'keep_max')
+    assert_equal 'failed', h5ad[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }[:status]
+  end
+
+  test 'unknown gene policy is ignored' do
+    loom_path = Scfair::Rules.var_index_file_path('loom')
+    result = validate({ "#{loom_path}#series" => LOOM_IDS }, format: 'loom', gene_policy: 'mean')
+    assert_equal 'failed', result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }[:status]
   end
 
   test 'repeats renamed by the H5AD export are explained by the format check' do

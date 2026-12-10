@@ -12,6 +12,8 @@ class Project < ApplicationRecord
   # The key is a directory name under USER_DATA_DIR and appears in URLs: letters and digits only.
   validates :key, format: { with: /\A[a-z0-9]{1,32}\z/, message: 'must be 1-32 lowercase letters or digits' },
                   if: -> { new_record? || will_save_change_to_key? }
+  # How the scFAIR H5AD export handles genes sharing an Ensembl ID (Scfair::GenePolicy); nil until chosen.
+  validates :scfair_gene_policy, inclusion: { in: Scfair::GenePolicy::POLICIES.keys }, allow_nil: true
   # Cancel active compute before cascade-destroy removes run rows (slurm_job_id /
   # command_json). Without this, project destroy left SLURM/Docker/R orphans.
   # Remove fus rows (raw delete) so upload rows cannot block project delete.

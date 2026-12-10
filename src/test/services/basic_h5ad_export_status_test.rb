@@ -28,6 +28,58 @@ class BasicH5adExportStatusTest < ActiveSupport::TestCase
     assert_equal 'parsing/output.h5ad', Basic.h5ad_rel_path_for_loom('parsing/output.loom')
   end
 
+  test 'h5ad_rel_path_for_loom names the scFAIR export .scfair.h5ad' do
+    assert_equal 'parsing/output.scfair.h5ad', Basic.h5ad_rel_path_for_loom('parsing/output.loom', scfair: true)
+  end
+
+  # The scFAIR H5AD is out of date once the project's choice for genes sharing an Ensembl ID differs from the one it
+  # was exported with (no choice: the default, keep_max).
+  test 'scFAIR h5ad_export_status is stale when the gene choice changed' do
+    File.write(@project_dir + 'parsing/output.scfair.h5ad', 'h5ad-bytes')
+    FileUtils.touch(@project_dir + 'parsing/output.scfair.h5ad', mtime: Time.now + 2)
+    run_for = ->(policy) { Struct.new(:status_id, :attrs_json).new(3, { 'scfair_genes' => policy }.to_json) }
+
+    with_h5ad_matrix_x do
+      assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: run_for.call('keep_max'), scfair: true)
+      assert_equal 'missing', Basic.h5ad_export_status(@project, @loom_rel, run: nil), 'plain export is another file'
+      @project.update!(scfair_gene_policy: 'sum')
+      assert_equal 'stale', Basic.h5ad_export_status(@project, @loom_rel, run: run_for.call('keep_max'), scfair: true)
+      assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: run_for.call('sum'), scfair: true)
+    end
+  end
+
+  test 'latest_h5ad_export_run keeps plain and scFAIR exports apart' do
+    export_step = Step.order(:id).first
+    skip 'no Step row' unless export_step
+    std_method = Struct.new(:id).new(nil)
+
+    make_run = lambda do |attrs|
+      register_for_test_cleanup(
+        Run.create!(project_id: @project.id, step_id: export_step.id, status_id: 3,
+                    user_id: @user.id, attrs_json: attrs.to_json, command_json: '{}')
+      )
+    end
+    plain = make_run.call('input_loom' => @loom_rel)
+    scfair = make_run.call('input_loom' => @loom_rel, 'scfair_genes' => 'keep_first')
+    make_run.call('input_loom' => 'cell_filtering/output.loom', 'scfair_genes' => 'keep_first')
+
+    Basic.stub(:export_h5ad_step_and_std_method, [Object.new, export_step, std_method]) do
+      assert_equal plain.id, Basic.latest_h5ad_export_run(@project, @loom_rel)&.id
+      assert_equal scfair.id, Basic.latest_h5ad_export_run(@project, @loom_rel, scfair: true)&.id
+    end
+    assert_equal 'keep_first', Basic.h5ad_export_run_scfair_genes(scfair)
+    assert_nil Basic.h5ad_export_run_scfair_genes(plain)
+  end
+
+  test 'publication validates the scFAIR H5AD only once a gene choice is stored' do
+    assert_equal [false], Basic.publication_h5ad_variants(@project)
+    assert_equal 'keep_max', Basic.scfair_export_gene_policy(@project)
+    @project.update!(scfair_gene_policy: 'keep_first')
+    assert_equal [false, true], Basic.publication_h5ad_variants(@project)
+    assert_equal 'keep_first', Basic.scfair_export_gene_policy(@project)
+    assert_raises(ActiveRecord::RecordInvalid) { @project.update!(scfair_gene_policy: 'mean') }
+  end
+
   test 'normalize_project_loom_rel rejects path escape and non-loom' do
     assert_raises(ArgumentError) { Basic.normalize_project_loom_rel('../x.loom') }
     assert_raises(ArgumentError) { Basic.normalize_project_loom_rel('parsing/output.h5ad') }
@@ -374,16 +426,24 @@ class BasicH5adExportStatusTest < ActiveSupport::TestCase
     started = []
     Basic.stub(
       :find_or_start_h5ad_export,
-      lambda { |_logger, project, loom_rel, user_id|
+      lambda { |_logger, project, loom_rel, user_id, scfair: false|
         assert_equal @project.id, project.id
         assert_equal @user.id, user_id
-        started << loom_rel
+        started << [loom_rel, scfair]
         { run: nil, h5ad_status: 'pending', error: nil }
       }
     ) do
       results = Basic.ensure_h5ad_exports_for_project(Rails.logger, @project, @user.id)
       assert_equal 2, results.size
-      assert_equal ['cell_filtering/output.loom', 'parsing/output.loom'], started.sort
+      assert_equal [['cell_filtering/output.loom', false], ['parsing/output.loom', false]], started.sort
+
+      # Publication with a gene choice: the scFAIR export too, for every loom.
+      started.clear
+      results = Basic.ensure_h5ad_exports_for_project(Rails.logger, @project, @user.id, variants: [false, true])
+      assert_equal 4, results.size
+      assert_equal [['parsing/output.loom', false], ['parsing/output.loom', true]],
+                   started.select { |loom_rel, _| loom_rel == 'parsing/output.loom' }.sort_by { |_, v| v ? 1 : 0 }
+      assert_equal [false, true], results.select { |r| r[:loom_rel] == 'parsing/output.loom' }.map { |r| r[:scfair] }
     end
   end
 

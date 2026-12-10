@@ -158,6 +158,10 @@
       <% end %>
     </div>
 
+    <% unless @viewing_historical %>
+      <%= render 'compliance/scfair_h5ad_card', project: @project %>
+    <% end %>
+
     <% if compliance_report_uses_check_groups?(@validation_result) %>
       <%
         report_payload = compliance_check_report_payload(@validation_result, @compliance_check_groups)

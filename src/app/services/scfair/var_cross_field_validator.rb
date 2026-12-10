@@ -10,9 +10,12 @@ module Scfair
     GENE_BIOTYPE = 'gene'
     EXAMPLE_LIMIT = 3
 
-    def initialize(field_values:, format:, lookup: EnsemblReferenceLookup.new)
+    # gene_policy (Scfair::GenePolicy, project loom only): the scFAIR H5AD export leaves the genes not found in Ensembl
+    # out, so the release check does not count them.
+    def initialize(field_values:, format:, lookup: EnsemblReferenceLookup.new, gene_policy: nil)
       @field_values = field_values || {}
       @format = format.to_s
+      @gene_policy = @format == 'loom' && GenePolicy.valid?(gene_policy) ? gene_policy.to_s : nil
       @lookup = lookup
       @reference_policy = FeatureReferenceTaxonPolicy.new(remote_lookup: lookup)
     end
@@ -291,7 +294,12 @@ module Scfair
       lookup_id = ->(feature_id) { VarIndexValidator.made_unique_base(feature_id) || feature_id }
 
       issues = []
-      issues << "#{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl (#{VarIndexValidator::UNKNOWN_ID})" if unknown_ids.any?
+      left_out = @gene_policy && unknown_ids.any?
+      if unknown_ids.any? && !left_out
+        # A project loom: the scFAIR H5AD export leaves them out once the owner chooses the gene handling.
+        hint = @format == 'loom' ? '; choose "Genes sharing an Ensembl ID" in the scFAIR-compliant H5AD box to leave them out of the export' : ''
+        issues << "#{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl (#{VarIndexValidator::UNKNOWN_ID})#{hint}"
+      end
       statuses = if gene_ids.any?
                    @lookup.gene_statuses_at_release(
                      organism_id: remote_organism.id,
@@ -318,7 +326,7 @@ module Scfair
 
       if issues.any?
         # The unknown genes are one summary line but count as features
-        failed_count = issues.size + (unknown_ids.any? ? unknown_ids.size - 1 : 0)
+        failed_count = issues.size + (unknown_ids.any? && !left_out ? unknown_ids.size - 1 : 0)
         message = build_failure_message(
           summary: "var index gene identifiers must exist for the dataset organism at ensembl_release #{release}",
           failed_count: failed_count,
@@ -329,7 +337,8 @@ module Scfair
         return
       end
 
-      record_pass(valid_checks, check_id, "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked)")
+      note = left_out ? "; #{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl, left out of the scFAIR H5AD" : ''
+      record_pass(valid_checks, check_id, "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked#{note})")
     end
 
     def paired_var_rows(fields)

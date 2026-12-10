@@ -251,6 +251,7 @@ Rails.application.routes.draw do
       # Legacy URLs (prefer /projects/:key/fix_compliance and related member routes)
       get 'fix', to: redirect { |path_params, _req| "/projects/#{path_params[:id]}/fix_compliance" }
       post 'apply_fix', action: :apply_project_fix, as: :compliance_project_apply_fix
+      post 'gene_policy', action: :set_gene_policy, as: :compliance_project_gene_policy
       get 'metadata_fields', to: redirect { |path_params, _req| "/projects/#{path_params[:id]}/compliance_metadata_fields" }
     end
     get 'ontology_autocomplete', action: :ontology_autocomplete, as: :compliance_ontology_autocomplete

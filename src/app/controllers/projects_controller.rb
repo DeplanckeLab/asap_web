@@ -6124,10 +6124,13 @@ class ProjectsController < ApplicationController
       h5ad_path = rel_path.sub(/loom\z/, 'h5ad')
       export_run = nil
       h5ad_status = 'missing'
+      scfair_h5ad_status = 'missing'
       begin
         if rel_path.to_s.match?(/\.loom\z/i)
           export_run = Basic.latest_h5ad_export_run(@project, rel_path)
           h5ad_status = Basic.h5ad_export_status(@project, rel_path, run: export_run)
+          scfair_run = Basic.latest_h5ad_export_run(@project, rel_path, scfair: true)
+          scfair_h5ad_status = Basic.h5ad_export_status(@project, rel_path, run: scfair_run, scfair: true)
         end
       rescue ArgumentError => e
         Rails.logger.warn("get_loom_files_json: h5ad status skipped for #{rel_path}: #{e.message}")
@@ -6146,6 +6149,9 @@ class ProjectsController < ApplicationController
         h5ad_run_id: export_run&.id,
         h5ad_status_id: export_run&.status_id,
         h5ad_error: Basic.h5ad_export_error(export_run, h5ad_status),
+        # scFAIR-compliant H5AD (one gene per Ensembl ID), made from the compliance page.
+        scfair_h5ad_status: scfair_h5ad_status,
+        url_scfair_h5ad: "#{server_url}#{get_file_project_path(@project.key, filename: Basic.h5ad_rel_path_for_loom(rel_path, scfair: true))}",
         content: h_annots_by_path[rel_path]
       )
     end

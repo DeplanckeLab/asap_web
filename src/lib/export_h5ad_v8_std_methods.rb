@@ -55,6 +55,14 @@ module ExportH5adV8StdMethods
       'description' => 'HOST:PORT/DBNAME for feature_name alignment (same as parse --dburl).',
       'widget' => 'text_field',
       'not_null' => true
+    },
+    'scfair_genes' => {
+      'label' => 'scFAIR gene handling',
+      'description' => 'Set for the scFAIR-compliant export (*.scfair.h5ad): one gene per Ensembl ID, genes not ' \
+                       'found in Ensembl left out; keep_max, keep_first or sum (Scfair::GenePolicy). ' \
+                       'Blank for the plain export, which keeps every row.',
+      'widget' => 'text_field',
+      'not_null' => false
     }
   }.freeze
 
@@ -64,7 +72,8 @@ module ExportH5adV8StdMethods
       { 'opt' => '-i', 'param_key' => 'input_loom_abs' },
       { 'opt' => '-o', 'param_key' => 'output_h5ad_abs' },
       { 'opt' => '-d', 'param_key' => 'output_dir' },
-      { 'opt' => '--dburl', 'param_key' => 'dburl' }
+      { 'opt' => '--dburl', 'param_key' => 'dburl' },
+      { 'opt' => '--scfair_genes', 'param_key' => 'scfair_genes', 'omit_when_null' => true }
     ],
     'predict_params' => []
   }.freeze

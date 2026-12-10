@@ -718,10 +718,23 @@ class SlurmJobMonitorJob < ApplicationJob
 
   def maybe_continue_project_publication!(run)
     project = run.project
+    maybe_validate_scfair_h5ad!(run, project)
     return unless project&.publishing?
     return unless run.step&.name.to_s == 'export_h5ad'
 
     FinalizeProjectPublicationJob.perform_later(project.id)
+  end
+
+  # A scFAIR H5AD export finished outside publication (which validates it by itself): validate the file so the
+  # compliance page can show the result.
+  def maybe_validate_scfair_h5ad!(run, project)
+    return if project.nil? || project.publishing?
+    return unless run.step&.name.to_s == 'export_h5ad' && run.reload.status_id.to_i == 3
+    return if Basic.h5ad_export_run_scfair_genes(run).blank?
+
+    ScfairH5adValidationJob.perform_later(run.id)
+  rescue StandardError => e
+    Rails.logger.warn("[SlurmJobMonitorJob] scFAIR H5AD validation not queued for Run##{run.id}: #{e.message}")
   end
 
   def parse_memory(memory_string)

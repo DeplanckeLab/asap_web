@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -1299,6 +1299,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_120000) do
     t.string "creator_ip"
     t.integer "exported_project_id"
     t.jsonb "publication_progress"
+    t.string "scfair_gene_policy"
     t.index ["exported_project_id"], name: "index_projects_on_exported_project_id"
     t.index ["input_content_sha256", "input_preparsing_fingerprint"], name: "index_projects_on_input_sha_and_preparsing_fp"
     t.index ["input_content_sha256"], name: "index_projects_on_input_content_sha256"

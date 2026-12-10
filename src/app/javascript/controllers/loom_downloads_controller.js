@@ -7,6 +7,7 @@ export default class extends Controller {
   static values = {
     jsonUrl: String,
     exportUrl: String,
+    scfairUrl: String,
     statusIcons: Array
   }
 
@@ -124,7 +125,20 @@ export default class extends Controller {
     return `<i class="${this.escapeHtml(cfg.icon_base || "fas fa-circle")}${spin} ${this.escapeHtml(color)}" style="font-size: 12px;" title="${this.escapeHtml(cfg.label || key)}" aria-hidden="true"></i>`
   }
 
+  // scFAIR-compliant H5AD (one gene per Ensembl ID): downloaded here when exported, made on the compliance page.
+  scfairLineHtml(item) {
+    if (item.scfair_h5ad_status === "ready" && item.url_scfair_h5ad) {
+      return `<div class="mt-1 text-xs"><a href="${this.escapeHtml(item.url_scfair_h5ad)}" target="_blank" rel="noopener noreferrer" class="text-blue-700 hover:text-blue-900 hover:underline">Download scFAIR-compliant H5AD</a></div>`
+    }
+    if (!this.scfairUrlValue) return ""
+    return `<div class="mt-1 text-xs"><a href="${this.escapeHtml(this.scfairUrlValue)}" class="text-blue-700 hover:text-blue-900 hover:underline">Export scFAIR-compliant H5AD</a></div>`
+  }
+
   h5adCellHtml(item) {
+    return this.plainH5adCellHtml(item) + this.scfairLineHtml(item)
+  }
+
+  plainH5adCellHtml(item) {
     const status = item.h5ad_status || "missing"
     const icon = this.statusIconHtml(status, item.h5ad_status_id)
     const loomName = this.escapeHtml(item.name || "")

@@ -9,6 +9,7 @@
 <div data-controller="loom-downloads"
      data-loom-downloads-json-url-value="<%= get_loom_files_json_project_path(@project.key) %>"
      data-loom-downloads-export-url-value="<%= export_h5ad_project_path(@project.key) %>"
+     data-loom-downloads-scfair-url-value="<%= project_path(@project.key, view: 'compliance', anchor: 'scfair-h5ad') %>"
      data-loom-downloads-status-icons-value="<%= status_icons_json %>"
      data-loom-downloads-aria-label="<%= downloads_aria_label %>">
   <div data-loom-downloads-target="overlay"

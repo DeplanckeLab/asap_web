@@ -5,24 +5,30 @@ module Scfair
   class ComplianceValidationCore
     include ComplianceReportEnrichment
 
-    def self.call(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil)
+    def self.call(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil,
+                  gene_policy: nil)
       new(
         file_path: file_path,
         schema_id: schema_id,
         logger: logger,
         progress_cb: progress_cb,
         project_compliance: project_compliance,
-        remote_db: remote_db
+        remote_db: remote_db,
+        gene_policy: gene_policy
       ).call
     end
 
-    def initialize(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil)
+    # gene_policy (Scfair::GenePolicy): set for a project loom whose genes the scFAIR H5AD export reduces to one row
+    # per Ensembl ID; the loom's repeated and unknown gene IDs then pass, with a note.
+    def initialize(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil,
+                   gene_policy: nil)
       @file_path = file_path
       @schema_id = schema_id
       @logger = logger
       @progress_cb = progress_cb
       @project_compliance = project_compliance
       @remote_db = remote_db.presence
+      @gene_policy = gene_policy.presence
     end
 
     def validate
@@ -275,7 +281,7 @@ module Scfair
     end
 
     def var_index_evaluation(field_values, format)
-      VarIndexValidator.new(field_values: field_values, format: format).call
+      VarIndexValidator.new(field_values: field_values, format: format, gene_policy: @gene_policy).call
     end
 
     def organism_label_pair_evaluation(field_values, format)
@@ -283,7 +289,8 @@ module Scfair
     end
 
     def var_cross_field_evaluation(field_values, format)
-      VarCrossFieldValidator.new(field_values: field_values, format: format, lookup: ensembl_lookup).call
+      VarCrossFieldValidator.new(field_values: field_values, format: format, lookup: ensembl_lookup,
+                                 gene_policy: @gene_policy).call
     end
 
     def uns_ensembl_cross_field_evaluation(field_values, format)

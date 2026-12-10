@@ -3,7 +3,7 @@
 require_relative 'test_base_without_fixtures'
 
 class ScfairSchemaReferenceEvaluatorTest < TestBaseWithoutFixtures
-  REFERENCE_URL = 'https://github.com/scFAIR/scFAIR/blob/main/schema/7.1.0/schema.md'
+  REFERENCE_URL = 'https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/schema.md'
 
   test 'passes when schema_reference matches the reference schema URL' do
     result = Scfair::SchemaReferenceEvaluator.call(
@@ -19,7 +19,7 @@ class ScfairSchemaReferenceEvaluatorTest < TestBaseWithoutFixtures
   end
 
   test 'warns when schema_reference does not match the reference schema URL' do
-    wrong_url = 'https://github.com/scFAIR/scFAIR/edit/main/schema/7.1.0/schema.md'
+    wrong_url = 'https://github.com/scFAIR/scFAIR_schema/edit/main/schema/7.1.0/schema.md'
     result = Scfair::SchemaReferenceEvaluator.call(
       file_reference: wrong_url,
       reference_url: REFERENCE_URL,

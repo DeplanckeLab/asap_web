@@ -504,7 +504,7 @@ namespace :versions do
     error_count = 0
 
     old_source_url = "https://github.com/chanzuckerberg/single-cell-curation/blob/main/schema/7.1.0/schema.md"
-    new_source_url = "https://github.com/scFAIR/scFAIR/blob/main/schema/7.1.0/README.md"
+    new_source_url = "https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/README.md"
 
     Version.find_each do |version|
       begin

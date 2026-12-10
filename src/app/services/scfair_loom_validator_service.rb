@@ -10,7 +10,7 @@ require 'shellwords'
 # requirements, focusing exclusively on cell-level metadata and required
 # global attributes.
 #
-# Reference: https://github.com/scFAIR/scFAIR/blob/main/schema/7.1.0/README.md
+# Reference: https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/README.md
 #
 # ASAP Matrix Orientation:
 # ASAP uses a genes x cells matrix orientation (genes as rows, cells as columns).

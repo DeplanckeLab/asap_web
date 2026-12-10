@@ -6,7 +6,7 @@
 # - ComplianceController (to auto-fill / force values in the fix form)
 # - ScfairLoomValidatorService (to report errors/warnings during validation)
 #
-# Reference: https://github.com/scFAIR/scFAIR/blob/main/schema/7.1.0/README.md
+# Reference: https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/README.md
 module ScfairSchemaRules
   extend ActiveSupport::Concern
 

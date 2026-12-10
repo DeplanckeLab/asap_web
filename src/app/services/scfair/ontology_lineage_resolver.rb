@@ -87,6 +87,23 @@ module Scfair
       end
     end
 
+    # Rows already read by the caller (the fix form autocomplete reads up to 1000 candidates), so that
+    # checking them does not query each term again. Each entry: [row id, identifier, cell_ontology_id,
+    # isa_lineage, lineage] of an active original row (original: true, not obsolete, active ontology).
+    PreloadedRow = Struct.new(:id, :identifier, :isa_lineage, :lineage)
+
+    def preload_rows(entries)
+      Array(entries).each do |row_id, identifier, cell_ontology_id, isa_lineage, lineage|
+        identifier = identifier.to_s
+        next if identifier.empty?
+
+        row = PreloadedRow.new(row_id, identifier, isa_lineage, lineage)
+        @rows[[cell_ontology_id, identifier]] ||= row
+        @terms_by_identifier[identifier] ||= row
+      end
+      self
+    end
+
     private
 
     def compute_check(identifier, root_identifier)

@@ -660,23 +660,26 @@ class ComplianceController < ApplicationController
 
     assay_prefixes = Scfair::Rules.ontology_prefixes('assay_ontology_term_id').map(&:to_s).sort
     assay_field = prefixes.map(&:to_s).sort == assay_prefixes
-    # For assay, over-fetch then keep only lineage-valid terms so instruments do not
-    # fill the limit and leave the dropdown empty.
+    # For assay, over-fetch then keep only the terms validation accepts so instruments and
+    # roots do not fill the limit and leave the dropdown empty.
     fetch_limit = assay_field ? 1000 : 100
 
-    rows = matched_scope
-      .order(Arel.sql(relevance_sql))
-      .limit(fetch_limit)
-      .pluck(:id, :identifier, :name, :lineage)
-
     if assay_field
+      rows = matched_scope
+        .order(Arel.sql(relevance_sql))
+        .limit(fetch_limit)
+        .pluck(*assay_autocomplete_columns)
       rows = filter_assay_autocomplete_rows(rows).first(100)
       total_count = rows.size
     else
+      rows = matched_scope
+        .order(Arel.sql(relevance_sql))
+        .limit(fetch_limit)
+        .pluck(:id, :identifier, :name)
       total_count = matched_scope.count
     end
 
-    ontology_results = rows.map { |id, identifier, name, _lineage|
+    ontology_results = rows.map { |id, identifier, name|
       { id: id, identifier: identifier, name: name, label: "#{identifier} - #{name}" }
     }
     seen = ontology_results.map { |r| r[:identifier].to_s }.to_set
@@ -950,39 +953,39 @@ class ComplianceController < ApplicationController
     scope.merge(CellOntologyTerm.with_active_cell_ontology).find_by(identifier: successor_id)
   end
 
-  # Reject ontology hits that cannot satisfy semantic lineage for the field
-  # implied by the requested prefixes (e.g. assay sequencer instruments).
+  # Reject ontology hits that validation would reject for the field implied by the requested
+  # prefixes (assay: semantic_rules.assay_ontology_term_id, e.g. sequencer instruments, the roots
+  # themselves, Visium EFO:0010961 or the out-of-scope spatial branches).
   def ontology_term_allowed_for_prefixes?(identifier, prefixes)
     prefix_list = Array(prefixes).map(&:to_s)
     assay_prefixes = Scfair::Rules.ontology_prefixes('assay_ontology_term_id').map(&:to_s)
     return true unless prefix_list.sort == assay_prefixes.sort
 
-    rules = Scfair::OntologySemanticRules.rules_for('assay_ontology_term_id') || {}
-    roots = Array(rules[:any_roots]).map(&:to_s)
-    return true if roots.blank?
+    rules = Scfair::OntologySemanticRules.rules_for('assay_ontology_term_id')
+    return true if rules.blank?
 
-    resolver = Scfair::OntologyLineageResolver.new
-    roots.any? { |root| resolver.descendant_of?(identifier, root) }
+    Scfair::OntologySemanticRules.term_allowed?(identifier, rules, Scfair::OntologyLineageResolver.new)
   end
 
-  # Fast in-memory assay lineage filter for autocomplete rows
-  # [id, identifier, name, lineage].
+  # Columns plucked for assay autocomplete rows: [id, identifier, name, cell_ontology_id,
+  # isa_lineage, lineage] (isa_lineage nil before its migration).
+  def assay_autocomplete_columns
+    isa = Scfair::OntologyLineageResolver.isa_lineage_columns? ? :isa_lineage : Arel.sql('NULL')
+    [:id, :identifier, :name, :cell_ontology_id, isa, :lineage]
+  end
+  private :assay_autocomplete_columns
+
+  # Assay autocomplete rows [id, identifier, name, cell_ontology_id, isa_lineage, lineage]: keep the
+  # terms validation accepts (Scfair::OntologySemanticRules.term_allowed?: strict descendants of the
+  # any_roots unless include_roots, forbidden branches and exact terms excluded). The rows are handed
+  # to the lineage resolver so that only the roots are looked up again.
   def filter_assay_autocomplete_rows(rows)
-    rules = Scfair::OntologySemanticRules.rules_for('assay_ontology_term_id') || {}
-    root_ids = Array(rules[:any_roots]).map(&:to_s)
-    return rows if root_ids.blank?
+    rules = Scfair::OntologySemanticRules.rules_for('assay_ontology_term_id')
+    return rows if rules.blank?
 
-    root_db_ids = CellOntologyTerm.where(identifier: root_ids, original: true, obsolete: false)
-                                  .pluck(:id)
-                                  .map(&:to_s)
-    return rows if root_db_ids.empty?
-
-    root_db_id_set = root_db_ids.to_set
-    rows.select do |id, _identifier, _name, lineage|
-      next true if root_db_id_set.include?(id.to_s)
-
-      lineage.to_s.split(',').any? { |ancestor_id| root_db_id_set.include?(ancestor_id) }
-    end
+    resolver = Scfair::OntologyLineageResolver.new
+    resolver.preload_rows(rows.map { |id, identifier, _name, co_id, isa_lineage, lineage| [id, identifier, co_id, isa_lineage, lineage] })
+    rows.select { |_id, identifier, *| Scfair::OntologySemanticRules.term_allowed?(identifier, rules, resolver) }
   end
   private :filter_assay_autocomplete_rows
 

@@ -3,8 +3,8 @@
 module Scfair
   # Spatial obs columns per assay family (schema_spatial.md obs):
   # - array_row, array_col, in_tissue: REQUIRED for a Visium spot-based assay with is_single true,
-  #   MUST NOT be present otherwise; array ranges per slide, in_tissue 0 or 1. array_row and array_col are
-  #   integer columns in .h5ad and AnnData-Zarr (by the stored dtype); Loom keeps integer-valued floats.
+  #   MUST NOT be present otherwise; array ranges per slide, in_tissue 0 or 1. array_row, array_col and in_tissue
+  #   are integer columns in .h5ad and AnnData-Zarr (by the stored dtype); Loom keeps integer-valued floats.
   # - spatial_library_id: REQUIRED for other spatial assays; otherwise MAY be present only when
   #   uns/spatial holds a library. Each value MUST be a library_id of uns/spatial.
   # - segment_id: REQUIRED when a library has a segmentation, MUST NOT be present otherwise; "na" or
@@ -14,6 +14,7 @@ module Scfair
     FIELD = 'extension.spatial.obs'
     EXAMPLES = 3
     INTEGER_DTYPE = /\A(u?int)(8|16|32|64)\z/
+    INTEGER_COLUMNS = %w[array_row array_col in_tissue].freeze
 
     # Errors for a dataset whose assay is not spatial: no spatial obs column may be present.
     def self.non_spatial_errors(field_values:, format:)
@@ -140,12 +141,13 @@ module Scfair
       }
     end
 
-    # Type int (schema_spatial.md array_row, array_col; maintainer decision 3): judged by the storage dtype the
-    # extractor records for .h5ad and AnnData-Zarr ("obs/<column>#dtype"). Loom stores floats: values only.
+    # Type int (schema_spatial.md array_row, array_col, in_tissue; maintainer decisions 3 and 9): judged by the
+    # storage dtype the extractor records for .h5ad and AnnData-Zarr ("obs/<column>#dtype"); a categorical with
+    # int categories is not an int column (as CELLxGENE). Loom stores floats: values only.
     def validate_array_dtypes(errors)
       return unless @format == 'h5ad'
 
-      %w[array_row array_col].each do |column|
+      INTEGER_COLUMNS.each do |column|
         next if column_values(column).empty?
 
         dtype = Array(@field_values["#{obs_path(column)}#dtype"]).first.to_s

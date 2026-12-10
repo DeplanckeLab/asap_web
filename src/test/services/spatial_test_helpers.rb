@@ -83,6 +83,7 @@ module SpatialTestHelpers
       if format == 'h5ad'
         fields["#{obs_prefix}/array_row#dtype"] = ['int64']
         fields["#{obs_prefix}/array_col#dtype"] = ['int64']
+        fields["#{obs_prefix}/in_tissue#dtype"] = ['int64']
       end
     end
 

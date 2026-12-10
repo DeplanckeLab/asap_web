@@ -53,8 +53,24 @@ class ScfairSpatialObsValidatorTest < TestBaseWithoutFixtures
                  unknown[:warnings].map { |entry| entry[:message] }
   end
 
-  test 'Loom keeps integer-valued floats for array_row and array_col' do
-    fields = visium_spatial_field_values(format: 'loom').merge('/col_attrs/array_row' => %w[1.0 2.0])
+  test 'in_tissue is an integer column in .h5ad and AnnData-Zarr; a categorical with int categories is not' do
+    { 'categorical[int64]' => 'categorical[int64]', 'float32' => 'float32', 'bool' => 'bool', 'str' => 'str' }.each do |dtype, shown|
+      fields = visium_spatial_field_values(format: 'h5ad').merge('obs/in_tissue#dtype' => [dtype])
+      assert_equal ["obs/in_tissue must be an integer column (type int), found dtype #{shown}"], messages(fields), dtype
+    end
+
+    %w[int8 int64 uint8].each do |dtype|
+      assert_empty messages(visium_spatial_field_values(format: 'h5ad').merge('obs/in_tissue#dtype' => [dtype])), dtype
+    end
+
+    unknown = validate(visium_spatial_field_values(format: 'h5ad').except('obs/in_tissue#dtype'))
+    assert_empty unknown[:errors]
+    assert_equal ['Not verified: the stored dtype of obs/in_tissue was not extracted; re-run the check to verify that it is an integer column'],
+                 unknown[:warnings].map { |entry| entry[:message] }
+  end
+
+  test 'Loom keeps integer-valued floats for array_row, array_col and in_tissue' do
+    fields = visium_spatial_field_values(format: 'loom').merge('/col_attrs/array_row' => %w[1.0 2.0], '/col_attrs/in_tissue' => %w[0.0 1.0])
     result = Scfair::SpatialObsValidator.new(field_values: fields, format: 'loom', resolver: spatial_lineage_resolver).call
 
     assert_empty result[:errors]

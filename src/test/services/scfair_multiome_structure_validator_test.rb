@@ -54,13 +54,26 @@ class ScfairMultiomeStructureValidatorTest < TestBaseWithoutFixtures
         'obs' => { 'column_names' => %w[assay_ontology_term_id] },
         'uns' => { 'top_level_keys' => uns_keys, 'entries' => {} }
       },
+      'uns' => { 'organism_ontology_term_id' => { 'type' => 'string', 'value' => 'NCBITaxon:9606' },
+                 'ensembl_release' => { 'type' => 'string', 'value' => '115' } },
       'multiome' => { 'modalities' => modalities, 'n_obs' => 3, 'modality' => modality }
     }
   end
 
-  def validate(doc, assays: %w[EFO:0030059])
+  # Ensembl genome sequence list for the atac var index check (CHROM and END); nil: no list in ASAP.
+  SequencesLookupStub = Struct.new(:list) do
+    def genome_sequences_at_release(organism_term:, release:, assembly: nil)
+      list
+    end
+  end
+
+  def sequences_lookup(lengths = { '1' => 10_000 })
+    SequencesLookupStub.new(lengths && AsapData::EnsemblGenomeSequences::List.new(fasta: 'H.fa.gz', lengths: lengths))
+  end
+
+  def validate(doc, assays: %w[EFO:0030059], lookup: sequences_lookup)
     Scfair::MultiomeStructureValidator.new(
-      extract: doc, field_values: { 'obs/assay_ontology_term_id' => assays }, resolver: resolver, lookup: Object.new
+      extract: doc, field_values: { 'obs/assay_ontology_term_id' => assays }, resolver: resolver, lookup: lookup
     ).call
   end
 
@@ -85,6 +98,13 @@ class ScfairMultiomeStructureValidatorTest < TestBaseWithoutFixtures
     assert atac_var.any? { |entry| entry[:field] == 'mod/atac/var/feature_chromosome' && entry[:status] == 'passed' }
     assert atac_var.any? { |entry| entry[:field] == 'mod/atac/var.cross_field.atac.index' && entry[:status] == 'passed' }
     assert atac_var.all? { |entry| entry[:message].start_with?("mod['atac']: ") }
+  end
+
+  test 'without a sequence list in ASAP the atac var index CHROM and END are not verified (a warning)' do
+    result = validate(extract, lookup: sequences_lookup(nil))
+    assert_empty result[:errors], result[:errors].inspect
+    entries = (result[:valid_checks] + result[:warnings]).select { |e| e[:field] == 'mod/atac/var.cross_field.atac.index' }
+    assert entries.any? { |entry| entry[:status] == 'warning' && entry[:message].include?('not verified') }, entries.inspect
   end
 
   test 'the .h5mu format holds paired assays only' do

@@ -317,7 +317,25 @@
               "values": "string[] — optional; only for 1-D string arrays of at most 1000 elements (e.g. perturb derived_genomic_regions)"
             }
           },
-          "groups": "string[] — spatial only: relative path of every nested group, so an empty library dict (all its keys are optional for other spatial assays) is still seen"
+          "groups": "string[] — spatial only: relative path of every nested group, so an empty library dict (all its keys are optional for other spatial assays) is still seen",
+          "segmentation": {
+            "_comment": "spatial only, when a library has a segmentation entry (schema_spatial.md \"Cell segmentation\"). Rings are read only when ring_offsets, polygon_offsets (MultiPolygon) and geometry_offsets are valid; rings is null otherwise.",
+            "library_id": {
+              "is_group": "boolean — segmentation is a dict",
+              "compartments": {
+                "compartment_name": {
+                  "is_group": "boolean — the compartment is a dict",
+                  "keys": "string[] — its keys, sorted",
+                  "geometry_type": "string | null — geometry_type value (null when not a string scalar)",
+                  "segment_id": "{ndim, dtype, is_string, length, n_duplicated, duplicated_examples, n_na}",
+                  "coords": "{shape, dtype, n_nonfinite (float (n, 2) arrays only)}",
+                  "ring_offsets": "{ndim, dtype, length, first, last, non_decreasing} — first/last/non_decreasing for 1-D integer arrays only; same for polygon_offsets and geometry_offsets",
+                  "metadata": "{is_group, keys, values: {method, software, software_version, reference_image, parameters: string | null}, parameters_json: boolean when parameters is a string}",
+                  "rings": "{n_rings, n_short (< 4 vertices), short_examples, n_open, open_examples, n_exterior_not_largest (a later ring of a polygon at least as large as its first ring), exterior_examples} | null — examples are segment_id values"
+                }
+              }
+            }
+          }
         }
       }
     }

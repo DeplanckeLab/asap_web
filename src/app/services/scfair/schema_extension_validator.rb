@@ -210,6 +210,7 @@ module Scfair
         resolver: @resolver
       ).call
       errors.concat(structure_result[:errors])
+      warnings.concat(Array(structure_result[:warnings]))
       valid_checks.concat(structure_result[:valid_checks])
 
       assets_result = SpatialAssetsValidator.new(

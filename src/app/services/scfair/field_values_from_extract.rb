@@ -11,7 +11,10 @@ module Scfair
     RAW_KEY = 'raw#info'
     # obs['segment_id'] per spatial library (extract obs.segment_ids), read by SpatialObsValidator.
     SEGMENT_IDS_KEY = 'obs#segment_ids'
-    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY].freeze
+    # Segmentation summary per spatial library (extract extensions.spatial.segmentation), read by
+    # SpatialStructureValidator.
+    SEGMENTATION_KEY = 'spatial#segmentation'
+    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY, SEGMENTATION_KEY].freeze
     # Validators get every value (row-level var checks pair the full series). Stored reports
     # only need display values: see .persistable.
     PERSISTED_VALUES_LIMIT = 200
@@ -265,6 +268,7 @@ module Scfair
           path = "#{prefix}/#{rel}"
           out[path] = [GROUP_MARKER] unless out.key?(path)
         end
+        out[SEGMENTATION_KEY] = block['segmentation'] if block['segmentation'].is_a?(Hash)
       end
     end
 

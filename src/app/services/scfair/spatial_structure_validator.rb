@@ -4,9 +4,11 @@ module Scfair
   # uns['spatial'] layout per assay family (schema_spatial.md uns): is_single for every spatial
   # assay; Visium spot-based: one library with images and scalefactors when is_single is true, none
   # otherwise; bead-based: no library; other spatial assays: coordinate_unit and one library per
-  # obs['spatial_library_id'] value, each with optional images, scalefactors and segmentation (whose
-  # content is not checked).
+  # obs['spatial_library_id'] value, each with optional images, scalefactors and segmentation (its
+  # content from the extractor summary, schema_spatial.md "Cell segmentation").
   class SpatialStructureValidator
+    SEGMENTATION_FIELD = 'extension.spatial.segmentation'
+
     def initialize(field_values:, format:, resolver: nil)
       @field_values = field_values || {}
       @format = format.to_s
@@ -19,6 +21,7 @@ module Scfair
 
     def call
       errors = []
+      @warnings = []
       valid_checks = []
 
       family = SpatialAssayHelper.dataset_spatial_family(@field_values, @format, resolver: @resolver)
@@ -67,7 +70,7 @@ module Scfair
       message = errors.empty? ? 'Spatial uns structure checks passed' : 'Spatial uns structure checks failed'
       valid_checks << { field: 'extension.spatial.structure', status: status, message: message }
 
-      { errors: errors, valid_checks: valid_checks, structure: @structure }
+      { errors: errors, warnings: @warnings, valid_checks: valid_checks, structure: @structure }
     end
 
     private
@@ -229,6 +232,165 @@ module Scfair
       end
 
       validate_scalefactor_values(errors, library_id, 'scalefactors', scalefactors)
+      validate_segmentation(errors, library_id) if children.include?('segmentation')
+    end
+
+    def segmentation_rules
+      @rules[:segmentation]
+    end
+
+    def segmentation_error(errors, message)
+      errors << { field: SEGMENTATION_FIELD, message: message }
+    end
+
+    # uns['spatial'][library_id]['segmentation'] (schema_spatial.md "Cell segmentation"), from the extractor
+    # summary (extensions.spatial.segmentation); "not verified" when the extract has none.
+    def validate_segmentation(errors, library_id)
+      path = "#{@spatial_prefix}#{library_id}/segmentation"
+      summary = (@field_values[FieldValuesFromExtract::SEGMENTATION_KEY] || {})[library_id]
+      unless summary.is_a?(Hash)
+        @warnings << { field: SEGMENTATION_FIELD,
+                       message: "Not verified: the content of #{path} was not extracted; re-run the check to verify it" }
+        return
+      end
+      return segmentation_error(errors, "#{path} must be a dict of compartments (#{segmentation_rules[:compartments].join(', ')})") unless summary['is_group']
+
+      compartments = summary['compartments'].is_a?(Hash) ? summary['compartments'] : {}
+      if compartments.empty?
+        segmentation_error(errors, "#{path} must contain at least one compartment (#{segmentation_rules[:compartments].join(', ')})")
+      end
+      compartments.each { |name, compartment| validate_compartment(errors, "#{path}/#{name}", name, compartment) }
+    end
+
+    def validate_compartment(errors, path, name, compartment)
+      rules = segmentation_rules
+      unless rules[:compartments].include?(name)
+        segmentation_error(errors, "Unexpected compartment #{path}: each key of segmentation MUST be one of #{rules[:compartments].join(', ')}")
+      end
+      return segmentation_error(errors, "#{path} must be a dict") unless compartment.is_a?(Hash) && compartment['is_group']
+
+      keys = Array(compartment['keys'])
+      geometry = compartment['geometry_type']
+      multi = geometry == 'MultiPolygon'
+      required = rules[:required_keys] + (multi ? [rules[:multipolygon_key]] : [])
+      (required - keys).each { |key| segmentation_error(errors, "Missing #{path}/#{key}") }
+      if keys.include?('geometry_type') && !rules[:geometry_types].include?(geometry)
+        segmentation_error(errors, "#{path}/geometry_type must be #{rules[:geometry_types].map(&:inspect).join(' or ')}, got #{geometry.inspect}")
+      end
+      if geometry == 'Polygon' && keys.include?(rules[:multipolygon_key])
+        segmentation_error(errors, "#{path}/#{rules[:multipolygon_key]} must not be present when geometry_type is \"Polygon\"")
+      end
+
+      validate_segment_ids(errors, path, compartment['segment_id'])
+      n_vertices = validate_coords(errors, path, compartment['coords'])
+      validate_offsets(errors, path, compartment, multi, n_vertices)
+      validate_rings(errors, path, compartment['rings'])
+      validate_segmentation_metadata(errors, path, compartment['metadata']) if keys.include?('metadata')
+    end
+
+    def validate_segment_ids(errors, path, ids)
+      return unless ids.is_a?(Hash)
+
+      unless ids['ndim'].to_i == 1 && ids['is_string']
+        return segmentation_error(errors, "#{path}/segment_id must be a 1-D array of str (got #{ids['ndim']}-D #{ids['dtype']})")
+      end
+      if ids['n_duplicated'].to_i.positive?
+        segmentation_error(errors, "#{path}/segment_id values must be unique: #{ids['n_duplicated']} repeated " \
+                                   "(e.g. #{Array(ids['duplicated_examples']).join(', ')})")
+      end
+      segmentation_error(errors, "#{path}/segment_id must not contain \"na\"") if ids['n_na'].to_i.positive?
+    end
+
+    # Number of vertices, or nil when coords is not an (n_vertices, 2) array.
+    def validate_coords(errors, path, coords)
+      return nil unless coords.is_a?(Hash)
+
+      shape = Array(coords['shape'])
+      unless shape.size == 2 && shape[1].to_i == 2
+        segmentation_error(errors, "#{path}/coords must have shape (n_vertices, 2) with interleaved x and y, got #{shape.inspect}")
+        return nil
+      end
+      unless segmentation_rules[:coords_dtypes].include?(coords['dtype'].to_s)
+        segmentation_error(errors, "#{path}/coords must be #{segmentation_rules[:coords_dtypes].join(' or ')}, got #{coords['dtype']}")
+      end
+      if coords['n_nonfinite'].to_i.positive?
+        segmentation_error(errors, "#{path}/coords values must be finite: #{coords['n_nonfinite']} are NaN or infinite")
+      end
+      shape[0].to_i
+    end
+
+    # Half-open ranges: start at 0, non-decreasing, end at the length of the array they index;
+    # geometry_offsets has one entry per segment_id, plus one.
+    def validate_offsets(errors, path, compartment, multi, n_vertices)
+      rings = compartment['ring_offsets']
+      polygons = compartment[segmentation_rules[:multipolygon_key]]
+      n_rings = rings.is_a?(Hash) ? rings['length'].to_i - 1 : nil
+      n_polygons = polygons.is_a?(Hash) ? polygons['length'].to_i - 1 : nil
+      check_offsets(errors, path, 'ring_offsets', rings, n_vertices, 'n_vertices')
+      check_offsets(errors, path, segmentation_rules[:multipolygon_key], polygons, n_rings, 'n_rings') if multi
+      geometry = compartment['geometry_offsets']
+      check_offsets(errors, path, 'geometry_offsets', geometry, multi ? n_polygons : n_rings, multi ? 'n_polygons' : 'n_rings')
+      ids = compartment['segment_id']
+      return unless geometry.is_a?(Hash) && ids.is_a?(Hash) && ids['length']
+
+      n_segments = geometry['length'].to_i - 1
+      return if n_segments == ids['length'].to_i
+
+      segmentation_error(errors, "#{path}/geometry_offsets must have one entry per segment_id plus one " \
+                                 "(#{ids['length']} segment_id values, #{geometry['length']} offsets)")
+    end
+
+    def check_offsets(errors, path, key, offsets, expected_end, end_label)
+      return unless offsets.is_a?(Hash)
+
+      name = "#{path}/#{key}"
+      unless offsets['ndim'].to_i == 1 && segmentation_rules[:offsets_dtypes].include?(offsets['dtype'].to_s)
+        return segmentation_error(errors, "#{name} must be a 1-D #{segmentation_rules[:offsets_dtypes].join(' or ')} array, " \
+                                          "got #{offsets['ndim']}-D #{offsets['dtype']}")
+      end
+      return segmentation_error(errors, "#{name} must not be empty (it starts with 0)") if offsets['length'].to_i.zero?
+
+      segmentation_error(errors, "#{name} must start with 0, got #{offsets['first']}") unless offsets['first'].to_i.zero?
+      segmentation_error(errors, "#{name} must be non-decreasing (half-open ranges)") unless offsets['non_decreasing']
+      return if expected_end.nil? || offsets['last'].to_i == expected_end
+
+      segmentation_error(errors, "#{name} must end with #{end_label} (#{expected_end}), got #{offsets['last']}")
+    end
+
+    def validate_rings(errors, path, rings)
+      return unless rings.is_a?(Hash)
+
+      minimum = segmentation_rules[:min_ring_vertices]
+      if rings['n_short'].to_i.positive?
+        segmentation_error(errors, "#{path}: each ring must have at least #{minimum} vertices; #{rings['n_short']} rings have fewer " \
+                                   "(segments e.g. #{Array(rings['short_examples']).join(', ')})")
+      end
+      if rings['n_open'].to_i.positive?
+        segmentation_error(errors, "#{path}: each ring must be closed (its last vertex equals its first); #{rings['n_open']} rings are not " \
+                                   "(segments e.g. #{Array(rings['open_examples']).join(', ')})")
+      end
+      return unless rings['n_exterior_not_largest'].to_i.positive?
+
+      segmentation_error(errors, "#{path}: the exterior ring of a polygon must come first, followed by its holes; in " \
+                                 "#{rings['n_exterior_not_largest']} polygons a later ring is at least as large as the first " \
+                                 "(segments e.g. #{Array(rings['exterior_examples']).join(', ')})")
+    end
+
+    def validate_segmentation_metadata(errors, path, metadata)
+      name = "#{path}/metadata"
+      return segmentation_error(errors, "#{name} must be a dict") unless metadata.is_a?(Hash) && metadata['is_group']
+
+      keys = Array(metadata['keys'])
+      values = metadata['values'].is_a?(Hash) ? metadata['values'] : {}
+      (segmentation_rules[:metadata_required_keys] - keys).each { |key| segmentation_error(errors, "Missing #{name}/#{key}") }
+      (segmentation_rules[:metadata_required_keys] + segmentation_rules[:metadata_optional_keys]).each do |key|
+        next unless keys.include?(key)
+
+        segmentation_error(errors, "#{name}/#{key} must be a str") if values[key].nil?
+      end
+      return unless metadata['parameters_json'] == false
+
+      segmentation_error(errors, "#{name}/parameters must be a JSON-encoded string")
     end
 
     def validate_visium_library_structure(errors, visium)

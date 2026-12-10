@@ -714,7 +714,7 @@ spatial_extension:
   library:
     allowed_keys: [images, scalefactors]
     required_when_visium_is_single: [images, scalefactors]
-    # Every key OPTIONAL; the segmentation content is not validated.
+    # Every key OPTIONAL; the segmentation content follows spatial_extension.segmentation.
     other_spatial_allowed_keys: [images, scalefactors, segmentation]
   images:
     allowed_keys: [hires, fullres]
@@ -758,6 +758,20 @@ spatial_extension:
     # REQUIRED when a library has a segmentation, MUST NOT be present otherwise; "na" or a
     # segment_id of the cell's library segmentation, unique within a library except "na".
     segment_column: segment_id
+  # uns['spatial'][library_id]['segmentation'][compartment] (schema_spatial.md "Cell segmentation"):
+  # GeoArrow offsets layout with interleaved (n_vertices, 2) coordinates, summarised by the extractor
+  # (extensions.spatial.segmentation) and checked by SpatialStructureValidator.
+  segmentation:
+    compartments: [cell, nucleus, cytoplasm, membrane]
+    geometry_types: [Polygon, MultiPolygon]
+    required_keys: [geometry_type, segment_id, coords, ring_offsets, geometry_offsets, metadata]
+    # REQUIRED for MultiPolygon, MUST NOT be present for Polygon.
+    multipolygon_key: polygon_offsets
+    coords_dtypes: [float32, float64]
+    offsets_dtypes: [int32, int64]
+    min_ring_vertices: 4
+    metadata_required_keys: [method, software, software_version]
+    metadata_optional_keys: [reference_image, parameters]
   # Visium spot-based with is_single true: rows of the unfiltered raw matrix (raw_feature_bc_matrix),
   # per assay (schema_spatial.md X table); checked by MatrixContentValidator.
   raw_matrix_rows:
@@ -2592,7 +2606,7 @@ checks:
       apart), the most specific step_category'
     - ASAP writes /attrs/analysis_pipeline (Loom) or uns/analysis_pipeline (H5AD) before project validation and at download time
   extension.spatial.structure:
-    summary: uns/spatial dictionary layout (is_single, coordinate_unit, library identifiers, scalefactors).
+    summary: uns/spatial dictionary layout (is_single, coordinate_unit, library identifiers, scalefactors, segmentation).
     rollup:
     - spatial.is_single must be a boolean
     - 'Visium spot-based and bead-based: the spatial root may only contain is_single and, for
@@ -2604,10 +2618,18 @@ checks:
       be parseable floats'
     - 'Other spatial assays: coordinate_unit "micrometer" or "pixel"; one library per obs
       spatial_library_id value and no other; is_single true exactly when there is one library'
-    - 'Other spatial assays: library keys images, scalefactors, segmentation (all optional; the
-      segmentation content is not checked); images hires and/or fullres; tissue_hires_scalef
-      required with images/hires and only then; microns_per_pixel (> 0) required when
-      coordinate_unit is "pixel" or images/fullres is present'
+    - 'Other spatial assays: library keys images, scalefactors, segmentation (all optional);
+      images hires and/or fullres; tissue_hires_scalef required with images/hires and only then;
+      microns_per_pixel (> 0) required when coordinate_unit is "pixel" or images/fullres is present'
+    - 'segmentation: a dict of compartments "cell", "nucleus", "cytoplasm" or "membrane", each with
+      geometry_type ("Polygon" or "MultiPolygon"), segment_id (unique str, not "na", one per segment),
+      coords (float32/float64, shape (n_vertices, 2), finite), ring_offsets and geometry_offsets
+      (polygon_offsets for MultiPolygon only; int32/int64, half-open ranges starting at 0,
+      non-decreasing, ending at the length they index), and metadata (method, software,
+      software_version as str; reference_image, parameters optional, parameters a JSON string)'
+    - 'segmentation rings: at least 4 vertices and closed; the first ring of a polygon is its
+      exterior, so no hole may be as large as it (a necessary condition of "exterior ring first").
+      Not checked: polygon validity (SHOULD) and the coordinate unit'
   extension.spatial.library:
     summary: Library identifier blocks under uns/spatial.
     rollup:

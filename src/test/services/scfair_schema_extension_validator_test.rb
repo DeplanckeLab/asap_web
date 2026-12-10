@@ -341,6 +341,14 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', spatial[:status]
   end
 
+  test 'passes the segmentation "not verified" warning through' do
+    fields = other_spatial_field_values.merge('uns/spatial/lib1/segmentation/cell/segment_id' => ['__array__'])
+
+    result = with_spatial_lineage { Scfair::SchemaExtensionValidator.new(field_values: fields, format: 'h5ad').call }
+
+    assert(result[:warnings].any? { |entry| entry[:field] == 'extension.spatial.segmentation' && entry[:message].start_with?('Not verified') })
+  end
+
   test 'passes on spatial image size warnings' do
     fields = other_spatial_field_values(assay: 'EFO:0920058').merge(
       'uns/spatial/lib1/images/hires' => ['__array__'],

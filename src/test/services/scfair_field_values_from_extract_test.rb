@@ -215,4 +215,15 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal %w[libA libB], Scfair::SpatialStructureParser.new(field_values: out, format: 'h5ad').parse[:library_ids].sort
   end
 
+  test 'keeps the segmentation summary internal' do
+    summary = { 'libB' => { 'is_group' => true, 'compartments' => { 'cell' => { 'is_group' => true, 'keys' => [] } } } }
+    extract = { 'extensions' => { 'spatial' => { 'type' => 'nested', 'groups' => %w[libB libB/segmentation], 'segmentation' => summary } } }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal summary, out[Scfair::FieldValuesFromExtract::SEGMENTATION_KEY]
+    refute Scfair::FieldValuesFromExtract.persistable(out).key?(Scfair::FieldValuesFromExtract::SEGMENTATION_KEY)
+    assert_equal %w[libB], Scfair::SpatialStructureParser.new(field_values: out, format: 'h5ad').parse[:library_ids]
+  end
+
 end

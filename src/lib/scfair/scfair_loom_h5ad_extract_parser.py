@@ -985,6 +985,188 @@ def read_segmentation_ids(f: h5py.File, spatial_root: str) -> dict[str, set[str]
     return out
 
 
+# Segmentation polygons (schema_spatial.md "Cell segmentation"): uns['spatial'][library_id]['segmentation']
+# [compartment] holds GeoArrow offsets arrays with interleaved (n_vertices, 2) coordinates.
+SEGMENTATION_OFFSET_KEYS = ("ring_offsets", "polygon_offsets", "geometry_offsets")
+SEGMENTATION_METADATA_KEYS = ("method", "software", "software_version", "reference_image", "parameters")
+
+
+def scalar_string(node: Any) -> str | None:
+    """The value of a 0-d (or length-1) string dataset, else None."""
+    if not is_array(node) or not is_string_dtype(node.dtype) or node.size != 1:
+        return None
+    value = node[()]
+    if isinstance(value, np.ndarray):
+        value = value.reshape(-1)[0]
+    return decode_obs_value(value)
+
+
+def summarize_offsets(node: Any) -> dict[str, Any]:
+    """dtype, length, first and last value and monotonicity of an offsets array."""
+    out: dict[str, Any] = {"ndim": int(node.ndim), "dtype": str(node.dtype), "length": int(node.shape[0]) if node.ndim else 0}
+    if node.ndim != 1 or node.dtype.kind not in "iu" or node.shape[0] == 0:
+        return out
+    values = np.asarray(node[()], dtype=np.int64)
+    out.update({"first": int(values[0]), "last": int(values[-1]), "non_decreasing": bool(np.all(values[1:] >= values[:-1]))})
+    return out
+
+
+def offsets_valid(summary: dict[str, Any] | None, end: int) -> bool:
+    return bool(summary and summary.get("first") == 0 and summary.get("last") == end and summary.get("non_decreasing"))
+
+
+def summarize_compartment(node: Any) -> dict[str, Any]:
+    """One segmentation compartment: keys, geometry_type, segment_id, coords, offsets, rings and metadata."""
+    out: dict[str, Any] = {"is_group": is_group(node)}
+    if not is_group(node):
+        return out
+    keys = sorted(node.keys())
+    out["keys"] = keys
+    if "geometry_type" in node:
+        out["geometry_type"] = scalar_string(node["geometry_type"])
+    if "segment_id" in node and is_array(node["segment_id"]):
+        ids_node = node["segment_id"]
+        ids: dict[str, Any] = {"ndim": int(ids_node.ndim), "dtype": str(ids_node.dtype), "is_string": is_string_dtype(ids_node.dtype)}
+        if ids_node.ndim == 1:
+            values = [v if v is not None else "" for v in read_string_series(node, "segment_id")]
+            ids["length"] = len(values)
+            seen: set[str] = set()
+            duplicated: list[str] = []
+            n_duplicated = 0
+            for value in values:
+                if value in seen:
+                    n_duplicated += 1
+                    if len(duplicated) < SEGMENT_ID_EXAMPLES:
+                        duplicated.append(value)
+                seen.add(value)
+            ids.update({"n_duplicated": n_duplicated, "duplicated_examples": duplicated,
+                        "n_na": sum(1 for v in values if v.strip() == "na")})
+            out["segment_ids_list"] = values
+        out["segment_id"] = ids
+    coords = None
+    if "coords" in node and is_array(node["coords"]):
+        coords_node = node["coords"]
+        info: dict[str, Any] = {"shape": [int(s) for s in coords_node.shape], "dtype": str(coords_node.dtype)}
+        if coords_node.ndim == 2 and coords_node.shape[1] == 2 and coords_node.dtype.kind == "f":
+            coords = np.asarray(coords_node[()], dtype=np.float64)
+            info["n_nonfinite"] = int(coords.size - np.count_nonzero(np.isfinite(coords)))
+        out["coords"] = info
+    offsets = {key: summarize_offsets(node[key]) for key in SEGMENTATION_OFFSET_KEYS if key in node and is_array(node[key])}
+    out.update(offsets)
+    if "metadata" in node:
+        meta = node["metadata"]
+        meta_out: dict[str, Any] = {"is_group": is_group(meta)}
+        if is_group(meta):
+            meta_out["keys"] = sorted(meta.keys())
+            meta_out["values"] = {key: scalar_string(meta[key]) for key in meta.keys() if key in SEGMENTATION_METADATA_KEYS}
+            parameters = meta_out["values"].get("parameters")
+            if parameters is not None:
+                try:
+                    json.loads(parameters)
+                    meta_out["parameters_json"] = True
+                except ValueError:
+                    meta_out["parameters_json"] = False
+        out["metadata"] = meta_out
+    out["rings"] = summarize_rings(node, coords, out)
+    out.pop("segment_ids_list", None)
+    return out
+
+
+def summarize_rings(node: Any, coords: np.ndarray | None, summary: dict[str, Any]) -> dict[str, Any] | None:
+    """Rings with fewer than 4 vertices, rings that are not closed, and polygons whose first ring is not
+    the largest (a hole lies inside its exterior ring, so is smaller): read only when the offsets are valid."""
+    if coords is None:
+        return None
+    n_vertices = coords.shape[0]
+    ring_summary = summary.get("ring_offsets")
+    if not offsets_valid(ring_summary, n_vertices):
+        return None
+    ring_offsets = np.asarray(node["ring_offsets"][()], dtype=np.int64)
+    n_rings = len(ring_offsets) - 1
+    multi = summary.get("geometry_type") == "MultiPolygon"
+    if multi:
+        if not offsets_valid(summary.get("polygon_offsets"), n_rings):
+            return None
+        polygon_rings = np.asarray(node["polygon_offsets"][()], dtype=np.int64)
+    else:
+        polygon_rings = None
+    n_parts = len(polygon_rings) - 1 if polygon_rings is not None else n_rings
+    if not offsets_valid(summary.get("geometry_offsets"), n_parts):
+        return None
+    geometry_offsets = np.asarray(node["geometry_offsets"][()], dtype=np.int64)
+    if polygon_rings is None:
+        polygon_rings = geometry_offsets
+
+    starts, ends = ring_offsets[:-1], ring_offsets[1:]
+    sizes = ends - starts
+    short = sizes < 4
+    closed = np.zeros(n_rings, dtype=bool)
+    nonempty = sizes > 0
+    closed[nonempty] = np.all(coords[starts[nonempty]] == coords[ends[nonempty] - 1], axis=1)
+    open_rings = nonempty & ~closed
+
+    # Shoelace area of each ring from the cross products of consecutive vertices.
+    cross = coords[:-1, 0] * coords[1:, 1] - coords[1:, 0] * coords[:-1, 1] if n_vertices > 1 else np.zeros(0)
+    cumulative = np.concatenate(([0.0], np.cumsum(cross)))
+    last_pair = np.maximum(ends - 1, starts)
+    area = np.abs(cumulative[np.minimum(last_pair, len(cumulative) - 1)] - cumulative[np.minimum(starts, len(cumulative) - 1)]) / 2
+    poly_starts, poly_ends = polygon_rings[:-1], polygon_rings[1:]
+    with_holes = np.flatnonzero(poly_ends - poly_starts >= 2)
+    hole_area = area.copy()
+    hole_area[poly_starts[poly_ends > poly_starts]] = 0
+    n_bad_exterior = 0
+    bad_polygons = np.zeros(0, dtype=np.int64)
+    if with_holes.size:
+        filled = np.flatnonzero(poly_ends > poly_starts)
+        largest_hole = np.maximum.reduceat(hole_area, poly_starts[filled])
+        largest = np.zeros(len(poly_starts))
+        largest[filled] = largest_hole
+        bad = largest[with_holes] >= area[poly_starts[with_holes]]
+        bad_polygons = with_holes[bad]
+        n_bad_exterior = int(bad_polygons.size)
+
+    # Segment of each ring (or polygon), to name examples by segment_id.
+    ids = summary.get("segment_ids_list") or []
+
+    def segment_of_rings(rings: np.ndarray) -> list[str]:
+        polygons = np.searchsorted(polygon_rings, rings, side="right") - 1 if summary.get("geometry_type") == "MultiPolygon" else rings
+        segments = np.searchsorted(geometry_offsets, polygons, side="right") - 1
+        return [ids[s] if 0 <= s < len(ids) else f"segment {s}" for s in segments[:SEGMENT_ID_EXAMPLES].tolist()]
+
+    def segment_of_polygons(polygons: np.ndarray) -> list[str]:
+        segments = np.searchsorted(geometry_offsets, polygons, side="right") - 1 if multi else polygons
+        return [ids[s] if 0 <= s < len(ids) else f"segment {s}" for s in segments[:SEGMENT_ID_EXAMPLES].tolist()]
+
+    return {
+        "n_rings": int(n_rings),
+        "n_short": int(np.count_nonzero(short)),
+        "short_examples": segment_of_rings(np.flatnonzero(short)),
+        "n_open": int(np.count_nonzero(open_rings)),
+        "open_examples": segment_of_rings(np.flatnonzero(open_rings)),
+        "n_exterior_not_largest": n_bad_exterior,
+        "exterior_examples": segment_of_polygons(bad_polygons),
+    }
+
+
+def summarize_segmentations(f: Any, spatial_root: str) -> dict[str, Any] | None:
+    """Per library with a segmentation entry: its compartments (or is_group false), each summarised."""
+    if spatial_root not in f or not is_group(f[spatial_root]):
+        return None
+    out: dict[str, Any] = {}
+    for library_id, node in group_items(f[spatial_root]):
+        if not is_group(node) or "segmentation" not in node:
+            continue
+        segmentation = node["segmentation"]
+        if not is_group(segmentation):
+            out[library_id] = {"is_group": False}
+            continue
+        out[library_id] = {
+            "is_group": True,
+            "compartments": {name: summarize_compartment(child) for name, child in group_items(segmentation)},
+        }
+    return out or None
+
+
 def summarize_segment_ids(
     f: h5py.File, spatial_root: str, obs_series: dict[str, list[str | None]]
 ) -> dict[str, Any] | None:
@@ -1279,6 +1461,9 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
     spatial = build_nested_extension(f, "uns/spatial", include_groups=True)
     if spatial:
         extensions["spatial"] = spatial
+        segmentation = summarize_segmentations(f, "uns/spatial")
+        if segmentation:
+            spatial["segmentation"] = segmentation
     segment_ids = summarize_segment_ids(f, "uns/spatial", obs_series)
     perturb = build_nested_extension(f, "uns/genetic_perturbations")
     if perturb:
@@ -1568,6 +1753,9 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
         spatial_ext = build_nested_extension(f, "attrs/spatial", include_groups=True)
         if spatial_ext:
             extensions["spatial"] = spatial_ext
+            segmentation = summarize_segmentations(f, "attrs/spatial")
+            if segmentation:
+                spatial_ext["segmentation"] = segmentation
         segment_ids = summarize_segment_ids(f, "attrs/spatial", obs_series)
         perturb_ext = build_nested_extension(f, "attrs/genetic_perturbations")
         if perturb_ext:
@@ -1875,6 +2063,79 @@ def run_matrix_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(matrices["X"]["raw_counts"] and not matrices["layers/dense"]["raw_counts"], "X is the raw matrix without raw.X")
 
 
+def run_segmentation_self_tests(tmp: Path, assert_true: Any) -> None:
+    """Segmentation summaries: a valid Polygon and MultiPolygon layout, and each broken rule."""
+
+    def h5_string(group: Any, key: str, value: Any) -> None:
+        group.create_dataset(key, data=np.array(value, dtype=object), dtype=h5py.string_dtype())
+
+    square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+    hole = [[2, 2], [4, 2], [4, 4], [2, 2]]
+    small = [[20, 20], [21, 20], [21, 21], [20, 20]]
+
+    def write(group: Any, geometry_type: str, rings: list, offsets: dict, ids: list, metadata: dict | None) -> None:
+        h5_string(group, "geometry_type", geometry_type)
+        h5_string(group, "segment_id", ids)
+        group.create_dataset("coords", data=np.array([v for ring in rings for v in ring], dtype=np.float32))
+        ring_offsets = np.concatenate(([0], np.cumsum([len(r) for r in rings])))
+        group.create_dataset("ring_offsets", data=ring_offsets.astype(np.int32))
+        for key, values in offsets.items():
+            group.create_dataset(key, data=np.array(values, dtype=np.int64))
+        if metadata is not None:
+            meta = group.create_group("metadata")
+            for key, value in metadata.items():
+                h5_string(meta, key, value)
+
+    path = tmp / "segmentation.h5"
+    meta = {"method": "Cellpose", "software": "cellpose", "software_version": "3.1.1", "parameters": '{"diameter": 30}'}
+    with h5py.File(path, "w") as h:
+        lib = h.create_group("uns/spatial/lib1/segmentation")
+        # Polygon: cell a with a hole, cell b without.
+        write(lib.create_group("cell"), "Polygon", [square, hole, small], {"geometry_offsets": [0, 2, 3]}, ["a", "b"], meta)
+        # MultiPolygon: segment a = two polygons (square, small), segment b = square with a hole bigger than it.
+        big_hole = [[-5, -5], [50, -5], [50, 50], [-5, -5]]
+        write(lib.create_group("nucleus"), "MultiPolygon", [square, small, square, big_hole],
+              {"polygon_offsets": [0, 1, 2, 4], "geometry_offsets": [0, 2, 3]}, ["a", "b"], meta)
+        # Open ring, short ring, duplicated and "na" segment ids, a non-finite vertex, no metadata method.
+        write(lib.create_group("membrane"), "Polygon", [square[:-1] + [[0, 1]], [[0, 0], [1, 1], [0, 0]], square],
+              {"geometry_offsets": [0, 1, 2, 3]}, ["a", "a", "na"], {"software": "x", "parameters": "{bad"})
+        h["uns/spatial/lib1/segmentation/membrane/coords"][0, 0] = np.nan
+        # Offsets that are not half-open ranges ending at the array length.
+        write(lib.create_group("cytoplasm"), "Polygon", [square], {"geometry_offsets": [0, 2]}, ["a"], meta)
+        del lib["cytoplasm/ring_offsets"]
+        lib["cytoplasm"].create_dataset("ring_offsets", data=np.array([1, 5], dtype=np.int32))
+        h.create_group("uns/spatial/lib1/segmentation/organelle")
+        h.create_dataset("uns/spatial/lib2/segmentation", data=np.zeros(2))
+    with h5py.File(path, "r") as h:
+        summary = summarize_segmentations(h, "uns/spatial")
+    cell = summary["lib1"]["compartments"]["cell"]
+    assert_true(cell["geometry_type"] == "Polygon" and cell["keys"] == sorted(
+        ["coords", "geometry_offsets", "geometry_type", "metadata", "ring_offsets", "segment_id"]), "segmentation keys")
+    assert_true(cell["coords"] == {"shape": [13, 2], "dtype": "float32", "n_nonfinite": 0}, "segmentation coords")
+    assert_true(cell["ring_offsets"] == {"ndim": 1, "dtype": "int32", "length": 4, "first": 0, "last": 13, "non_decreasing": True},
+                "segmentation ring offsets")
+    assert_true(cell["segment_id"]["length"] == 2 and cell["segment_id"]["n_duplicated"] == 0 and cell["segment_id"]["is_string"],
+                "segmentation segment ids")
+    assert_true(cell["rings"] == {"n_rings": 3, "n_short": 0, "short_examples": [], "n_open": 0, "open_examples": [],
+                                  "n_exterior_not_largest": 0, "exterior_examples": []}, "valid Polygon rings")
+    assert_true(cell["metadata"]["values"]["method"] == "Cellpose" and cell["metadata"]["parameters_json"], "segmentation metadata")
+    nucleus = summary["lib1"]["compartments"]["nucleus"]
+    assert_true(nucleus["rings"]["n_exterior_not_largest"] == 1 and nucleus["rings"]["exterior_examples"] == ["b"],
+                "MultiPolygon hole larger than its exterior ring")
+    assert_true(nucleus["rings"]["n_open"] == 0 and nucleus["polygon_offsets"]["last"] == 4, "MultiPolygon offsets")
+    membrane = summary["lib1"]["compartments"]["membrane"]
+    assert_true(membrane["rings"]["n_open"] == 1 and membrane["rings"]["open_examples"] == ["a"], "open ring")
+    assert_true(membrane["rings"]["n_short"] == 1 and membrane["rings"]["short_examples"] == ["a"], "ring with 3 vertices")
+    assert_true(membrane["segment_id"]["n_duplicated"] == 1 and membrane["segment_id"]["n_na"] == 1, "duplicated and na segment ids")
+    assert_true(membrane["coords"]["n_nonfinite"] == 1, "non-finite coordinates")
+    assert_true("method" not in membrane["metadata"]["values"] and membrane["metadata"]["parameters_json"] is False,
+                "metadata without method, parameters not JSON")
+    cytoplasm = summary["lib1"]["compartments"]["cytoplasm"]
+    assert_true(cytoplasm["ring_offsets"]["first"] == 1 and cytoplasm["rings"] is None, "invalid offsets: rings not read")
+    assert_true(summary["lib1"]["compartments"]["organelle"]["keys"] == [], "empty compartment")
+    assert_true(summary["lib2"] == {"is_group": False}, "segmentation that is not a dict")
+
+
 def run_self_tests(fixture_path: Path | None = None) -> None:
     print("Running scfair_loom_h5ad_extract_parser self-tests...")
     errors: list[str] = []
@@ -2075,6 +2336,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         run_zarr_self_tests(Path(tmp), assert_true)
         run_h5mu_self_tests(Path(tmp), assert_true)
         run_matrix_self_tests(Path(tmp), assert_true)
+        run_segmentation_self_tests(Path(tmp), assert_true)
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

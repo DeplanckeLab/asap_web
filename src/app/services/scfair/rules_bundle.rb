@@ -655,11 +655,27 @@ module Scfair
         },
         scalefactors: symbolize_spatial_section(raw[:scalefactors]),
         obs: spatial_extension_obs_rules,
+        segmentation: spatial_segmentation_rules(raw[:segmentation] || {}),
         raw_matrix_rows: {
           default: raw_rows[:default].to_i,
           by_assay: raw_rows.except(:default).each_with_object({}) { |(assay, rows), out| out[assay.to_s] = rows.to_i }
         },
         display: spatial_extension_display_rules
+      }.freeze
+    end
+
+    def spatial_segmentation_rules(raw)
+      list = ->(key) { Array(raw[key]).map(&:to_s).freeze }
+      {
+        compartments: list.call(:compartments),
+        geometry_types: list.call(:geometry_types),
+        required_keys: list.call(:required_keys),
+        multipolygon_key: (raw[:multipolygon_key] || 'polygon_offsets').to_s,
+        coords_dtypes: list.call(:coords_dtypes),
+        offsets_dtypes: list.call(:offsets_dtypes),
+        min_ring_vertices: (raw[:min_ring_vertices] || 4).to_i,
+        metadata_required_keys: list.call(:metadata_required_keys),
+        metadata_optional_keys: list.call(:metadata_optional_keys)
       }.freeze
     end
 

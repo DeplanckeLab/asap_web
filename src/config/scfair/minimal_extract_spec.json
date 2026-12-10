@@ -95,6 +95,8 @@
             "obs_column_names": "string[] — stored modality obs columns",
             "uns_keys": "string[] — modality uns keys",
             "uns": "object — scalar modality uns values, as the top-level uns section",
+            "uns_entries": "object — modality {column}_colors keys only: kind, size and values, as file_inventory.uns.entries",
+            "obs_category_counts": "object — category count of the modality obs column of each modality {column}_colors key, as file_inventory.obs.category_counts",
             "obsm": "object — modality obsm array metadata, as the top-level obsm section",
             "matrix": "object — modality X dimensions, as file_inventory.matrix",
             "var": "object — atac only: {column_names, columns, index} as file_inventory.var.column_names and the var section",

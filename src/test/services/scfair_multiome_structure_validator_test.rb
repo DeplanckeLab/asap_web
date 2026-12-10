@@ -144,17 +144,69 @@ class ScfairMultiomeStructureValidatorTest < TestBaseWithoutFixtures
     doc = extract(
       uns_keys: %w[title X_approximate_distribution],
       modality: {
-        'atac' => atac_modality('uns_keys' => %w[citation leiden_colors rank_genes_groups]),
+        'atac' => atac_modality('uns_keys' => %w[batch_condition citation rank_genes_groups]),
         'rna' => rna_modality('uns' => { 'X_approximate_distribution' => { 'type' => 'string', 'value' => 'poisson' } })
       }
     )
     errors = validate(doc)[:errors]
     assert_match(/X_approximate_distribution MUST NOT be present in the global uns/, errors.find { |e| e[:field] == 'h5mu.uns.global' }[:message])
     atac = errors.find { |e| e[:field] == 'h5mu.uns.atac' }[:message]
-    assert_match(/citation, leiden_colors/, atac)
+    assert_match(/batch_condition, citation/, atac)
     refute_match(/rank_genes_groups/, atac)
     assert_match(/MUST be one of count, normal \(found: poisson\)/,
                  errors.find { |e| e[:field] == 'h5mu.uns.rna.X_approximate_distribution' }[:message])
+  end
+
+  # Maintainer decision 8: {column}_colors sits in the uns of the object whose obs holds the column.
+  def colors_entry(values)
+    { 'kind' => 'array', 'size' => values.size, 'shape' => [values.size], 'dtype' => 'object', 'values' => values }
+  end
+
+  def colors_modality(uns_keys, entries: nil, counts: {})
+    entries ||= uns_keys.to_h { |key| [key, colors_entry(%w[red blue])] }
+    atac_modality('obs_column_names' => %w[tss_enrichment peak_cluster], 'uns_keys' => uns_keys,
+                  'uns_entries' => entries, 'obs_category_counts' => counts)
+  end
+
+  test '{column}_colors of a modality obs column sits in that modality uns' do
+    counts = { 'peak_cluster' => { 'n_categories' => 2, 'categorical' => true } }
+    doc = extract(modality: { 'atac' => colors_modality(%w[peak_cluster_colors], counts: counts), 'rna' => rna_modality })
+    result = validate(doc)
+
+    assert_empty result[:errors], result[:errors].inspect
+    assert_empty result[:warnings].select { |e| e[:field].start_with?('h5mu.uns') }
+    entry = result[:valid_checks].find { |e| e[:field] == 'h5mu.uns.atac.colors' }
+    assert_equal 'passed', entry[:status]
+    assert_equal "1 {column}_colors key(s) in mod['atac'].uns color columns of mod['atac'].obs", entry[:message]
+    assert_equal 'passed', result[:valid_checks].find { |e| e[:field] == 'h5mu.uns.atac' }[:status]
+  end
+
+  test '{column}_colors of a global obs column, or of no modality obs column, is not allowed in a modality uns' do
+    doc = extract(modality: { 'atac' => colors_modality(%w[assay_ontology_term_id_colors leiden_colors]), 'rna' => rna_modality })
+    messages = validate(doc)[:errors].select { |e| e[:field] == 'h5mu.uns.atac.colors' }.map { |e| e[:message] }
+
+    assert_equal [
+      "mod['atac'].uns['assay_ontology_term_id_colors']: assay_ontology_term_id is a global obs column, so " \
+      'assay_ontology_term_id_colors MUST be stored in the global uns',
+      "mod['atac'].uns['leiden_colors']: leiden is not a column of mod['atac'].obs; {column}_colors MUST be stored in the uns " \
+      'of the object whose obs holds the column'
+    ], messages
+  end
+
+  test 'a modality {column}_colors follows the core value rules' do
+    counts = { 'peak_cluster' => { 'n_categories' => 3, 'categorical' => true } }
+    entries = { 'peak_cluster_colors' => colors_entry(%w[red #0000ff]) }
+    doc = extract(modality: { 'atac' => colors_modality(%w[peak_cluster_colors], entries: entries, counts: counts), 'rna' => rna_modality })
+    message = validate(doc)[:errors].find { |e| e[:field] == 'h5mu.uns.atac.colors' }[:message]
+
+    assert_equal "mod['atac'].uns: peak_cluster_colors: 2 colors for 3 categories of peak_cluster (needs at least one per category); " \
+                 'peak_cluster_colors: all colors MUST use the same color model (CSS4 names or hex)', message
+
+    old = atac_modality('obs_column_names' => %w[peak_cluster], 'uns_keys' => %w[peak_cluster_colors])
+    result = validate(extract(modality: { 'atac' => old, 'rna' => rna_modality }))
+    assert_empty result[:errors].select { |e| e[:field].start_with?('h5mu.uns') }
+    assert_equal ["Not verified: the values of peak_cluster_colors in mod['atac'].uns were not extracted; re-run the check to verify them"],
+                 result[:warnings].select { |e| e[:field] == 'h5mu.uns.atac.colors' }.map { |e| e[:message] }
   end
 
   test 'single-modality embeddings follow the obsm rules' do

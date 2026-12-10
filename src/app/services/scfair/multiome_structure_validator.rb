@@ -7,7 +7,8 @@ module Scfair
   # - the scope: every assay_ontology_term_id is a paired assay (else the .h5mu format does not apply);
   # - the MuData container and exactly the two modalities "rna" and "atac", each an AnnData object;
   # - mod obs indexes identical to the global obs index, and no core obs column in mod[...].obs;
-  # - every core uns key in the global uns only, X_approximate_distribution in mod[...].uns only;
+  # - every core uns key in the global uns only, X_approximate_distribution in mod[...].uns only, and
+  #   {column}_colors in the uns of the object whose obs holds the column (maintainer decision 8);
   # - single-modality embeddings in mod[...].obsm follow the core obsm rules;
   # - mod['atac'].var and raw.var follow the atac var rules (the var validators, run on the atac var).
   class MultiomeStructureValidator
@@ -160,8 +161,9 @@ module Scfair
       @core_uns_keys ||= (Rules.required_uns_fields + @rules[:core_uns_keys]).uniq
     end
 
-    # Every core uns key (required or optional) in the global uns and not in mod[...].uns; the one exception,
-    # X_approximate_distribution, in mod[...].uns and not in the global uns.
+    # Every core uns key (required or optional) in the global uns and not in mod[...].uns; the exceptions:
+    # X_approximate_distribution, in mod[...].uns and not in the global uns, and {column}_colors for a column of
+    # mod[m].obs that is not a global obs column, in mod[m].uns (a global one is the core rule's).
     def validate_uns
       global_keys = Array(@extract.dig('file_inventory', 'uns', 'top_level_keys')).map(&:to_s)
       modality_keys = @rules[:modality_uns_keys]
@@ -174,13 +176,73 @@ module Scfair
 
       present_modalities.each do |name|
         keys = Array(modality(name)['uns_keys']).map(&:to_s)
-        core = keys.select { |key| core_uns_key?(key) }
+        column_keys, other_keys = keys.partition { |key| modality_column_key?(key) }
+        core = other_keys.select { |key| core_uns_key?(key) }
         if core.any?
           record("h5mu.uns.#{name}", 'failed', message('uns_modality_failed', modality: name, keys: examples(core)))
         else
           record("h5mu.uns.#{name}", 'passed', message('uns_modality_passed', modality: name))
         end
+        validate_modality_colors(name, column_keys)
         validate_approximate_distribution(name)
+      end
+    end
+
+    def modality_column_key?(key)
+      @rules[:modality_column_key_suffixes].any? { |suffix| key.end_with?(suffix) && key.size > suffix.size }
+    end
+
+    def column_of(key)
+      suffix = @rules[:modality_column_key_suffixes].find { |candidate| key.end_with?(candidate) }
+      key.delete_suffix(suffix)
+    end
+
+    def global_obs_columns
+      @global_obs_columns ||= Array(@extract.dig('file_inventory', 'obs', 'column_names')).map(&:to_s)
+    end
+
+    # mod[m].uns['{column}_colors']: column MUST be a column of mod[m].obs and not a global obs column; the
+    # placed keys then follow the core {column}_colors value rules (UnsOptionalKeysValidator on the modality).
+    def validate_modality_colors(name, keys)
+      return if keys.empty?
+
+      field = "h5mu.uns.#{name}.colors"
+      mod_columns = Array(modality(name)['obs_column_names']).map(&:to_s)
+      placed = []
+      keys.each do |key|
+        column = column_of(key)
+        if global_obs_columns.include?(column)
+          record(field, 'failed', message('colors_global_column', modality: name, key: key, column: column))
+        elsif !mod_columns.include?(column)
+          record(field, 'failed', message('colors_unknown_column', modality: name, key: key, column: column))
+        else
+          placed << key
+        end
+      end
+      return if placed.empty?
+
+      validate_modality_color_values(name, field, placed, mod_columns)
+    end
+
+    def validate_modality_color_values(name, field, keys, mod_columns)
+      block = modality(name)
+      entries = block['uns_entries']
+      unless entries.is_a?(Hash)
+        record(field, 'warning', message('colors_not_verified', modality: name, keys: examples(keys)))
+        return
+      end
+
+      inventory = {
+        'uns' => { 'top_level_keys' => keys, 'entries' => entries.slice(*keys) },
+        'obs' => { 'column_names' => mod_columns, 'category_counts' => block['obs_category_counts'] || {} }
+      }
+      field_values = FieldValuesFromExtract.call({ 'file_inventory' => inventory }, format: FORMAT)
+      result = UnsOptionalKeysValidator.new(field_values: field_values, format: FORMAT).call
+      failed = result[:errors].select { |entry| entry[:field].to_s.end_with?('.colors', '.non_empty') }
+      if failed.any?
+        failed.each { |entry| record(field, 'failed', message('colors_value_failed', modality: name, issues: entry[:message])) }
+      else
+        record(field, 'passed', message('colors_passed', modality: name, count: keys.size))
       end
     end
 

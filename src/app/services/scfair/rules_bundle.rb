@@ -736,7 +736,8 @@ module Scfair
         atac_modality: (raw[:atac_modality] || 'atac').to_s,
         core_uns_keys: Array(raw[:core_uns_keys]).map(&:to_s).freeze,
         core_uns_key_suffixes: Array(raw[:core_uns_key_suffixes]).map(&:to_s).freeze,
-        modality_uns_keys: Array(raw[:modality_uns_keys]).map(&:to_s).freeze
+        modality_uns_keys: Array(raw[:modality_uns_keys]).map(&:to_s).freeze,
+        modality_column_key_suffixes: Array(raw[:modality_column_key_suffixes]).map(&:to_s).freeze
       }.freeze
     end
 

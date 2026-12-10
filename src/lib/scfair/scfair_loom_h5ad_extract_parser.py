@@ -1570,7 +1570,9 @@ def read_obsm_metas(group: Any) -> dict[str, Any]:
 
 def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) -> dict[str, Any]:
     """One modality of a .h5mu file: obs index against the global one, obs columns, uns keys (and scalar
-    values), obsm embeddings, X dimensions; with_var adds var (columns, index) and raw as for an .h5ad."""
+    values), obsm embeddings, X dimensions; with_var adds var (columns, index) and raw as for an .h5ad.
+    {column}_colors keys of the modality uns get their entry (kind, size, values) and their column its
+    category count, as the global ones (schema_multiome.md: colors of a modality obs column)."""
     out: dict[str, Any] = {"encoding_type": decode_attr(mod.attrs.get("encoding-type"))}
     obs = mod["obs"] if "obs" in mod and is_group(mod["obs"]) else None
     index = resolve_var_index_series(obs) if obs is not None else None
@@ -1580,6 +1582,16 @@ def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) 
     uns = mod["uns"] if "uns" in mod and is_group(mod["uns"]) else None
     out["uns_keys"] = list_group_columns(uns) if uns is not None else []
     out["uns"] = read_uns_scalars(uns) if uns is not None else {}
+    color_keys = [key for key in out["uns_keys"] if key.endswith(COLORS_SUFFIX) and len(key) > len(COLORS_SUFFIX)]
+    entries = describe_uns_entries(uns) if uns is not None and color_keys else {}
+    out["uns_entries"] = {key: entries[key] for key in color_keys if key in entries}
+    color_series = {}
+    if obs is not None:
+        for key in color_keys:
+            column = key[: -len(COLORS_SUFFIX)]
+            if column in obs and not is_group(obs[column]):
+                color_series[column] = read_string_series(obs, column)
+    out["obs_category_counts"] = build_obs_category_counts(obs, color_series, color_keys)
     out["obsm"] = read_obsm_metas(mod["obsm"]) if "obsm" in mod and is_group(mod["obsm"]) else {}
     out["matrix"] = read_matrix_dims_h5ad(mod)
     if with_var:
@@ -1977,6 +1989,15 @@ def run_h5mu_self_tests(tmp: Path, assert_true: Any) -> None:
         h5_strings(h["mod/atac/var"], "_index", ["1:100-200", "1:300-450"])
         h5_strings(h["mod/atac/uns"], "X_approximate_distribution", "count")
         h["mod/atac/obs/_index"][1] = "other"
+        # Colors of a modality obs column: a categorical column (unused category counted) and a string column.
+        peaks = h["mod/atac/obs"].create_group("peak_cluster")
+        peaks.attrs["encoding-type"] = "categorical"
+        h5_strings(peaks, "categories", ["p1", "p2", "p3"])
+        peaks.create_dataset("codes", data=np.array([0, 1, 1], dtype=np.int8))
+        h5_strings(h["mod/atac/obs"], "batch", ["b1", "b2", "b1"])
+        h["mod/atac/obs"].attrs["column-order"] = list(h["mod/atac/obs"].attrs["column-order"]) + ["peak_cluster", "batch"]
+        h5_strings(h["mod/atac/uns"], "peak_cluster_colors", ["red", "blue"])
+        h5_strings(h["mod/atac/uns"], "batch_colors", ["#ff0000", "#0000ff"])
         obs = h.create_group("obs")
         obs.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": ["donor_id"]})
         h5_strings(obs, "_index", ["c1", "c2", "c3"])
@@ -1992,6 +2013,16 @@ def run_h5mu_self_tests(tmp: Path, assert_true: Any) -> None:
                 "modality obs index compared with the global one")
     assert_true(multiome["modality"]["rna"]["obs_column_names"] == ["assay_ontology_term_id", "donor_id"], "modality obs columns")
     assert_true(multiome["modality"]["atac"]["uns"]["X_approximate_distribution"]["value"] == "count", "modality uns values")
+    atac = multiome["modality"]["atac"]
+    assert_true(atac["uns_entries"] == {
+        "batch_colors": {"kind": "array", "size": 2, "shape": [2], "dtype": "object", "values": ["#ff0000", "#0000ff"]},
+        "peak_cluster_colors": {"kind": "array", "size": 2, "shape": [2], "dtype": "object", "values": ["red", "blue"]}},
+        f"modality {{column}}_colors entries: {atac['uns_entries']}")
+    assert_true(atac["obs_category_counts"] == {"peak_cluster": {"n_categories": 3, "categorical": True},
+                                                "batch": {"n_categories": 2, "categorical": False}},
+                f"modality colors category counts: {atac['obs_category_counts']}")
+    assert_true(multiome["modality"]["rna"]["uns_entries"] == {} and multiome["modality"]["rna"]["obs_category_counts"] == {},
+                "no modality colors")
     assert_true(multiome["modality"]["atac"]["var"]["index"]["per_feature_values"] == ["1:100-200", "1:300-450"], "atac var index")
     assert_true("var" not in multiome["modality"]["rna"], "rna var is the extract var")
     assert_true(ex["var"]["index"]["per_feature_values"] == ["ENSG00000000001", "ENSG00000000002"], "extract var from mod['rna']")

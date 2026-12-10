@@ -989,6 +989,9 @@ multiome_extension:
   core_uns_key_suffixes: [_colors]
   # The one exception: MUST be in mod['rna'].uns and/or mod['atac'].uns, MUST NOT be in the global uns.
   modality_uns_keys: [X_approximate_distribution]
+  # {column}_colors sits in the uns of the object whose obs holds the column: the global uns for a global obs
+  # column (core rule), mod[m].uns for a column present only in mod[m].obs (with the core value rules).
+  modality_column_key_suffixes: [_colors]
 
 # Per-field ontology semantic constraints (roots, forbidden branches, allowed_exact).
 # Drives ontology.semantics.* checks; complements ontology_fields prefixes/format.
@@ -2481,8 +2484,11 @@ checks:
     - 'MuData file (root encoding-type "MuData") with exactly the modalities "rna" and "atac", each an AnnData object'
     - 'The obs index of mod[''rna''] and mod[''atac''] is identical to the global obs index (same values, same order)'
     - 'The core obs columns are in the global obs (obs.required_presence) and not in mod[...].obs'
-    - 'Every core uns key (required or optional, {column}_colors included) is in the global uns and not in
-      mod[...].uns; X_approximate_distribution is in mod[...].uns only (count or normal)'
+    - 'Every core uns key (required or optional) is in the global uns and not in mod[...].uns;
+      X_approximate_distribution is in mod[...].uns only (count or normal)'
+    - '{column}_colors is in the uns of the object whose obs holds the column: the global uns for a global
+      obs column, mod[...].uns for a column present only in that modality obs (with the core {column}_colors
+      value rules)'
     - 'Embeddings: the core obsm rules apply to the global obsm and to mod[...].obsm; default_embedding names
       a global obsm key; the boolean modality masks MuData writes in the global obsm are not embeddings'
     - 'mod[''rna''].var follows the core gene var rules (var.required, var.index, var.cross_field);
@@ -2506,6 +2512,11 @@ checks:
       uns_global_failed: '%{keys} MUST NOT be present in the global uns: store it in mod[''rna''].uns and/or mod[''atac''].uns, for the modality whose X it describes'
       uns_modality_passed: 'No core uns key in mod[''%{modality}''].uns'
       uns_modality_failed: 'Core uns keys MUST be stored in the global uns and MUST NOT be present in mod[''%{modality}''].uns: %{keys}'
+      colors_passed: '%{count} {column}_colors key(s) in mod[''%{modality}''].uns color columns of mod[''%{modality}''].obs'
+      colors_global_column: 'mod[''%{modality}''].uns[''%{key}'']: %{column} is a global obs column, so %{key} MUST be stored in the global uns'
+      colors_unknown_column: 'mod[''%{modality}''].uns[''%{key}'']: %{column} is not a column of mod[''%{modality}''].obs; {column}_colors MUST be stored in the uns of the object whose obs holds the column'
+      colors_value_failed: 'mod[''%{modality}''].uns: %{issues}'
+      colors_not_verified: 'Not verified: the values of %{keys} in mod[''%{modality}''].uns were not extracted; re-run the check to verify them'
       approximate_distribution_failed: 'mod[''%{modality}''].uns[''%{key}''] MUST be one of %{values} (found: %{found})'
       embeddings_passed: '%{count} embedding(s) in mod[''%{modality}''].obsm follow the obsm rules'
   h5ad.embeddings:

@@ -1,6 +1,11 @@
 # frozen_string_literal: true
 
 module Scfair
+  # Image arrays under uns/spatial libraries and the obsm['spatial'] embedding, per assay family
+  # (schema_spatial.md): Visium spot-based hires 2000 px (4000 px for CytAssist 11mm); other spatial
+  # assays hires SHOULD NOT exceed 6000 px (warning); obsm['spatial'] REQUIRED for other spatial
+  # assays and, when is_single is true, for Visium spot-based and bead-based ones, and MUST NOT be
+  # present for a non-spatial assay.
   class SpatialAssetsValidator
     def initialize(field_values:, format:, resolver: nil, structure: nil)
       @field_values = field_values || {}
@@ -13,35 +18,45 @@ module Scfair
 
     def call
       errors = []
+      warnings = []
       valid_checks = []
 
-      spatial_assay = SpatialAssayHelper.any_spatial_assay?(@field_values, @format, resolver: @resolver)
-      visium = SpatialAssayHelper.any_visium_assay?(@field_values, @format, resolver: @resolver)
+      family = SpatialAssayHelper.dataset_spatial_family(@field_values, @format, resolver: @resolver)
       is_single = @structure[:is_single]
 
-      unless spatial_assay
+      unless family
+        validate_obsm_spatial(errors, nil, is_single)
         return {
           errors: errors,
+          warnings: warnings,
           valid_checks: [{
             field: 'extension.spatial.assets',
-            status: 'skipped',
-            message: 'No spatial assay detected for asset checks'
+            status: errors.empty? ? 'skipped' : 'failed',
+            message: errors.empty? ? 'No spatial assay detected for asset checks' : 'Spatial image and embedding checks failed'
           }],
           structure: @structure
         }
       end
 
-      if visium && is_single
+      if family == SpatialAssayHelper::VISIUM_SPOT_BASED && is_single
         validate_visium_images(errors)
+      elsif family == SpatialAssayHelper::OTHER_SPATIAL
+        validate_other_spatial_images(errors, warnings)
       end
 
-      validate_obsm_spatial(errors, spatial_assay, is_single)
+      validate_obsm_spatial(errors, family, is_single)
 
       status = errors.empty? ? 'passed' : 'failed'
       message = errors.empty? ? 'Spatial image and embedding checks passed' : 'Spatial image and embedding checks failed'
       valid_checks << { field: 'extension.spatial.assets', status: status, message: message }
 
-      { errors: errors, valid_checks: valid_checks, structure: @structure }
+      { errors: errors, warnings: warnings, valid_checks: valid_checks, structure: @structure }
+    end
+
+    # Errors for a dataset whose assay is not spatial: obsm['spatial'] MUST NOT be present.
+    def self.non_spatial_errors(field_values:, format:)
+      validator = new(field_values: field_values, format: format, structure: { is_single: nil, library_ids: [] })
+      [].tap { |errors| validator.send(:validate_obsm_spatial, errors, nil, nil) }
     end
 
     private
@@ -64,7 +79,22 @@ module Scfair
       end
     end
 
-    def validate_image_array(errors, path, image_key, image_rules, required:)
+    # Other spatial assays: hires and fullres are OPTIONAL, with the same array rules as Visium.
+    def validate_other_spatial_images(errors, warnings)
+      image_rules = @rules.dig(:images, :array) || {}
+      @structure[:library_ids].each do |library_id|
+        @rules.dig(:images, :allowed_keys).each do |image_key|
+          path = "#{@spatial_prefix}#{library_id}/images/#{image_key}"
+          next unless SpatialArrayMetadata.read(@field_values, path)[:present]
+
+          validate_image_array(errors, path, image_key, image_rules, required: false, hires_warnings: warnings)
+        end
+      end
+    end
+
+    # hires_warnings: other spatial assays (largest dimension SHOULD NOT exceed a limit, reported
+    # there); otherwise the Visium spot-based exact size is enforced.
+    def validate_image_array(errors, path, image_key, image_rules, required:, hires_warnings: nil)
       meta = SpatialArrayMetadata.read(@field_values, path)
       if !meta[:present]
         return errors << missing_asset_error(path, image_key) if required
@@ -106,6 +136,8 @@ module Scfair
 
       return unless image_key == 'hires'
 
+      return validate_other_spatial_hires_size(hires_warnings, path, meta) if hires_warnings
+
       expected_max = expected_hires_max_dimension
       actual_max = meta[:shape].first(2).max
       return if expected_max.nil?
@@ -118,6 +150,17 @@ module Scfair
       end
     end
 
+    def validate_other_spatial_hires_size(warnings, path, meta)
+      limit = @rules.dig(:images, :other_spatial_hires_max_dimension).to_i
+      actual_max = meta[:shape].first(2).max
+      return unless limit.positive? && actual_max > limit
+
+      warnings << {
+        field: 'extension.spatial.images.hires',
+        message: "#{path} largest spatial dimension should not exceed #{limit} pixels for other spatial assays, got #{actual_max}"
+      }
+    end
+
     def expected_hires_max_dimension
       dims = @rules.dig(:images, :hires_max_dimension) || {}
       assay = primary_assay_term
@@ -128,12 +171,14 @@ module Scfair
       SpatialAssayHelper.assay_terms(@field_values, @format).first
     end
 
-    def validate_obsm_spatial(errors, spatial_assay, is_single)
+    def validate_obsm_spatial(errors, family, is_single)
       path = obsm_spatial_key
       meta = SpatialArrayMetadata.read(@field_values, path)
       obsm_rules = @rules[:obsm_spatial] || {}
+      required = family == SpatialAssayHelper::OTHER_SPATIAL ||
+                 (family.present? && is_single && obsm_rules[:required_when_is_single])
 
-      if spatial_assay && is_single && obsm_rules[:required_when_is_single] && !meta[:present]
+      if required && !meta[:present]
         errors << {
           field: 'extension.spatial.obsm',
           message: "Missing required spatial embedding at #{path}"
@@ -141,10 +186,10 @@ module Scfair
         return
       end
 
-      if !spatial_assay && meta[:present]
+      if family.nil? && meta[:present]
         errors << {
           field: 'extension.spatial.obsm',
-          message: "#{path} must not be present unless spatial metadata applies"
+          message: "#{path} must not be present unless the assay is a spatial assay"
         }
         return
       end

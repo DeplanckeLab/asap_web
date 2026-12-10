@@ -125,6 +125,7 @@ SCHEMA_OBS_FIELDS = [
     "array_row",
     "array_col",
     "in_tissue",
+    "spatial_library_id",
     "genetic_perturbation_id",
     "genetic_perturbation_strategy",
 ]
@@ -141,6 +142,8 @@ SCHEMA_VAR_FIELDS = [
 
 STRING_ARRAY_ENCODINGS = ("string-array", "ascii", "string", "nullable-string-array")
 MAX_NESTED_STRING_VALUES = 1000
+# obs['segment_id'] summary per spatial library (schema_spatial.md segment_id): examples kept per issue.
+SEGMENT_ID_EXAMPLES = 3
 
 
 def is_string_dtype(dtype: np.dtype) -> bool:
@@ -601,12 +604,16 @@ def read_col_embedding_meta(f: h5py.File, path: str) -> dict[str, Any] | None:
     return array_meta(data.shape, str(data.dtype), has_inf, has_nan)
 
 
-def walk_nested_extension(group: h5py.Group, prefix_parts: list[str], scalars: dict, arrays: dict) -> None:
+def walk_nested_extension(
+    group: h5py.Group, prefix_parts: list[str], scalars: dict, arrays: dict, groups: list | None = None
+) -> None:
     for key in group.keys():
         node = group[key]
         rel = "/".join(prefix_parts + [key])
         if isinstance(node, h5py.Group):
-            walk_nested_extension(node, prefix_parts + [key], scalars, arrays)
+            if groups is not None:
+                groups.append(rel)
+            walk_nested_extension(node, prefix_parts + [key], scalars, arrays, groups)
             continue
         if not isinstance(node, h5py.Dataset):
             continue
@@ -629,7 +636,9 @@ def walk_nested_extension(group: h5py.Group, prefix_parts: list[str], scalars: d
             arrays[rel] = meta
 
 
-def build_nested_extension(f: h5py.File, prefix: str) -> dict[str, Any] | None:
+def build_nested_extension(f: h5py.File, prefix: str, include_groups: bool = False) -> dict[str, Any] | None:
+    """Scalars and array metadata under prefix; with include_groups, also the relative path of
+    every nested group (uns/spatial: a library dict may be empty, since all its keys are optional)."""
     if prefix not in f:
         return None
     root = f[prefix]
@@ -637,15 +646,74 @@ def build_nested_extension(f: h5py.File, prefix: str) -> dict[str, Any] | None:
         return None
     scalars: dict[str, Any] = {}
     arrays: dict[str, Any] = {}
-    walk_nested_extension(root, [], scalars, arrays)
-    if not scalars and not arrays:
+    groups: list[str] | None = [] if include_groups else None
+    walk_nested_extension(root, [], scalars, arrays, groups)
+    if not scalars and not arrays and not groups:
         return None
     out: dict[str, Any] = {"type": "nested"}
     if scalars:
         out["scalars"] = scalars
     if arrays:
         out["arrays"] = arrays
+    if groups:
+        out["groups"] = groups
     return out
+
+
+def read_segmentation_ids(f: h5py.File, spatial_root: str) -> dict[str, set[str]]:
+    """segment_id values of every compartment, per library that has a segmentation."""
+    out: dict[str, set[str]] = {}
+    if spatial_root not in f or not isinstance(f[spatial_root], h5py.Group):
+        return out
+    for library_id, node in f[spatial_root].items():
+        if not isinstance(node, h5py.Group) or "segmentation" not in node:
+            continue
+        segmentation = node["segmentation"]
+        ids: set[str] = set()
+        if isinstance(segmentation, h5py.Group):
+            for compartment in segmentation.values():
+                if isinstance(compartment, h5py.Group):
+                    ids.update(v for v in read_string_series(compartment, "segment_id") if v is not None)
+        out[library_id] = ids
+    return out
+
+
+def summarize_segment_ids(
+    f: h5py.File, spatial_root: str, obs_series: dict[str, list[str | None]]
+) -> dict[str, Any] | None:
+    """obs['segment_id'] per obs['spatial_library_id'] value, against the segment_id arrays of that
+    library's segmentation: duplicated values (other than "na") and values that are not a segment
+    of the library (a library without segmentation allows only "na"). Uncapped counts, a few
+    examples. None unless both obs columns are present."""
+    libraries = obs_series.get("spatial_library_id")
+    segments = obs_series.get("segment_id")
+    if not libraries or not segments or len(libraries) != len(segments):
+        return None
+    known = read_segmentation_ids(f, spatial_root)
+    per_library: dict[str, dict[str, Any]] = {}
+    seen: dict[tuple[str, str], int] = {}
+    for library_raw, segment_raw in zip(libraries, segments):
+        library_id = library_raw or ""
+        segment = (segment_raw or "").strip()
+        entry = per_library.setdefault(library_id, {
+            "n_obs": 0, "n_na": 0, "n_duplicated": 0, "duplicated_examples": [],
+            "n_unknown": 0, "unknown_examples": [], "segmentation": library_id in known,
+        })
+        entry["n_obs"] += 1
+        if segment == "na":
+            entry["n_na"] += 1
+            continue
+        key = (library_id, segment)
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] == 2:
+            entry["n_duplicated"] += 1
+            if len(entry["duplicated_examples"]) < SEGMENT_ID_EXAMPLES:
+                entry["duplicated_examples"].append(segment)
+        if seen[key] == 1 and segment not in known.get(library_id, ()):
+            entry["n_unknown"] += 1
+            if len(entry["unknown_examples"]) < SEGMENT_ID_EXAMPLES:
+                entry["unknown_examples"].append(segment)
+    return {"libraries": per_library}
 
 
 def store_obs_label_pairs(
@@ -898,9 +966,10 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
                     obsm[key] = meta
 
         extensions: dict[str, Any] = {}
-        spatial = build_nested_extension(f, "uns/spatial")
+        spatial = build_nested_extension(f, "uns/spatial", include_groups=True)
         if spatial:
             extensions["spatial"] = spatial
+        segment_ids = summarize_segment_ids(f, "uns/spatial", obs_series)
         perturb = build_nested_extension(f, "uns/genetic_perturbations")
         if perturb:
             extensions["genetic_perturbations"] = perturb
@@ -934,7 +1003,11 @@ def parse_h5ad(file_path: Path) -> dict[str, Any]:
             "uns": uns,
             "paired_fields": {"obs": paired_obs, "uns": paired_uns},
             "facet_pairs": facet_pairs,
-            "obs": {"columns": obs_columns, "combinations": obs_combinations},
+            "obs": {
+                "columns": obs_columns,
+                "combinations": obs_combinations,
+                **({"segment_ids": segment_ids} if segment_ids else {}),
+            },
             "var": var_doc,
             "extensions": extensions or None,
             "obsm": obsm or None,
@@ -991,9 +1064,10 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
             col_embeddings["/col_attrs/spatial"] = spatial_emb
 
         extensions: dict[str, Any] = {}
-        spatial_ext = build_nested_extension(f, "attrs/spatial")
+        spatial_ext = build_nested_extension(f, "attrs/spatial", include_groups=True)
         if spatial_ext:
             extensions["spatial"] = spatial_ext
+        segment_ids = summarize_segment_ids(f, "attrs/spatial", obs_series)
         perturb_ext = build_nested_extension(f, "attrs/genetic_perturbations")
         if perturb_ext:
             extensions["genetic_perturbations"] = perturb_ext
@@ -1037,7 +1111,11 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
             "uns": uns,
             "paired_fields": {"obs": paired_obs, "uns": paired_uns},
             "facet_pairs": facet_pairs,
-            "obs": {"columns": obs_columns, "combinations": obs_combinations},
+            "obs": {
+                "columns": obs_columns,
+                "combinations": obs_combinations,
+                **({"segment_ids": segment_ids} if segment_ids else {}),
+            },
             "var": var_doc,
             "extensions": extensions or None,
             "obsm": None,
@@ -1218,6 +1296,41 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
             assert_true(raw["var"]["index_matches_var"] and raw["var"]["column_names"] == ["feature_is_filtered"], "raw.var described")
             assert_true(not raw["x_present"], "raw without X")
             assert_true(describe_raw(h, ["G1", "G3"])["var"]["index_matches_var"] is False, "raw index mismatch detected")
+        spatial_path = Path(tmp) / "spatial.h5ad"
+        with h5py.File(spatial_path, "w") as h:
+            sp = h.create_group("uns/spatial")
+            sp.create_dataset("is_single", data=False)
+            sp.create_dataset("coordinate_unit", data="micrometer")
+            sp.create_group("libA")
+            cell = sp.create_group("libB/segmentation/cell")
+            cell.create_dataset("segment_id", data=np.array(["s1", "s2"], dtype=object), dtype=h5py.string_dtype())
+            cell.create_group("metadata").create_dataset("method", data="Cellpose")
+        with h5py.File(spatial_path, "r") as h:
+            ext = build_nested_extension(h, "uns/spatial", include_groups=True)
+            assert_true(
+                ext["groups"] == ["libA", "libB", "libB/segmentation", "libB/segmentation/cell", "libB/segmentation/cell/metadata"],
+                "spatial extension lists nested groups (empty libraries included)",
+            )
+            assert_true("groups" not in (build_nested_extension(h, "uns/spatial") or {}), "groups only on request")
+            summary = summarize_segment_ids(h, "uns/spatial", {
+                "spatial_library_id": ["libA", "libA", "libB", "libB", "libB", "libB"],
+                "segment_id": ["na", "x1", "s1", "s1", "s3", "na"],
+            })
+            assert_true(
+                summary["libraries"]["libA"] == {
+                    "n_obs": 2, "n_na": 1, "n_duplicated": 0, "duplicated_examples": [],
+                    "n_unknown": 1, "unknown_examples": ["x1"], "segmentation": False,
+                },
+                "segment_id outside a segmented library is unknown",
+            )
+            assert_true(
+                summary["libraries"]["libB"] == {
+                    "n_obs": 4, "n_na": 1, "n_duplicated": 1, "duplicated_examples": ["s1"],
+                    "n_unknown": 1, "unknown_examples": ["s3"], "segmentation": True,
+                },
+                "segment_id duplicates and unknown values per library",
+            )
+            assert_true(summarize_segment_ids(h, "uns/spatial", {"segment_id": ["na"]}) is None, "segment summary needs both columns")
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

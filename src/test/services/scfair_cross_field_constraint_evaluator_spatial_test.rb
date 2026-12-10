@@ -1,8 +1,21 @@
 # frozen_string_literal: true
 
+require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
+require_relative 'spatial_test_helpers'
 
 class ScfairCrossFieldConstraintEvaluatorSpatialTest < TestBaseWithoutFixtures
+  include SpatialTestHelpers
+
+  def evaluate(field_values)
+    with_spatial_lineage do
+      Scfair::CrossFieldConstraintEvaluator.new(field_values: field_values, format: 'h5ad').call
+    end
+  end
+
+  def rule_check(result, field)
+    result[:valid_checks].find { |check| check[:field] == field }
+  end
   test 'CF-6 fails when spatial is_single is false and is_primary_data is true' do
     result = Scfair::CrossFieldConstraintEvaluator.new(
       field_values: {
@@ -126,5 +139,66 @@ class ScfairCrossFieldConstraintEvaluatorSpatialTest < TestBaseWithoutFixtures
 
     cf6 = result[:valid_checks].find { |check| check[:field] == 'cross-field.CF-6-spatial-primary-data' }
     assert_equal 'passed', cf6[:status]
+  end
+
+  test 'CF-5 does not apply to several assays of other spatial assays' do
+    result = evaluate('obs/assay_ontology_term_id' => %w[EFO:0920126 EFO:0008992])
+
+    assert_equal 'skipped', rule_check(result, 'cross-field.CF-5-spatial-assay-uniformity')[:status]
+  end
+
+  test 'CF-5 applies to bead-based assays, EFO:0920001 itself and Curio Seeker included' do
+    %w[EFO:0920001 EFO:0920002 EFO:NEW_BEAD].each do |bead|
+      result = evaluate('obs/assay_ontology_term_id' => [bead, 'EFO:0009899'])
+
+      assert_equal 'failed', rule_check(result, 'cross-field.CF-5-spatial-assay-uniformity')[:status], bead
+    end
+  end
+
+  test 'CF-5 does not treat Visium HD as Visium spot-based' do
+    result = evaluate('obs/assay_ontology_term_id' => %w[EFO:0920058 EFO:0009899])
+
+    assert_equal 'skipped', rule_check(result, 'cross-field.CF-5-spatial-assay-uniformity')[:status]
+  end
+
+  test 'CF-6 lets a multi-library dataset of another spatial assay be primary data' do
+    result = evaluate(
+      'obs/assay_ontology_term_id' => ['EFO:0920126'],
+      'uns/spatial/is_single' => ['False'],
+      'obs/is_primary_data' => ['True']
+    )
+
+    assert_equal 'skipped', rule_check(result, 'cross-field.CF-6-spatial-primary-data')[:status]
+  end
+
+  test 'CF-6 fails for a bead-based dataset with is_single False and primary data' do
+    result = evaluate(
+      'obs/assay_ontology_term_id' => ['EFO:0920002'],
+      'uns/spatial/is_single' => ['False'],
+      'obs/is_primary_data' => ['True']
+    )
+
+    assert_equal 'failed', rule_check(result, 'cross-field.CF-6-spatial-primary-data')[:status]
+  end
+
+  test 'CF-8 does not apply to Visium HD' do
+    result = evaluate(
+      'obs/assay_ontology_term_id' => ['EFO:0920058'],
+      'uns/spatial/is_single' => ['true'],
+      'obs/in_tissue' => ['0'],
+      'obs/cell_type_ontology_term_id' => ['CL:0000540']
+    )
+
+    assert_equal 'skipped', rule_check(result, 'cross-field.CF-8-visium-in-tissue')[:status]
+  end
+
+  test 'CF-9 requires uns spatial for every spatial assay family' do
+    %w[EFO:0920126 EFO:0008992 EFO:0920058 EFO:0920125 EFO:0920002].each do |assay|
+      present = evaluate('obs/assay_ontology_term_id' => [assay], 'uns/spatial/is_single' => ['true'])
+      missing = evaluate('obs/assay_ontology_term_id' => [assay])
+
+      assert_equal 'passed', rule_check(present, 'cross-field.CF-9-spatial-metadata-presence')[:status], assay
+      assert_equal 'failed', rule_check(missing, 'cross-field.CF-9-spatial-metadata-presence')[:status], assay
+    end
   end
 end

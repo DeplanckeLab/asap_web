@@ -64,4 +64,66 @@ class ScfairSpatialAssetsValidatorTest < TestBaseWithoutFixtures
 
     assert_empty result[:errors]
   end
+
+  def validate_assets(field_values)
+    Scfair::SpatialAssetsValidator.new(field_values: field_values, format: 'h5ad', resolver: spatial_lineage_resolver).call
+  end
+
+  def without_obsm(fields)
+    fields.reject { |key, _| key.start_with?('obsm/spatial') }
+  end
+
+  test 'requires obsm spatial for other spatial assays whatever is_single' do
+    result = validate_assets(without_obsm(other_spatial_field_values(libraries: %w[lib1 lib2])))
+
+    assert result[:errors].any? { |entry| entry[:field] == 'extension.spatial.obsm' }
+  end
+
+  test 'obsm spatial is optional for Visium spot-based and bead-based assays when is_single is false' do
+    visium = without_obsm(visium_spatial_field_values(format: 'h5ad', is_single: 'false'))
+    bead = { 'obs/assay_ontology_term_id' => ['EFO:0920002'], 'uns/spatial/is_single' => ['false'] }
+    bead_single = bead.merge('uns/spatial/is_single' => ['true'])
+
+    assert_empty validate_assets(visium)[:errors]
+    assert_empty validate_assets(bead)[:errors]
+    assert validate_assets(bead_single)[:errors].any? { |entry| entry[:field] == 'extension.spatial.obsm' }
+  end
+
+  test 'rejects obsm spatial for a non-spatial assay' do
+    fields = other_spatial_field_values(assay: 'EFO:0009899').slice('obs/assay_ontology_term_id', 'obsm/spatial', 'obsm/spatial#shape', 'obsm/spatial#dtype')
+
+    result = validate_assets(fields)
+    assert result[:errors].any? { |entry| entry[:message].include?('must not be present unless the assay is a spatial assay') }
+    assert_equal 1, Scfair::SpatialAssetsValidator.non_spatial_errors(field_values: fields, format: 'h5ad').size
+  end
+
+  test 'Visium HD hires is not held to the Visium spot size; over 6000 px is a warning' do
+    image = lambda do |dim|
+      other_spatial_field_values(assay: 'EFO:0920058').merge(
+        'uns/spatial/lib1/images/hires' => ['__array__'],
+        'uns/spatial/lib1/images/hires#shape' => ["#{dim},#{dim - 100},3"],
+        'uns/spatial/lib1/images/hires#dtype' => ['uint8']
+      )
+    end
+
+    small = validate_assets(image.call(3000))
+    large = validate_assets(image.call(7000))
+
+    assert_empty small[:errors]
+    assert_empty small[:warnings]
+    assert_empty large[:errors]
+    assert large[:warnings].any? { |entry| entry[:message].include?('should not exceed 6000 pixels') }
+  end
+
+  test 'checks other spatial assay image arrays like Visium ones' do
+    fields = other_spatial_field_values.merge(
+      'uns/spatial/lib1/images/fullres' => ['__array__'],
+      'uns/spatial/lib1/images/fullres#shape' => ['5000,5000'],
+      'uns/spatial/lib1/images/fullres#dtype' => ['uint16']
+    )
+
+    errors = validate_assets(fields)[:errors].map { |entry| entry[:message] }
+    assert errors.any? { |message| message.include?('dtype must be uint8') }
+    assert errors.any? { |message| message.include?('must be 3-dimensional') }
+  end
 end

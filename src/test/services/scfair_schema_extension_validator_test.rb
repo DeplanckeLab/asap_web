@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
 require_relative 'spatial_test_helpers'
 require_relative 'perturb_test_helpers'
@@ -174,6 +175,48 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
 
     spatial = result[:valid_checks].find { |entry| entry[:field] == 'extension.spatial' }
     assert_equal 'passed', spatial[:status]
+  end
+
+  test 'passes a multi-library Xenium dataset written to the spatial schema' do
+    fields = other_spatial_field_values(libraries: %w[lib1 lib2]).merge(
+      'uns/spatial/lib1/segmentation/cell/segment_id' => ['__array__'],
+      'metadata/obs/columns' => %w[assay_ontology_term_id spatial_library_id segment_id]
+    )
+
+    result = with_spatial_lineage { Scfair::SchemaExtensionValidator.new(field_values: fields, format: 'h5ad').call }
+
+    assert_empty result[:errors].select { |entry| entry[:field].start_with?('extension.spatial') }
+    spatial = result[:valid_checks].find { |entry| entry[:field] == 'extension.spatial' }
+    assert_equal 'passed', spatial[:status]
+  end
+
+  test 'passes on spatial image size warnings' do
+    fields = other_spatial_field_values(assay: 'EFO:0920058').merge(
+      'uns/spatial/lib1/images/hires' => ['__array__'],
+      'uns/spatial/lib1/images/hires#shape' => ['8000,8000,3'],
+      'uns/spatial/lib1/images/hires#dtype' => ['uint8'],
+      'uns/spatial/lib1/scalefactors/tissue_hires_scalef' => ['0.1']
+    )
+
+    result = with_spatial_lineage { Scfair::SchemaExtensionValidator.new(field_values: fields, format: 'h5ad').call }
+
+    assert result[:warnings].any? { |entry| entry[:field] == 'extension.spatial.images.hires' }
+    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'extension.spatial' }[:status]
+  end
+
+  test 'rejects spatial embedding and spatial obs columns on a non-spatial dataset' do
+    fields = {
+      'obs/assay_ontology_term_id' => ['EFO:0009899'],
+      'obs/in_tissue' => ['1'],
+      'obsm/spatial' => ['__array__'],
+      'obsm/spatial#shape' => ['10,2']
+    }
+
+    result = with_spatial_lineage { Scfair::SchemaExtensionValidator.new(field_values: fields, format: 'h5ad').call }
+
+    assert result[:errors].any? { |entry| entry[:field] == 'extension.spatial.obsm' }
+    assert result[:errors].any? { |entry| entry[:field] == 'extension.spatial.obs' }
+    assert_equal 'failed', result[:valid_checks].find { |entry| entry[:field] == 'extension.spatial' }[:status]
   end
 
   test 'skips perturb extension when no perturb metadata is present' do

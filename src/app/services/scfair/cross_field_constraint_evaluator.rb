@@ -62,19 +62,23 @@ module Scfair
         message: organoid ? Rules.cross_field_rule_message_for_key('CF-4', organoid_bad ? :fail : :pass) : Rules.cross_field_not_applicable_message
       }
 
+      # CF-5: a Visium spot-based or bead-based assay requires a single assay value; datasets of
+      # other spatial assays may hold several.
       assays = SpatialAssayHelper.assay_terms(@field_values, @format)
-      spatial_assays = assays.select { |term| SpatialAssayHelper.spatial_assay?(term, resolver: @resolver) }
-      mixed_spatial = spatial_assays.any? && assays.size > 1
+      families = assays.to_h { |term| [term, SpatialAssayHelper.spatial_family(term, resolver: @resolver)] }
+      single_assay_family = families.values.any? { |family| SpatialAssayHelper.visium_or_bead_based_family?(family) }
+      mixed_spatial = single_assay_family && assays.size > 1
       rule_checks << {
         field: Rules.cross_field_rule_field('CF-5'),
-        status: mixed_spatial ? 'failed' : (spatial_assays.any? ? 'passed' : 'skipped'),
-        message: spatial_assays.any? ? Rules.cross_field_rule_message_for_key('CF-5', mixed_spatial ? :fail : :pass) : Rules.cross_field_not_applicable_message
+        status: mixed_spatial ? 'failed' : (single_assay_family ? 'passed' : 'skipped'),
+        message: single_assay_family ? Rules.cross_field_rule_message_for_key('CF-5', mixed_spatial ? :fail : :pass) : Rules.cross_field_not_applicable_message
       }
 
-      # Extract writes booleans as "True"/"False" (Python), "TRUE" (R) or 1/0 (Loom); every cell
-      # must be False, so any truthy distinct value violates CF-6.
+      # CF-6 (Visium spot-based and bead-based only): is_single False requires is_primary_data
+      # False. Extract writes booleans as "True"/"False" (Python), "TRUE" (R) or 1/0 (Loom); every
+      # cell must be False, so any truthy distinct value violates CF-6.
       is_primary_values = Array(@field_values["#{prefix}is_primary_data"])
-      is_single_present = SpatialAssayHelper.present_values?(
+      is_single_present = single_assay_family && SpatialAssayHelper.present_values?(
         @field_values[SpatialAssayHelper.spatial_is_single_key(@format)]
       )
       is_single_false = is_single_present && !SpatialAssayHelper.spatial_is_single?(@field_values, @format)

@@ -4,10 +4,14 @@ module Scfair
   # Converts a minimal extract document into the flat field_values hash used by compliance validators.
   class FieldValuesFromExtract
     ARRAY_MARKER = '__array__'
+    # Value of a nested group of the spatial extension (e.g. an empty uns/spatial library dict).
+    GROUP_MARKER = '__group__'
     # Internal per-dataset summaries (hashes) read by validators; not part of stored reports.
     OBS_CATEGORY_COUNTS_KEY = 'obs#category_counts'
     RAW_KEY = 'raw#info'
-    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY].freeze
+    # obs['segment_id'] per spatial library (extract obs.segment_ids), read by SpatialObsValidator.
+    SEGMENT_IDS_KEY = 'obs#segment_ids'
+    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY].freeze
     # Validators get every value (row-level var checks pair the full series). Stored reports
     # only need display values: see .persistable.
     PERSISTED_VALUES_LIMIT = 200
@@ -202,6 +206,9 @@ module Scfair
     def merge_obs_combinations!(out)
       combinations = @extract.dig('obs', 'combinations')
       out[ObsCombinations::KEY] = combinations if combinations.is_a?(Hash) && combinations.any?
+
+      segment_ids = @extract.dig('obs', 'segment_ids')
+      out[SEGMENT_IDS_KEY] = segment_ids if segment_ids.is_a?(Hash) && segment_ids.any?
     end
 
     def merge_var!(out)
@@ -250,6 +257,13 @@ module Scfair
 
         (block['arrays'] || {}).each do |rel, arr|
           store_array_meta!(out, "#{prefix}/#{rel}", arr)
+        end
+
+        next unless name.to_s == 'spatial'
+
+        Array(block['groups']).each do |rel|
+          path = "#{prefix}/#{rel}"
+          out[path] = [GROUP_MARKER] unless out.key?(path)
         end
       end
     end

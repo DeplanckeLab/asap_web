@@ -1,6 +1,54 @@
 # frozen_string_literal: true
 
 module SpatialTestHelpers
+  # EFO is_a ancestors of spatial assays (OLS, 2026-12-10), plus made-up descendants (EFO:NEW_*)
+  # that only the lineage can classify.
+  SPATIAL_LINEAGE = {
+    'EFO:0022857' => %w[EFO:0010961 EFO:0008994],
+    'EFO:0920058' => %w[EFO:0010961 EFO:0008994],
+    'EFO:NEW_HD_CHILD' => %w[EFO:0920058 EFO:0010961 EFO:0008994],
+    'EFO:NEW_VISIUM' => %w[EFO:0010961 EFO:0008994],
+    'EFO:0920002' => %w[EFO:0920001 EFO:0008994],
+    'EFO:NEW_BEAD' => %w[EFO:0920001 EFO:0008994],
+    'EFO:0920126' => %w[EFO:0920105],
+    'EFO:NEW_IMAGING' => %w[EFO:0920105],
+    'EFO:0008992' => %w[EFO:0009918],
+    'EFO:NEW_FISH' => %w[EFO:0009918],
+    'EFO:0920125' => %w[EFO:0008994],
+    'EFO:NEW_ST' => %w[EFO:0008994],
+    'EFO:0009899' => %w[EFO:0008995]
+  }.freeze
+
+  # Stubbed OntologyLineageResolver: descendant_of? from SPATIAL_LINEAGE (a term counts as its own descendant).
+  def spatial_lineage_resolver(lineage = SPATIAL_LINEAGE)
+    resolver = Object.new
+    resolver.define_singleton_method(:descendant_of?) { |term, root| term == root || Array(lineage[term]).include?(root) }
+    resolver
+  end
+
+  def with_spatial_lineage(&block)
+    Scfair::OntologyLineageResolver.stub(:new, spatial_lineage_resolver, &block)
+  end
+
+  # A valid other-spatial-assay dataset (Xenium by default): coordinate_unit, one library per
+  # obs spatial_library_id value, obsm spatial.
+  def other_spatial_field_values(assay: 'EFO:0920126', libraries: %w[lib1], is_single: nil, n_obs: '100')
+    fields = {
+      'obs/assay_ontology_term_id' => [assay],
+      'uns/spatial/is_single' => [(is_single.nil? ? libraries.size == 1 : is_single).to_s],
+      'uns/spatial/coordinate_unit' => ['micrometer'],
+      'obs/spatial_library_id' => libraries,
+      'obsm/spatial' => ['__array__'],
+      'obsm/spatial#shape' => ["#{n_obs},2"],
+      'obsm/spatial#dtype' => ['float64'],
+      'obsm/spatial#has_inf' => ['false'],
+      'obsm/spatial#has_nan' => ['false'],
+      'matrix/n_obs' => [n_obs]
+    }
+    libraries.each { |library_id| fields["uns/spatial/#{library_id}"] = ['__group__'] }
+    fields
+  end
+
   def visium_spatial_field_values(format:, library_id: 'sample_library', is_single: 'true', include_obs: true,
                                   assay: 'EFO:0022857', hires_dim: 2000, n_obs: '100')
     prefix = format == 'h5ad' ? 'uns/spatial' : '/attrs/spatial'

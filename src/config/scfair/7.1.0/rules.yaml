@@ -582,18 +582,50 @@ ontology_fields:
     allowed_clades: [NCBITaxon:33208, NCBITaxon:33090]
 
 # Shared reference data for validators (not keyed as "column X allowed values").
-# visium_assay_terms / slide_seq_assay: spatial assay detection (SpatialAssayHelper).
+# spatial_assay_roots, visium_*, bead_based_*, other_spatial_assay_terms: spatial assay families
+#   (schema_spatial.md Scope), detected by SpatialAssayHelper.
+# slide_seq_assay: Slide-seqV2 term, kept for readers of this file (scfairio); the validator uses
+#   the bead-based family (bead_based_assay_root) instead.
 # ensembl_database_values: allowed uns/ensembl_database strings (optional legacy key, checked only when present).
 # feature_reference_policy: allowed NCBITaxon lineages for var/feature_reference (gene biotype).
 # feature_reference_taxa: non-exhaustive examples for documentation and UI hints.
 constants:
   multi_value_delimiter: *multi_value_delimiter
-  # Known Visium EFO assay terms (fast path; descendants of EFO:0010961 also match).
+  # Spatial assays (schema_spatial.md Scope): a term that is, or is a descendant of, one of these
+  # roots. Three families: Visium spot-based, bead-based, other spatial assays (any other one).
+  spatial_assay_roots:
+    - EFO:0008994
+    - EFO:0920105
+    - EFO:0009918
+  # Visium spot-based: descendants of EFO:0010961 (VISIUM_ASSAY_ROOT), except these roots and
+  # their descendants (EFO:0920058 Visium HD follows the other spatial assay rules).
+  visium_spot_based_excluded_roots:
+    - EFO:0920058
+  # Known Visium spot-based EFO assay terms (fast path; descendants of EFO:0010961 also match).
+  # EFO:0010961 itself is rejected by the assay rule; it is kept here so a file using it is
+  # still checked against the Visium rules.
   visium_assay_terms:
     - EFO:0010961
     - EFO:0022857
     - EFO:0022859
     - EFO:0022860
+  # Bead-based: EFO:0920001 itself or one of its descendants.
+  bead_based_assay_root: EFO:0920001
+  # Known bead-based terms (fast path): Slide-seq, Slide-seqV2, bead-based root, Curio Seeker 3 mm, 10 mm.
+  bead_based_assay_terms:
+    - EFO:0009920
+    - EFO:0030062
+    - EFO:0920001
+    - EFO:0920002
+    - EFO:0920003
+  # Known other spatial assay terms (fast path): MERFISH, CosMx, Visium HD, DBiT-seq, Stereo-seq, Xenium.
+  other_spatial_assay_terms:
+    - EFO:0008992
+    - EFO:0022994
+    - EFO:0920058
+    - EFO:0920106
+    - EFO:0920125
+    - EFO:0920126
   slide_seq_assay: EFO:0030062
   ensembl_database_values:
     - Ensembl
@@ -628,13 +660,20 @@ constants:
     NCBITaxon:9823: Sus scrofa
     NCBITaxon:32630: ERCC Spike-Ins
 
-# Spatial transcriptomics extension (uns/spatial, Visium obs columns, image assets).
-# Validated under extension.spatial.* categories.
+# Spatial transcriptomics extension (uns/spatial, spatial obs columns, image assets).
+# Validated under extension.spatial.* categories. Assay families: see constants.spatial_assay_roots.
+# allowed_keys / required_when_visium_is_single: Visium spot-based (bead-based datasets carry no
+# library); other_spatial_*: other spatial assays (Visium HD, Xenium, MERFISH, ...).
 spatial_extension:
   root_scalar_key: is_single
+  # Other spatial assays only (REQUIRED there, MUST NOT be present otherwise).
+  coordinate_unit_key: coordinate_unit
+  coordinate_unit_values: [micrometer, pixel]
   library:
     allowed_keys: [images, scalefactors]
     required_when_visium_is_single: [images, scalefactors]
+    # Every key OPTIONAL; the segmentation content is not validated.
+    other_spatial_allowed_keys: [images, scalefactors, segmentation]
   images:
     allowed_keys: [hires, fullres]
     required_when_visium_is_single: [hires]
@@ -645,18 +684,38 @@ spatial_extension:
     hires_max_dimension:
       EFO:0022860: 4000
       default: 2000
+    # Other spatial assays: the largest hires dimension SHOULD NOT exceed this (warning).
+    other_spatial_hires_max_dimension: 6000
   obsm_spatial:
     h5ad_key: obsm/spatial
     loom_key: /col_attrs/spatial
     min_columns: 2
     dtype_kinds: [f, i, u]
+    # Visium spot-based and bead-based: REQUIRED when is_single is true (OPTIONAL otherwise).
+    # Other spatial assays: always REQUIRED. Non-spatial datasets: MUST NOT be present.
     required_when_is_single: true
   scalefactors:
     allowed_keys: [spot_diameter_fullres, tissue_hires_scalef]
     required_when_visium_is_single: [spot_diameter_fullres, tissue_hires_scalef]
+    # Other spatial assays: tissue_hires_scalef REQUIRED with images/hires (and only then);
+    # microns_per_pixel REQUIRED when coordinate_unit is "pixel" or images/fullres is present,
+    # and greater than 0. scalefactors itself is REQUIRED with "pixel" or with images.
+    other_spatial_allowed_keys: [spot_diameter_fullres, tissue_hires_scalef, microns_per_pixel]
   obs:
     required_columns: [array_row, array_col, in_tissue]
-    condition: 'Visium assay with spatial.is_single=true'
+    condition: 'Visium spot-based assay with spatial.is_single=true (these columns MUST NOT be present otherwise)'
+    # Value ranges per Visium slide (schema_spatial.md array_row / array_col tables).
+    array_ranges:
+      EFO:0022857: {array_row: [0, 77], array_col: [0, 127]}
+      EFO:0022859: {array_row: [0, 77], array_col: [0, 127]}
+      EFO:0022860: {array_row: [0, 127], array_col: [0, 223]}
+    in_tissue_values: [0, 1]
+    # REQUIRED for other spatial assays, each value a library_id of uns/spatial; for Visium
+    # spot-based and bead-based, MAY be present only when a library is present.
+    library_column: spatial_library_id
+    # REQUIRED when a library has a segmentation, MUST NOT be present otherwise; "na" or a
+    # segment_id of the cell's library segmentation, unique within a library except "na".
+    segment_column: segment_id
   display:
     rollup_sub_checks: 'structure, obs, assets'
     hires_max_dimension_template: '%{default} px (CytAssist 11mm %{assay}: %{cytassist} px)'
@@ -1354,31 +1413,33 @@ cross_field:
       CF-5:
         slug: spatial-assay-uniformity
         title: 'CF-5: Spatial assay uniformity'
-        summary: 'Spatial assay datasets (Visium, Slide-seq) must use a single assay value across all cells.'
+        summary: 'Visium spot-based and bead-based datasets must use a single assay value across all cells.'
         checks:
-          - 'Runs when assay_ontology_term_id is a Visium descendant (EFO:0010961) or Slide-seqV2 (EFO:0030062)'
+          - 'Runs when an assay_ontology_term_id value is Visium spot-based (a descendant of EFO:0010961, except Visium HD EFO:0920058 and its descendants) or bead-based (EFO:0920001 or a descendant, e.g. Slide-seqV2, Curio Seeker)'
           - 'Collects all unique assay values in the dataset'
-          - 'Fails if more than one distinct assay value is present while a spatial assay is detected'
+          - 'Fails if more than one distinct assay value is present while such an assay is detected'
+          - 'Other spatial assays (Visium HD, Xenium, MERFISH, ...) may be combined with other assay values'
         messages:
           pass: 'Spatial assay uniformity OK'
-          fail: 'Spatial assay datasets must use a single assay value'
+          fail: 'Visium spot-based and bead-based datasets must use a single assay value'
       CF-6:
         slug: spatial-primary-data
         title: 'CF-6: Spatial is_primary_data'
-        summary: 'When spatial.is_single is false, is_primary_data must be false.'
+        summary: 'For Visium spot-based and bead-based assays, when spatial.is_single is false, is_primary_data must be false.'
         checks:
+          - 'Applies to Visium spot-based and bead-based assays only; a multi-library dataset of another spatial assay may be primary data'
           - 'Reads spatial.is_single from uns/spatial (H5AD) or /attrs/spatial/is_single (Loom)'
           - 'Compares against is_primary_data on each observation'
           - 'Fails when is_single is false and is_primary_data is true'
         messages:
           pass: 'Spatial primary-data constraint OK'
-          fail: 'is_primary_data must be false when spatial.is_single is false'
+          fail: 'is_primary_data must be false when spatial.is_single is false (Visium spot-based and bead-based assays)'
       CF-8:
         slug: visium-in-tissue
         title: 'CF-8: Visium in_tissue spots'
-        summary: 'When spatial.is_single is true, Visium spots with in_tissue=0 must use cell_type_ontology_term_id=unknown.'
+        summary: 'When spatial.is_single is true, Visium spot-based spots with in_tissue=0 must use cell_type_ontology_term_id=unknown.'
         checks:
-          - 'Applies to Visium assays when spatial.is_single is true'
+          - 'Applies to Visium spot-based assays (descendants of EFO:0010961, except Visium HD EFO:0920058 and its descendants) when spatial.is_single is true'
           - 'Requires in_tissue observation metadata to be present'
           - 'Every spot with in_tissue=0 must have cell_type_ontology_term_id unknown (checked per spot from the extract value combinations)'
           - 'Older extracts without value combinations: checked only when all spots are out of tissue'
@@ -1392,14 +1453,14 @@ cross_field:
       CF-9:
         slug: spatial-metadata-presence
         title: 'CF-9: Spatial metadata presence'
-        summary: 'uns/spatial (or /attrs/spatial on Loom) must be present for Visium or Slide-seqV2 assays and absent otherwise.'
+        summary: 'uns/spatial (or /attrs/spatial on Loom) must be present for spatial assays and absent otherwise.'
         checks:
-          - 'Reads assay_ontology_term_id and checks for Visium (EFO:0010961 descendants) or Slide-seqV2 (EFO:0030062)'
+          - 'Reads assay_ontology_term_id and checks for a spatial assay: EFO:0008994, EFO:0920105 or EFO:0009918, or a descendant (Visium, Visium HD, Slide-seqV2, Xenium, MERFISH, CosMx, ...)'
           - 'Detects spatial metadata from keys under uns/spatial or /attrs/spatial'
           - 'Fails when spatial metadata is present but the assay is not spatial'
           - 'Fails when the assay is spatial but spatial metadata is missing'
         messages:
-          fail_metadata_without_spatial_assay: '%{spatial_root} must not be present unless assay is Visium or Slide-seqV2'
+          fail_metadata_without_spatial_assay: '%{spatial_root} must not be present unless the assay is a spatial assay'
           fail_missing_metadata: 'Missing %{spatial_root} metadata (required for spatial assays)'
           pass: 'Spatial metadata presence consistent with assay'
       CF-10:
@@ -1750,8 +1811,8 @@ checks:
       donor_id to "na", and tissue ID should be Cellosaurus; suspension_type follows enum + CF-1'
     - 'CF-3: donor_id must not be "na" except for cell lines'
     - 'CF-4: organoid tissue must not be embryo (UBERON:0000922)'
-    - 'CF-5, CF-6, CF-8, CF-9: spatial assay uniformity, metadata presence, is_primary_data,
-      and Visium in_tissue rules'
+    - 'CF-5, CF-6, CF-8, CF-9: spatial assay uniformity and is_primary_data (Visium spot-based
+      and bead-based), Visium spot-based in_tissue, and uns/spatial presence (every spatial assay)'
     - 'CF-10, CF-11: "na" development stage, sex and cell type only for cell lines (sex also for
       Viridiplantae, Porifera, Ctenophora); cell line cell types all "na" or none'
     - 'Rules are evaluated per cell from the extract value combinations when available'
@@ -1874,10 +1935,13 @@ checks:
     label: Spatial schema extension checks
     summary: Spatial transcriptomics extension metadata under uns/spatial.
     rollup:
-    - Detects spatial datasets from Visium/Slide-seq assays or uns/spatial metadata
+    - 'Detects spatial datasets from a spatial assay (EFO:0008994, EFO:0920105 or EFO:0009918, or a
+      descendant) or uns/spatial metadata, in three families: Visium spot-based (Visium HD excluded),
+      bead-based (EFO:0920001 or a descendant), other spatial assays'
     - 'extension.spatial.structure: uns/spatial dictionary layout'
-    - 'extension.spatial.obs: Visium spot columns when is_single is true'
+    - 'extension.spatial.obs: Visium spot columns, spatial_library_id and segment_id'
     - 'extension.spatial.assets: tissue image arrays and spatial embedding'
+    - 'Non-spatial datasets: obsm/spatial and the spatial obs columns must not be present'
   extension.perturb:
     label: Perturbation schema extension checks
     summary: Genetic perturbation extension metadata (scFAIR schema_perturb.md).
@@ -1985,45 +2049,62 @@ checks:
       unique step_label values'
     - ASAP writes /attrs/analysis_pipeline (Loom) or uns/analysis_pipeline (H5AD) before project validation and at download time
   extension.spatial.structure:
-    summary: uns/spatial dictionary layout (is_single, library identifiers, scalefactors).
+    summary: uns/spatial dictionary layout (is_single, coordinate_unit, library identifiers, scalefactors).
     rollup:
     - spatial.is_single must be a boolean
-    - Spatial root may only contain is_single and library identifier keys
+    - 'Visium spot-based and bead-based: the spatial root may only contain is_single and, for
+      Visium with is_single=true, one library identifier; coordinate_unit must not be present'
     - 'Visium + is_single=true: exactly one library identifier with images and scalefactors
       sections'
-    - 'Visium + is_single=false: library metadata must not be present'
+    - 'Visium + is_single=false, and bead-based: library metadata must not be present'
     - 'images section: hires key required, fullres optional; scalefactor scalars must
       be parseable floats'
+    - 'Other spatial assays: coordinate_unit "micrometer" or "pixel"; one library per obs
+      spatial_library_id value and no other; is_single true exactly when there is one library'
+    - 'Other spatial assays: library keys images, scalefactors, segmentation (all optional; the
+      segmentation content is not checked); images hires and/or fullres; tissue_hires_scalef
+      required with images/hires and only then; microns_per_pixel (> 0) required when
+      coordinate_unit is "pixel" or images/fullres is present'
   extension.spatial.library:
-    summary: Visium library identifier block under uns/spatial when is_single is true.
+    summary: Library identifier blocks under uns/spatial.
     rollup:
     - Exactly one Visium library identifier under uns/spatial when is_single is true
-    - Library dict may only contain images and scalefactors keys
+    - Visium library dict may only contain images and scalefactors keys
+    - 'Other spatial assays: one library per obs spatial_library_id value; images, scalefactors
+      and segmentation keys'
   extension.spatial.obs:
-    summary: Visium spot metadata columns (array_row, array_col, in_tissue).
+    summary: Spatial observation columns (array_row, array_col, in_tissue, spatial_library_id, segment_id).
     rollup:
-    - Applies when assay is Visium and spatial.is_single is true
-    - Requires obs/array_row, obs/array_col, and obs/in_tissue (col_attrs on Loom)
-    - These fields must not be present for non-Visium or is_single=false datasets
+    - 'array_row, array_col, in_tissue: required for Visium spot-based assays with
+      spatial.is_single true (col_attrs on Loom), must not be present otherwise'
+    - 'array_row 0-77 and array_col 0-127 (V1, CytAssist 6.5mm), array_row 0-127 and
+      array_col 0-223 (CytAssist 11mm); in_tissue 0 or 1'
+    - 'spatial_library_id: required for other spatial assays, otherwise only when uns/spatial
+      holds a library; each value must be a library identifier of uns/spatial'
+    - 'segment_id: required when a library has a segmentation, must not be present otherwise;
+      "na" or a segment_id of the cell library segmentation, unique within a library except "na"'
   extension.spatial.assets:
     summary: Tissue image array content and obsm spatial coordinate embedding.
     rollup:
     - 'Tissue image (images/hires): uint8 3D array (height x width x channels)'
     - 'Tissue image (images/hires): channel dimension must be 3 (RGB) or 4 (RGBA)'
     - 'Tissue image (images/hires): largest dimension 2000 px (4000 px for CytAssist
-      11mm, EFO:0022860)'
+      11mm, EFO:0022860) for Visium spot-based assays; other spatial assays: should not
+      exceed 6000 px (warning)'
     - 'Tissue image (images/fullres): same uint8 3D RGB/RGBA rules when present'
-    - 'Spatial embedding (obsm/spatial or /col_attrs/spatial): required when is_single
-      is true'
+    - 'Spatial embedding (obsm/spatial or /col_attrs/spatial): required for other spatial
+      assays, and for Visium spot-based and bead-based assays when is_single is true; must
+      not be present for non-spatial assays'
     - 'Spatial embedding: 2D array with at least two columns and row count matching
       n_obs'
     - 'Spatial embedding: dtype kind must be float, integer, or unsigned integer;
       no infinity or NaN'
   extension.spatial.obsm:
-    summary: obsm spatial embedding required when spatial.is_single is true.
+    summary: obsm spatial embedding (required for other spatial assays, and when spatial.is_single is true).
     rollup:
-    - obsm/spatial (H5AD) or /col_attrs/spatial (Loom) required when spatial.is_single
-      is true
+    - obsm/spatial (H5AD) or /col_attrs/spatial (Loom) required for other spatial assays,
+      and for Visium spot-based and bead-based assays when spatial.is_single is true
+    - Must not be present when the assay is not a spatial assay
     - Embedding must be 2D with at least two columns and row count matching n_obs
     - Dtype kind must be float, integer, or unsigned integer
     - Must not contain infinity or NaN values
@@ -2034,6 +2115,8 @@ checks:
     - Image dtype must be uint8 with a 3D shape (height x width x channels)
     - Channel dimension must be 3 (RGB) or 4 (RGBA)
     - Largest image dimension must be 2000 px (4000 px for CytAssist 11mm, EFO:0022860)
+    - 'Other spatial assays (optional image): largest dimension should not exceed 6000 px
+      (warning)'
   extension.perturb.presence:
     summary: Conditional presence of genetic_perturbation_id, genetic_perturbation_strategy,
       and uns genetic_perturbations.

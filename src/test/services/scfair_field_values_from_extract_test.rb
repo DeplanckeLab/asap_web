@@ -185,4 +185,34 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     refute Scfair::FieldValuesFromExtract.persistable(out).key?(Scfair::FieldValuesFromExtract::RAW_KEY)
   end
 
+  test 'marks spatial groups and keeps the segment_id summary internal' do
+    extract = {
+      'obs' => {
+        'columns' => { 'spatial_library_id' => { 'distinct_values' => %w[libA libB] } },
+        'segment_ids' => { 'libraries' => { 'libB' => { 'n_obs' => 2, 'n_duplicated' => 0, 'n_unknown' => 0 } } }
+      },
+      'extensions' => {
+        'spatial' => {
+          'type' => 'nested',
+          'scalars' => { 'coordinate_unit' => { 'type' => 'string', 'value' => 'micrometer' } },
+          'arrays' => { 'libB/segmentation/cell/segment_id' => { 'type' => 'array', 'shape' => [2], 'dtype' => 'object' } },
+          'groups' => %w[libA libB libB/segmentation libB/segmentation/cell]
+        },
+        'genetic_perturbations' => { 'type' => 'nested', 'groups' => %w[guide_a] }
+      }
+    }
+
+    out = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal %w[libA libB], out['obs/spatial_library_id']
+    assert_equal ['micrometer'], out['uns/spatial/coordinate_unit']
+    assert_equal ['__group__'], out['uns/spatial/libA']
+    assert_equal ['__group__'], out['uns/spatial/libB/segmentation']
+    assert_equal ['__array__'], out['uns/spatial/libB/segmentation/cell/segment_id']
+    refute out.key?('uns/genetic_perturbations/guide_a')
+    assert_equal 2, out[Scfair::FieldValuesFromExtract::SEGMENT_IDS_KEY].dig('libraries', 'libB', 'n_obs')
+    refute Scfair::FieldValuesFromExtract.persistable(out).key?(Scfair::FieldValuesFromExtract::SEGMENT_IDS_KEY)
+    assert_equal %w[libA libB], Scfair::SpatialStructureParser.new(field_values: out, format: 'h5ad').parse[:library_ids].sort
+  end
+
 end

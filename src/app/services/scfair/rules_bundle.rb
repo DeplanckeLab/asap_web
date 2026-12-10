@@ -601,6 +601,26 @@ module Scfair
       data.dig(:constants, :slide_seq_assay).to_s
     end
 
+    def spatial_assay_roots
+      Array(data.dig(:constants, :spatial_assay_roots)).map(&:to_s).freeze
+    end
+
+    def visium_spot_based_excluded_roots
+      Array(data.dig(:constants, :visium_spot_based_excluded_roots)).map(&:to_s).freeze
+    end
+
+    def bead_based_assay_root
+      data.dig(:constants, :bead_based_assay_root).to_s
+    end
+
+    def bead_based_assay_terms
+      Array(data.dig(:constants, :bead_based_assay_terms)).map(&:to_s).freeze
+    end
+
+    def other_spatial_assay_terms
+      Array(data.dig(:constants, :other_spatial_assay_terms)).map(&:to_s).freeze
+    end
+
     def spatial_extension_rules
       raw = data[:spatial_extension] || {}
       images_raw = raw[:images] || {}
@@ -609,6 +629,8 @@ module Scfair
       obsm_raw = raw[:obsm_spatial] || {}
       {
         root_scalar_key: raw.dig(:root_scalar_key).to_s,
+        coordinate_unit_key: raw[:coordinate_unit_key].to_s,
+        coordinate_unit_values: Array(raw[:coordinate_unit_values]).map(&:to_s),
         library: symbolize_spatial_section(raw[:library]),
         images: symbolize_spatial_section(images_raw).merge(
           array: {
@@ -619,7 +641,8 @@ module Scfair
           hires_max_dimension: {
             default: hires_dims[:default].to_i,
             by_assay: hires_dims.except(:default).each_with_object({}) { |(assay, dim), out| out[assay.to_s] = dim.to_i }
-          }
+          },
+          other_spatial_hires_max_dimension: images_raw[:other_spatial_hires_max_dimension].to_i
         ),
         obsm_spatial: {
           h5ad_key: obsm_raw[:h5ad_key].to_s,
@@ -1718,7 +1741,14 @@ module Scfair
       raw = data.dig(:spatial_extension, :obs) || {}
       {
         required_columns: Array(raw[:required_columns]).map(&:to_s).join(', '),
-        condition: raw[:condition].to_s
+        condition: raw[:condition].to_s,
+        visium_columns: Array(raw[:required_columns]).map(&:to_s).freeze,
+        array_ranges: (raw[:array_ranges] || {}).each_with_object({}) do |(assay, ranges), out|
+          out[assay.to_s] = (ranges || {}).each_with_object({}) { |(column, range), cols| cols[column.to_s] = Array(range).map(&:to_i) }
+        end.freeze,
+        in_tissue_values: Array(raw[:in_tissue_values]).map(&:to_i).freeze,
+        library_column: raw[:library_column].to_s,
+        segment_column: raw[:segment_column].to_s
       }.freeze
     end
 
@@ -1754,7 +1784,7 @@ module Scfair
 
     def compliance_field_value_paths(format)
       fmt = format.to_s
-      spatial_obs = %w[in_tissue array_row array_col]
+      spatial_obs = %w[in_tissue array_row array_col spatial_library_id]
       perturb_obs = perturb_extension_rules[:obs_fields]
       experimental_obs = experimental_condition_obs_fields
       cross_field_obs = %w[tissue_type suspension_type donor_id is_primary_data] + spatial_obs + perturb_obs + experimental_obs
@@ -1908,7 +1938,8 @@ module Scfair
       section ||= {}
       {
         allowed_keys: Array(section[:allowed_keys]).map(&:to_s),
-        required_when_visium_is_single: Array(section[:required_when_visium_is_single]).map(&:to_s)
+        required_when_visium_is_single: Array(section[:required_when_visium_is_single]).map(&:to_s),
+        other_spatial_allowed_keys: Array(section[:other_spatial_allowed_keys]).map(&:to_s)
       }
     end
     private :symbolize_spatial_section

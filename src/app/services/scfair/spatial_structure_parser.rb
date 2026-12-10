@@ -8,11 +8,14 @@ module Scfair
       @prefix = SpatialAssayHelper.spatial_prefix(@format)
     end
 
+    # A library is a dict under the spatial root: a key with nested entries, or an (empty) group
+    # recorded by the extractor with the group marker.
     def parse
       relative_paths = collect_relative_paths
       top_level_keys = relative_paths.map { |path| path.split('/').first }.uniq
-      library_ids = top_level_keys.reject { |key| key == root_scalar_key }.select do |key|
-        relative_paths.any? { |path| path.start_with?("#{key}/") }
+      scalar_keys = [root_scalar_key, Rules.spatial_extension_rules[:coordinate_unit_key]]
+      library_ids = (top_level_keys - scalar_keys).select do |key|
+        group?(key) || relative_paths.any? { |path| path.start_with?("#{key}/") }
       end
 
       {
@@ -59,6 +62,10 @@ module Scfair
 
     def read_is_single
       SpatialAssayHelper.parse_bool(Array(@field_values[SpatialAssayHelper.spatial_is_single_key(@format)]).first)
+    end
+
+    def group?(relative_path)
+      Array(@field_values["#{@prefix}#{relative_path}"]) == [FieldValuesFromExtract::GROUP_MARKER]
     end
   end
 end

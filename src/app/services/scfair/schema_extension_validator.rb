@@ -17,6 +17,7 @@ module Scfair
 
       spatial_result = validate_spatial_extension
       errors.concat(spatial_result[:errors])
+      warnings.concat(spatial_result[:warnings])
       valid_checks.concat(spatial_result[:valid_checks])
 
       if perturb_enabled?
@@ -84,13 +85,19 @@ module Scfair
 
     def validate_spatial_extension
       unless spatial_enabled?
-        return {
-          errors: [],
-          valid_checks: [{ field: 'extension.spatial', status: 'skipped', message: 'No spatial extension detected' }]
-        }
+        # Not a spatial dataset: obsm['spatial'] and the spatial obs columns MUST NOT be present.
+        errors = SpatialAssetsValidator.non_spatial_errors(field_values: @field_values, format: @format) +
+                 SpatialObsValidator.non_spatial_errors(field_values: @field_values, format: @format)
+        check = if errors.any?
+                  { field: 'extension.spatial', status: 'failed', message: 'Spatial schema checks failed' }
+                else
+                  { field: 'extension.spatial', status: 'skipped', message: 'No spatial extension detected' }
+                end
+        return { errors: errors, warnings: [], valid_checks: [check] }
       end
 
       errors = []
+      warnings = []
       valid_checks = []
 
       structure_result = SpatialStructureValidator.new(
@@ -108,15 +115,17 @@ module Scfair
         structure: structure_result[:structure]
       ).call
       errors.concat(assets_result[:errors])
+      warnings.concat(Array(assets_result[:warnings]))
       valid_checks.concat(assets_result[:valid_checks])
 
-      obs_missing = spatial_obs_missing_fields
-      if obs_missing.any?
-        errors << {
-          field: 'extension.spatial.obs',
-          message: "Spatial extension missing required observation fields: #{obs_missing.join(', ')}"
-        }
-      end
+      obs_result = SpatialObsValidator.new(
+        field_values: @field_values,
+        format: @format,
+        resolver: @resolver,
+        structure: structure_result[:structure]
+      ).call
+      errors.concat(obs_result[:errors])
+      valid_checks.concat(obs_result[:valid_checks])
 
       spatial_failed = errors.any?
       valid_checks << {
@@ -125,13 +134,7 @@ module Scfair
         message: spatial_failed ? 'Spatial schema checks failed' : 'Spatial schema checks passed'
       }
 
-      { errors: errors, valid_checks: valid_checks }
-    end
-
-    def spatial_obs_missing_fields
-      return [] unless SpatialAssayHelper.visium_obs_fields_required?(@field_values, @format, resolver: @resolver)
-
-      SpatialAssayHelper.visium_obs_field_paths(@format).reject { |field_path| present?(field_path) }
+      { errors: errors, warnings: warnings, valid_checks: valid_checks }
     end
 
     def perturb_enabled?

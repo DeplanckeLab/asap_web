@@ -51,7 +51,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
   def finalize_downloaded_fu!(fu, current_path, detected_format)
     parsed_url = URI.parse(fu.url.to_s.strip)
     original_filename = fu.name.presence || File.basename(parsed_url.path).presence || File.basename(current_path)
-    extension = detected_format == 'loom' ? '.loom' : '.h5ad'
+    extension = ComplianceFileCheckQueueService.extension_for_format(detected_format)
     input_filename = "input_file#{extension}"
 
     fu.update!(
@@ -152,7 +152,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
   end
 
   def rename_downloaded_file!(path, task_id, detected_format)
-    extension = detected_format == 'loom' ? '.loom' : '.h5ad'
+    extension = ComplianceFileCheckQueueService.extension_for_format(detected_format)
     final_path = File.join(temp_dir, "#{task_id}#{extension}")
     FileUtils.mv(path, final_path)
     final_path

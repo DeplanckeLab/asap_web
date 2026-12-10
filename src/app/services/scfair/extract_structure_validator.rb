@@ -1,16 +1,23 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Structural integrity checks derived from file_inventory in a minimal extract.
+  # Structural integrity checks derived from file_inventory in a minimal extract, and the file format rules
+  # of the container the AnnData object was read from (extract "container"; schema.md General Requirements
+  # "File formats", schema_spatial.md "File formats").
   class ExtractStructureValidator
     H5AD_REQUIRED_GROUPS = %w[obs var X].freeze
     LOOM_REQUIRED_GROUPS = %w[matrix col_attrs row_attrs attrs].freeze
+    FILE_FORMAT_CHECK_ID = 'h5ad.file_format'
 
-    def initialize(extract:, format:, project_compliance: false)
+    # field_values (optional): the dataset's assays, for the rule that only a spatial dataset may be an
+    # AnnData-Zarr store; without them that rule is skipped.
+    def initialize(extract:, format:, project_compliance: false, field_values: nil, resolver: nil)
       @extract = extract || {}
       @format = format.to_s
       @inventory = @extract['file_inventory'] || {}
       @project_compliance = project_compliance
+      @field_values = field_values
+      @resolver = resolver
     end
 
     def call
@@ -19,6 +26,7 @@ module Scfair
       valid_checks = []
 
       if @format == 'h5ad'
+        validate_container(errors, warnings, valid_checks)
         validate_h5ad_structure(errors, warnings, valid_checks)
       else
         validate_loom_structure(errors, warnings, valid_checks)
@@ -28,6 +36,85 @@ module Scfair
     end
 
     private
+
+    def container
+      @extract['container'].is_a?(Hash) ? @extract['container'] : {}
+    end
+
+    def file_format_message(code, **kwargs)
+      Rules.check_message(FILE_FORMAT_CHECK_ID, code, **kwargs)
+    end
+
+    def record_file_format(errors, warnings, valid_checks, field, status, code, **kwargs)
+      entry = { field: field, check_id: FILE_FORMAT_CHECK_ID, message: file_format_message(code, **kwargs) }
+      errors << entry if status == 'failed'
+      warnings << entry if status == 'warning'
+      valid_checks << entry.merge(status: status)
+    end
+
+    def validate_container(errors, warnings, valid_checks)
+      validate_zarr_store(errors, warnings, valid_checks) if container['type'].to_s == 'zarr'
+    end
+
+    # schema_spatial.md "File formats": an AnnData-Zarr store is written by AnnData (root encoding-type
+    # "anndata"), is a .zarr directory or an uncompressed .zarr.zip archive rooted at the store, has
+    # consolidated metadata (RECOMMENDED), holds a spatial dataset, and is not a SpatialData store.
+    def validate_zarr_store(errors, warnings, valid_checks)
+      encoding = container['root_encoding_type'].to_s
+      if container['spatialdata']
+        record_file_format(errors, warnings, valid_checks, 'file_format.zarr.root', 'failed', 'zarr_spatialdata')
+      elsif encoding != 'anndata'
+        record_file_format(errors, warnings, valid_checks, 'file_format.zarr.root', 'failed', 'zarr_root_encoding',
+                           found: encoding.presence || 'none')
+      else
+        record_file_format(errors, warnings, valid_checks, 'file_format.zarr.root', 'passed', 'zarr_root_passed',
+                           zarr_format: container['zarr_format'].to_s)
+      end
+
+      validate_zarr_zip(errors, warnings, valid_checks) if container['packaging'].to_s == 'zip'
+
+      if container['consolidated']
+        record_file_format(errors, warnings, valid_checks, 'file_format.zarr.consolidated', 'passed', 'zarr_consolidated')
+      else
+        record_file_format(errors, warnings, valid_checks, 'file_format.zarr.consolidated', 'warning', 'zarr_not_consolidated')
+      end
+
+      validate_zarr_spatial_dataset(errors, warnings, valid_checks)
+    end
+
+    def validate_zarr_zip(errors, warnings, valid_checks)
+      zip = container['zip'].is_a?(Hash) ? container['zip'] : {}
+      field = 'file_format.zarr.zip'
+      unless zip['root_is_store']
+        record_file_format(errors, warnings, valid_checks, field, 'failed', 'zarr_zip_root')
+        return
+      end
+
+      compressed = zip['n_compressed_entries'].to_i
+      if compressed.positive?
+        record_file_format(errors, warnings, valid_checks, field, 'failed', 'zarr_zip_compressed',
+                           count: compressed, total: zip['n_entries'].to_i)
+      else
+        record_file_format(errors, warnings, valid_checks, field, 'passed', 'zarr_zip_passed')
+      end
+    end
+
+    # schema.md "File formats": only a spatial dataset MAY be submitted as an AnnData-Zarr store.
+    def validate_zarr_spatial_dataset(errors, warnings, valid_checks)
+      return if @field_values.nil?
+
+      field = 'file_format.container'
+      assays = SpatialAssayHelper.assay_terms(@field_values, 'h5ad')
+      if assays.empty?
+        valid_checks << { field: field, check_id: FILE_FORMAT_CHECK_ID, status: 'skipped',
+                          message: file_format_message('zarr_spatial_skipped') }
+      elsif SpatialAssayHelper.any_spatial_assay?(@field_values, 'h5ad', resolver: @resolver)
+        record_file_format(errors, warnings, valid_checks, field, 'passed', 'zarr_spatial_passed')
+      else
+        record_file_format(errors, warnings, valid_checks, field, 'failed', 'zarr_not_spatial',
+                           assays: assays.first(3).join(', '))
+      end
+    end
 
     def structure
       @inventory['structure'] || {}

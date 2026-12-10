@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require 'test_helper'
+require_relative 'spatial_test_helpers'
 
 class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
+  include SpatialTestHelpers
+
   test 'warns with explicit obs column missing from column-order attribute' do
     extract = {
       'file_inventory' => {
@@ -131,5 +134,79 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
         'obs' => { 'column_names' => %w[CellID] }
       }
     }
+  end
+  # schema_spatial.md "File formats": AnnData-Zarr stores (S8).
+  def zarr_extract(container)
+    {
+      'container' => { 'type' => 'zarr', 'packaging' => 'directory', 'zarr_format' => 2, 'consolidated' => true,
+                       'root_encoding_type' => 'anndata', 'spatialdata' => false }.merge(container),
+      'file_inventory' => {
+        'structure' => { 'groups_present' => %w[obs var X] },
+        'matrix' => { 'n_obs' => 10, 'n_vars' => 100 },
+        'obs' => { 'column_names' => %w[assay_ontology_term_id] }
+      }
+    }
+  end
+
+  def validate_zarr(container: {}, assays: %w[EFO:0920126])
+    field_values = { 'obs/assay_ontology_term_id' => assays }
+    Scfair::ExtractStructureValidator.new(extract: zarr_extract(container), format: 'h5ad', field_values: field_values,
+                                          resolver: spatial_lineage_resolver).call
+  end
+
+  def file_format_errors(result)
+    result[:errors].select { |entry| entry[:check_id] == 'h5ad.file_format' }
+  end
+
+  test 'a valid AnnData-Zarr store of a spatial dataset passes the file format checks' do
+    result = validate_zarr
+    assert_empty result[:errors]
+    assert_empty result[:warnings]
+    passed = result[:valid_checks].select { |entry| entry[:check_id] == 'h5ad.file_format' }
+    assert_equal %w[file_format.container file_format.zarr.consolidated file_format.zarr.root].sort,
+                 passed.map { |entry| entry[:field] }.sort
+    assert passed.all? { |entry| entry[:status] == 'passed' }
+  end
+
+  test 'a SpatialData store is rejected in place of an AnnData-Zarr store' do
+    errors = file_format_errors(validate_zarr(container: { 'root_encoding_type' => nil, 'spatialdata' => true }))
+    assert_equal ['file_format.zarr.root'], errors.map { |entry| entry[:field] }
+    assert_match(/SpatialData store MUST NOT be submitted in place of an AnnData-Zarr store/, errors.first[:message])
+  end
+
+  test 'a Zarr store not written by AnnData is rejected' do
+    errors = file_format_errors(validate_zarr(container: { 'root_encoding_type' => nil }))
+    assert_match(/encoding-type "anndata".*found: none/, errors.first[:message])
+  end
+
+  test 'a compressed .zarr.zip archive is rejected' do
+    zip = { 'n_entries' => 40, 'n_compressed_entries' => 12, 'root_is_store' => true }
+    errors = file_format_errors(validate_zarr(container: { 'packaging' => 'zip', 'zip' => zip }))
+    assert_equal ['file_format.zarr.zip'], errors.map { |entry| entry[:field] }
+    assert_match(/MUST be uncompressed \(ZIP_STORED\): 12 of 40 entries are compressed/, errors.first[:message])
+  end
+
+  test 'a .zarr.zip archive must hold the store at its root' do
+    zip = { 'n_entries' => 40, 'n_compressed_entries' => 0, 'root_is_store' => false }
+    errors = file_format_errors(validate_zarr(container: { 'packaging' => 'zip', 'zip' => zip }))
+    assert_match(/root of the Zarr store at its root/, errors.first[:message])
+  end
+
+  test 'missing consolidated metadata is a warning' do
+    result = validate_zarr(container: { 'consolidated' => false })
+    assert_empty result[:errors]
+    assert_equal ['file_format.zarr.consolidated'], result[:warnings].map { |entry| entry[:field] }
+  end
+
+  test 'only a spatial dataset may be an AnnData-Zarr store' do
+    errors = file_format_errors(validate_zarr(assays: %w[EFO:0009899]))
+    assert_equal ['file_format.container'], errors.map { |entry| entry[:field] }
+    assert_match(/Only a spatial dataset MAY be submitted as an AnnData-Zarr store.*EFO:0009899/, errors.first[:message])
+  end
+
+  test 'an .h5ad file gets no file format entries' do
+    extract = zarr_extract({}).merge('container' => { 'type' => 'h5ad' })
+    result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad', field_values: {}).call
+    assert_empty(result[:valid_checks].select { |entry| entry[:check_id] == 'h5ad.file_format' })
   end
 end

@@ -10,7 +10,7 @@
     "fields": {
       "specification": "string — path or name of this spec file",
       "source_url": "string — absolute path or URL of the parsed source file",
-      "format": "string — source format identifier (e.g. h5ad, loom, seurat)",
+      "format": "string — source format identifier (e.g. h5ad, loom, seurat); an AnnData-Zarr store is \"h5ad\" (same AnnData layout), see container",
       "extracted_at": "string — UTC timestamp when the extract was produced (ISO 8601)"
     },
     "order": ["specification", "source_url", "format", "extracted_at"]
@@ -64,6 +64,23 @@
   },
 
   "sections": {
+    "container": {
+      "description": "AnnData files only: the container the AnnData object was read from, for the file format rules (schema.md General Requirements \"File formats\", schema_spatial.md \"File formats\").",
+      "shape": {
+        "type": "string — h5ad | zarr",
+        "packaging": "string — zarr only: directory (.zarr) | zip (.zarr.zip)",
+        "zarr_format": "integer | null — zarr only: 2 (.zgroup at the root) or 3 (zarr.json at the root); null when neither is found",
+        "consolidated": "boolean — zarr only: consolidated metadata present (.zmetadata, or consolidated_metadata in the format 3 root zarr.json)",
+        "root_encoding_type": "string | null — zarr only: encoding-type attribute of the root group (\"anndata\" when written by AnnData)",
+        "spatialdata": "boolean — zarr only: the store is a SpatialData store (root attribute spatialdata_attrs, or element groups images/labels/points/shapes/tables without an AnnData root)",
+        "zip": {
+          "n_entries": "integer — zip only: archive entries",
+          "n_compressed_entries": "integer — zip only: file entries not stored with ZIP_STORED",
+          "root_is_store": "boolean — zip only: .zgroup or zarr.json at the archive root (when false, the store is not read and the AnnData sections are empty)"
+        }
+      }
+    },
+
     "file_inventory": {
       "description": "Structural inventory of what exists in the source file.",
       "shape": {

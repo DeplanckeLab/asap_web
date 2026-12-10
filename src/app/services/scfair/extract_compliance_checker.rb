@@ -26,7 +26,8 @@ module Scfair
       structure = ExtractStructureValidator.new(
         extract: @extract,
         format: @format,
-        project_compliance: @project_compliance
+        project_compliance: @project_compliance,
+        field_values: field_values
       ).call
       errors.concat(structure[:errors])
       warnings.concat(structure[:warnings])

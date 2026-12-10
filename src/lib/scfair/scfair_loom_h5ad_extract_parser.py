@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Parse H5AD or Loom files into minimal extract JSON (extraction only, no checks).
+"""Parse H5AD, AnnData-Zarr (.zarr directory or .zarr.zip archive) or Loom files into minimal extract JSON
+(extraction only, no checks).
 
 Output matches src/config/scfair/minimal_extract_spec.json.
 
 Usage:
   python3 scripts/scfair_loom_h5ad_extract_parser.py path/to/file.h5ad
+  python3 scripts/scfair_loom_h5ad_extract_parser.py path/to/store.zarr.zip
   python3 scripts/scfair_loom_h5ad_extract_parser.py path/to/file.loom --output tmp/extract.json
   python3 scripts/scfair_loom_h5ad_extract_parser.py test [path/to/fixture.h5ad]
 """
@@ -146,8 +148,46 @@ MAX_NESTED_STRING_VALUES = 1000
 SEGMENT_ID_EXAMPLES = 3
 
 
+# Reading layer. AnnData is read from HDF5 (.h5ad, and the modalities of a .h5mu) with h5py, and from an
+# AnnData-Zarr store with zarr (schema_spatial.md "File formats"). Both expose groups (keys, "a/b" paths,
+# attrs) and arrays (shape, dtype, ndim, size, slicing) the same way, so the readers below take either;
+# zarr is imported only when a Zarr store is opened.
+_ZARR: Any = None
+
+
+def zarr_module() -> Any:
+    global _ZARR
+    if _ZARR is None:
+        try:
+            import zarr  # noqa: PLC0415 - optional, only for AnnData-Zarr stores
+        except ImportError as exc:
+            raise RuntimeError("Reading an AnnData-Zarr store needs the zarr Python package, which is not installed") from exc
+        _ZARR = zarr
+    return _ZARR
+
+
+def is_group(node: Any) -> bool:
+    if isinstance(node, h5py.Group):
+        return True
+    return _ZARR is not None and isinstance(node, _ZARR.Group)
+
+
+def is_array(node: Any) -> bool:
+    if isinstance(node, h5py.Dataset):
+        return True
+    return _ZARR is not None and isinstance(node, _ZARR.Array)
+
+
+def group_items(group: Any) -> list[tuple[str, Any]]:
+    return [(key, group[key]) for key in group.keys()]
+
+
 def is_string_dtype(dtype: np.dtype) -> bool:
-    return h5py.check_string_dtype(dtype) is not None or dtype.kind in ("S", "U")
+    if h5py.check_string_dtype(dtype) is not None or dtype.kind in ("S", "U", "T"):
+        return True
+    # Zarr string arrays (VLenUTF8) read back as plain object arrays; h5py marks its own vlen strings,
+    # so an h5py object dtype without string metadata is a vlen array of numbers.
+    return dtype.kind == "O" and h5py.check_vlen_dtype(dtype) is None
 
 
 def decode_attr(value: Any) -> Any:
@@ -298,9 +338,9 @@ def build_obs_combinations(obs_series: dict[str, list[str | None]], obs_cols: li
 
 
 def read_h5py_raw_items(node: h5py.Dataset | h5py.Group) -> list[Any] | None:
-    if isinstance(node, h5py.Dataset):
+    if is_array(node):
         raw = node[()]
-    elif isinstance(node, h5py.Group):
+    elif is_group(node):
         enc = decode_attr(node.attrs.get("encoding-type", ""))
         if enc in STRING_ARRAY_ENCODINGS and "values" in node:
             return read_h5py_raw_items(node["values"])
@@ -334,7 +374,7 @@ def read_h5py_encoded_string_series(node: h5py.Group, encoding: str) -> list[str
 
 
 def read_h5py_category_values(categories_node: h5py.Dataset | h5py.Group) -> list[str | None]:
-    if isinstance(categories_node, h5py.Dataset):
+    if is_array(categories_node):
         raw = categories_node[()]
         if isinstance(raw, np.ndarray):
             items = raw.tolist()
@@ -344,7 +384,7 @@ def read_h5py_category_values(categories_node: h5py.Dataset | h5py.Group) -> lis
             items = [raw]
         return [decode_obs_value(v) for v in items]
 
-    if isinstance(categories_node, h5py.Group):
+    if is_group(categories_node):
         enc = decode_attr(categories_node.attrs.get("encoding-type", ""))
         if enc in STRING_ARRAY_ENCODINGS and "values" in categories_node:
             return read_h5py_encoded_string_series(categories_node, enc)
@@ -355,7 +395,7 @@ def read_string_series(group: h5py.Group, key: str) -> list[str | None]:
     if key not in group:
         return []
     node = group[key]
-    if isinstance(node, h5py.Dataset):
+    if is_array(node):
         raw = node[()]
         if isinstance(raw, np.ndarray):
             items = raw.tolist()
@@ -365,7 +405,7 @@ def read_string_series(group: h5py.Group, key: str) -> list[str | None]:
             items = [raw]
         return [decode_obs_value(v) for v in items]
 
-    if isinstance(node, h5py.Group):
+    if is_group(node):
         enc = decode_attr(node.attrs.get("encoding-type", ""))
         if enc == "categorical" and "codes" in node and "categories" in node:
             codes = node["codes"][()]
@@ -387,7 +427,7 @@ def read_dataset_scalar(group: h5py.Group, key: str) -> Any | None:
     if key not in group:
         return None
     node = group[key]
-    if not isinstance(node, h5py.Dataset):
+    if not is_array(node):
         return None
     val = node[()]
     if isinstance(val, bytes):
@@ -420,7 +460,7 @@ def describe_uns_entries(group: h5py.Group) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in list_group_columns(group):
         node = group[key]
-        if isinstance(node, h5py.Group):
+        if is_group(node):
             enc = decode_attr(node.attrs.get("encoding-type", ""))
             if enc in STRING_ARRAY_ENCODINGS and "values" in node:
                 values = read_h5py_encoded_string_series(node, enc)
@@ -428,8 +468,8 @@ def describe_uns_entries(group: h5py.Group) -> dict[str, Any]:
                 if len(values) <= MAX_UNS_LIST_VALUES:
                     entry["values"] = [v or "" for v in values]
             else:
-                entry = {"kind": "group", "size": len(node.keys())}
-        elif isinstance(node, h5py.Dataset):
+                entry = {"kind": "group", "size": len(list(node.keys()))}
+        elif is_array(node):
             if node.ndim == 0 or node.size == 1:
                 val = read_dataset_scalar(group, key)
                 blank = val is None or (isinstance(val, str) and not val.strip())
@@ -453,7 +493,7 @@ def obs_category_count(group: h5py.Group, key: str, series: list[str | None] | N
     if key not in group:
         return None
     node = group[key]
-    if isinstance(node, h5py.Group) and decode_attr(node.attrs.get("encoding-type", "")) == "categorical" and "categories" in node:
+    if is_group(node) and decode_attr(node.attrs.get("encoding-type", "")) == "categorical" and "categories" in node:
         return {"n_categories": len(read_h5py_category_values(node["categories"])), "categorical": True}
     if series is None:
         return None
@@ -480,11 +520,11 @@ def build_obs_category_counts(
 
 def describe_raw(f: h5py.File, var_index: list[str] | None) -> dict[str, Any]:
     """AnnData raw: whether it exists, raw.var columns, and whether its index equals var's."""
-    if "raw" not in f or not isinstance(f["raw"], h5py.Group):
+    if "raw" not in f or not is_group(f["raw"]):
         return {"present": False}
     raw = f["raw"]
     out: dict[str, Any] = {"present": True, "x_present": "X" in raw}
-    if "var" in raw and isinstance(raw["var"], h5py.Group):
+    if "var" in raw and is_group(raw["var"]):
         raw_index = resolve_var_index_series(raw["var"])
         out["var"] = {
             "column_names": dataframe_stored_column_names(raw["var"]),
@@ -555,7 +595,7 @@ def read_matrix_dims_h5ad(f: h5py.File) -> dict[str, Any]:
         if len(sh) >= 2:
             return {"n_obs": sh[0], "n_vars": sh[1], "encoding": encoding}
 
-    if isinstance(x, h5py.Dataset) and len(x.shape) >= 2:
+    if is_array(x) and len(x.shape) >= 2:
         return {"n_obs": int(x.shape[0]), "n_vars": int(x.shape[1]), "encoding": encoding}
 
     return {"n_obs": n_obs, "n_vars": n_vars, "encoding": encoding}
@@ -577,14 +617,14 @@ def read_obsm_array_meta(obsm_group: h5py.Group, key: str) -> dict[str, Any] | N
     if key not in obsm_group:
         return None
     node = obsm_group[key]
-    if isinstance(node, h5py.Group):
+    if is_group(node):
         enc = decode_attr(node.attrs.get("encoding-type", ""))
         if enc in ("array", "dense_array") and "data" in node:
             data = np.asarray(node["data"][()])
             has_inf, has_nan = array_stats(data)
             return array_meta(data.shape, str(data.dtype), has_inf, has_nan)
         return None
-    if isinstance(node, h5py.Dataset):
+    if is_array(node):
         data = np.asarray(node[()])
         has_inf, has_nan = array_stats(data)
         return array_meta(data.shape, str(data.dtype), has_inf, has_nan)
@@ -595,7 +635,7 @@ def read_col_embedding_meta(f: h5py.File, path: str) -> dict[str, Any] | None:
     if path not in f:
         return None
     node = f[path]
-    if not isinstance(node, h5py.Dataset):
+    if not is_array(node):
         return None
     data = np.asarray(node[()])
     if data.ndim == 0:
@@ -610,12 +650,12 @@ def walk_nested_extension(
     for key in group.keys():
         node = group[key]
         rel = "/".join(prefix_parts + [key])
-        if isinstance(node, h5py.Group):
+        if is_group(node):
             if groups is not None:
                 groups.append(rel)
             walk_nested_extension(node, prefix_parts + [key], scalars, arrays, groups)
             continue
-        if not isinstance(node, h5py.Dataset):
+        if not is_array(node):
             continue
         if node.ndim == 0:
             val = node[()]
@@ -642,7 +682,7 @@ def build_nested_extension(f: h5py.File, prefix: str, include_groups: bool = Fal
     if prefix not in f:
         return None
     root = f[prefix]
-    if not isinstance(root, h5py.Group):
+    if not is_group(root):
         return None
     scalars: dict[str, Any] = {}
     arrays: dict[str, Any] = {}
@@ -663,16 +703,16 @@ def build_nested_extension(f: h5py.File, prefix: str, include_groups: bool = Fal
 def read_segmentation_ids(f: h5py.File, spatial_root: str) -> dict[str, set[str]]:
     """segment_id values of every compartment, per library that has a segmentation."""
     out: dict[str, set[str]] = {}
-    if spatial_root not in f or not isinstance(f[spatial_root], h5py.Group):
+    if spatial_root not in f or not is_group(f[spatial_root]):
         return out
-    for library_id, node in f[spatial_root].items():
-        if not isinstance(node, h5py.Group) or "segmentation" not in node:
+    for library_id, node in group_items(f[spatial_root]):
+        if not is_group(node) or "segmentation" not in node:
             continue
         segmentation = node["segmentation"]
         ids: set[str] = set()
-        if isinstance(segmentation, h5py.Group):
-            for compartment in segmentation.values():
-                if isinstance(compartment, h5py.Group):
+        if is_group(segmentation):
+            for _name, compartment in group_items(segmentation):
+                if is_group(compartment):
                     ids.update(v for v in read_string_series(compartment, "segment_id") if v is not None)
         out[library_id] = ids
     return out
@@ -903,115 +943,224 @@ def assemble_extract(parsed: dict[str, Any]) -> dict[str, Any]:
     return {**doc, **rest}
 
 
+def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
+    """Extract of one AnnData object: an .h5ad file, the root of an AnnData-Zarr store, or the global
+    obs/uns/obsm of a .h5mu file with the var, raw and X of one modality (data_root)."""
+    data = f if data_root is None else data_root
+    obs_cols = dataframe_stored_column_names(f["obs"]) if "obs" in f else []
+    var_cols = dataframe_stored_column_names(data["var"]) if "var" in data else []
+    uns_keys = list_group_columns(f["uns"]) if "uns" in f else []
+
+    dims = read_matrix_dims_h5ad(data)
+    n_obs = dims["n_obs"]
+    n_vars = dims["n_vars"]
+    matrix_encoding = dims["encoding"]
+    declared_obs = read_obs_declared_columns(f)
+    groups_present = top_level_groups(f, ["obs", "var", "X", "uns", "obsm"])
+
+    obs_series: dict[str, list[str | None]] = {}
+    if "obs" in f:
+        for col in obs_cols:
+            series = read_string_series(f["obs"], col)
+            if series:
+                obs_series[col] = series
+
+    paired_obs = build_paired_obs(obs_series, obs_cols)
+    obs_columns = build_obs_columns(obs_series, obs_cols, paired_obs)
+    obs_combinations = build_obs_combinations(obs_series, obs_cols)
+
+    uns: dict[str, Any] = {}
+    uns_scalars: dict[str, Any] = {}
+    if "uns" in f:
+        for key in uns_keys:
+            val = read_dataset_scalar(f["uns"], key)
+            if val is not None:
+                uns[key] = uns_scalar(val)
+                uns_scalars[key] = val
+
+    paired_uns = build_paired_uns(uns_scalars)
+    facet_pairs = build_facet_pairs(obs_series, obs_cols, uns_scalars, paired_uns)
+    uns_entries = describe_uns_entries(f["uns"]) if "uns" in f else {}
+    obs_category_counts = build_obs_category_counts(f["obs"] if "obs" in f else None, obs_series, uns_keys)
+
+    var_series: dict[str, list[str | None]] = {}
+    if "var" in data:
+        for col in var_cols:
+            series = read_string_series(data["var"], col)
+            if series:
+                var_series[col] = series
+    var_columns = build_var_columns(var_series, var_cols)
+
+    var_index = None
+    var_index_series = None
+    if "var" in data:
+        var_index_series = resolve_var_index_series(data["var"])
+        if var_index_series:
+            var_index = var_column(var_index_series)
+    raw_doc = describe_raw(data, var_index_series)
+
+    obsm_keys = list(f["obsm"].keys()) if "obsm" in f else []
+    obsm: dict[str, Any] = {}
+    if "obsm" in f:
+        for key in obsm_keys:
+            meta = read_obsm_array_meta(f["obsm"], key)
+            if meta:
+                obsm[key] = meta
+
+    extensions: dict[str, Any] = {}
+    spatial = build_nested_extension(f, "uns/spatial", include_groups=True)
+    if spatial:
+        extensions["spatial"] = spatial
+    segment_ids = summarize_segment_ids(f, "uns/spatial", obs_series)
+    perturb = build_nested_extension(f, "uns/genetic_perturbations")
+    if perturb:
+        extensions["genetic_perturbations"] = perturb
+
+    matrix_inventory: dict[str, Any] = {"n_obs": n_obs, "n_vars": n_vars}
+    if matrix_encoding:
+        matrix_inventory["encoding"] = str(matrix_encoding)
+
+    obs_inventory: dict[str, Any] = {"column_names": obs_cols}
+    if declared_obs:
+        obs_inventory["declared_column_names"] = declared_obs
+    if obs_category_counts:
+        obs_inventory["category_counts"] = obs_category_counts
+
+    var_doc: dict[str, Any] = {"columns": var_columns}
+    if var_index is not None:
+        var_doc["index"] = var_index
+
+    return {
+        "file_inventory": {
+            "matrix": matrix_inventory,
+            "structure": {"groups_present": groups_present},
+            "obs": obs_inventory,
+            "var": {"column_names": var_cols},
+            "uns": {"top_level_keys": uns_keys, "entries": uns_entries},
+            "obsm": {"keys": obsm_keys},
+        },
+        "raw": raw_doc,
+        "uns": uns,
+        "paired_fields": {"obs": paired_obs, "uns": paired_uns},
+        "facet_pairs": facet_pairs,
+        "obs": {
+            "columns": obs_columns,
+            "combinations": obs_combinations,
+            **({"segment_ids": segment_ids} if segment_ids else {}),
+        },
+        "var": var_doc,
+        "extensions": extensions or None,
+        "obsm": obsm or None,
+    }
+
+
+
+
 def parse_h5ad(file_path: Path) -> dict[str, Any]:
     with h5py.File(file_path, "r") as f:
-        obs_cols = dataframe_stored_column_names(f["obs"]) if "obs" in f else []
-        var_cols = dataframe_stored_column_names(f["var"]) if "var" in f else []
-        uns_keys = list_group_columns(f["uns"]) if "uns" in f else []
+        parsed = parse_anndata(f)
+    return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": {"type": "h5ad"}, **parsed}
 
-        dims = read_matrix_dims_h5ad(f)
-        n_obs = dims["n_obs"]
-        n_vars = dims["n_vars"]
-        matrix_encoding = dims["encoding"]
-        declared_obs = read_obs_declared_columns(f)
-        groups_present = top_level_groups(f, ["obs", "var", "X", "uns", "obsm"])
 
-        obs_series: dict[str, list[str | None]] = {}
-        if "obs" in f:
-            for col in obs_cols:
-                series = read_string_series(f["obs"], col)
-                if series:
-                    obs_series[col] = series
+# AnnData-Zarr (schema_spatial.md "File formats"): a directory with the .zarr extension, or an uncompressed
+# ZIP archive (ZIP_STORED) with the .zarr.zip extension whose root is the root of the store; Zarr format 2 or 3.
+ZARR_DIR_SUFFIX = ".zarr"
+ZARR_ZIP_SUFFIX = ".zarr.zip"
+ZARR_V2_ROOT_FILES = (".zgroup", ".zattrs", ".zmetadata")
+ZARR_V3_ROOT_FILE = "zarr.json"
+# A SpatialData store holds its elements in these groups (its AnnData tables under "tables").
+SPATIALDATA_ELEMENT_GROUPS = ("images", "labels", "points", "shapes", "tables")
 
-        paired_obs = build_paired_obs(obs_series, obs_cols)
-        obs_columns = build_obs_columns(obs_series, obs_cols, paired_obs)
-        obs_combinations = build_obs_combinations(obs_series, obs_cols)
 
-        uns: dict[str, Any] = {}
-        uns_scalars: dict[str, Any] = {}
-        if "uns" in f:
-            for key in uns_keys:
-                val = read_dataset_scalar(f["uns"], key)
-                if val is not None:
-                    uns[key] = uns_scalar(val)
-                    uns_scalars[key] = val
+def zarr_packaging(file_path: Path) -> str | None:
+    name = file_path.name.lower()
+    if name.endswith(ZARR_ZIP_SUFFIX):
+        return "zip"
+    if name.endswith(ZARR_DIR_SUFFIX):
+        return "directory"
+    return None
 
-        paired_uns = build_paired_uns(uns_scalars)
-        facet_pairs = build_facet_pairs(obs_series, obs_cols, uns_scalars, paired_uns)
-        uns_entries = describe_uns_entries(f["uns"]) if "uns" in f else {}
-        obs_category_counts = build_obs_category_counts(f["obs"] if "obs" in f else None, obs_series, uns_keys)
 
-        var_series: dict[str, list[str | None]] = {}
-        if "var" in f:
-            for col in var_cols:
-                series = read_string_series(f["var"], col)
-                if series:
-                    var_series[col] = series
-        var_columns = build_var_columns(var_series, var_cols)
+def zarr_store_layout(file_path: Path, packaging: str) -> dict[str, Any]:
+    """Zarr format version, consolidated metadata and, for a ZIP archive, its compression and root, read
+    from the store's file names (before zarr opens it)."""
+    import zipfile  # noqa: PLC0415
 
-        var_index = None
-        var_index_series = None
-        if "var" in f:
-            var_index_series = resolve_var_index_series(f["var"])
-            if var_index_series:
-                var_index = var_column(var_index_series)
-        raw_doc = describe_raw(f, var_index_series)
+    info: dict[str, Any] = {"type": "zarr", "packaging": packaging}
+    if packaging == "zip":
+        with zipfile.ZipFile(file_path) as archive:
+            entries = archive.infolist()
+            names = {entry.filename for entry in entries}
+            info["zip"] = {
+                "n_entries": len(entries),
+                "n_compressed_entries": sum(1 for e in entries if e.compress_type != zipfile.ZIP_STORED and not e.is_dir()),
+                "root_is_store": bool(names & set(ZARR_V2_ROOT_FILES + (ZARR_V3_ROOT_FILE,))),
+            }
+            v3_root = archive.read(ZARR_V3_ROOT_FILE) if ZARR_V3_ROOT_FILE in names else None
+    else:
+        names = {child.name for child in file_path.iterdir()} if file_path.is_dir() else set()
+        v3_root = (file_path / ZARR_V3_ROOT_FILE).read_bytes() if ZARR_V3_ROOT_FILE in names else None
+    if v3_root is not None:
+        info["zarr_format"] = 3
+        try:
+            info["consolidated"] = json.loads(v3_root).get("consolidated_metadata") is not None
+        except ValueError:
+            info["consolidated"] = False
+    elif ".zgroup" in names:
+        info["zarr_format"] = 2
+        info["consolidated"] = ".zmetadata" in names
+    else:
+        info["zarr_format"] = None
+        info["consolidated"] = False
+    return info
 
-        obsm_keys = list(f["obsm"].keys()) if "obsm" in f else []
-        obsm: dict[str, Any] = {}
-        if "obsm" in f:
-            for key in obsm_keys:
-                meta = read_obsm_array_meta(f["obsm"], key)
-                if meta:
-                    obsm[key] = meta
 
-        extensions: dict[str, Any] = {}
-        spatial = build_nested_extension(f, "uns/spatial", include_groups=True)
-        if spatial:
-            extensions["spatial"] = spatial
-        segment_ids = summarize_segment_ids(f, "uns/spatial", obs_series)
-        perturb = build_nested_extension(f, "uns/genetic_perturbations")
-        if perturb:
-            extensions["genetic_perturbations"] = perturb
+def open_zarr_root(file_path: Path, info: dict[str, Any]) -> tuple[Any, Any]:
+    """Root group of the store (read-only) and the ZIP store to close, or None."""
+    zarr = zarr_module()
+    major = int(str(zarr.__version__).split(".")[0])
+    if info.get("zarr_format") == 3 and major < 3:
+        raise RuntimeError(
+            f"Zarr format 3 store: reading it needs zarr-python 3 or later (installed: zarr {zarr.__version__}). "
+            "Submit the dataset as a Zarr format 2 store or as an .h5ad file until then"
+        )
+    if info.get("zarr_format") is None:
+        raise RuntimeError(f"Not a Zarr store: no .zgroup or zarr.json at the root of {file_path.name}")
+    store = zarr.storage.ZipStore(str(file_path), mode="r") if info["packaging"] == "zip" else str(file_path)
+    try:
+        if info.get("consolidated"):
+            root = zarr.open_consolidated(store, mode="r")
+        else:
+            root = zarr.open_group(store, mode="r")
+    except Exception:
+        if info["packaging"] == "zip":
+            store.close()
+        raise
+    return root, (store if info["packaging"] == "zip" else None)
 
-        matrix_inventory: dict[str, Any] = {"n_obs": n_obs, "n_vars": n_vars}
-        if matrix_encoding:
-            matrix_inventory["encoding"] = str(matrix_encoding)
 
-        obs_inventory: dict[str, Any] = {"column_names": obs_cols}
-        if declared_obs:
-            obs_inventory["declared_column_names"] = declared_obs
-        if obs_category_counts:
-            obs_inventory["category_counts"] = obs_category_counts
-
-        var_doc: dict[str, Any] = {"columns": var_columns}
-        if var_index is not None:
-            var_doc["index"] = var_index
-
-        return {
-            "source_url": str(file_path.resolve()),
-            "format": "h5ad",
-            "file_inventory": {
-                "matrix": matrix_inventory,
-                "structure": {"groups_present": groups_present},
-                "obs": obs_inventory,
-                "var": {"column_names": var_cols},
-                "uns": {"top_level_keys": uns_keys, "entries": uns_entries},
-                "obsm": {"keys": obsm_keys},
-            },
-            "raw": raw_doc,
-            "uns": uns,
-            "paired_fields": {"obs": paired_obs, "uns": paired_uns},
-            "facet_pairs": facet_pairs,
-            "obs": {
-                "columns": obs_columns,
-                "combinations": obs_combinations,
-                **({"segment_ids": segment_ids} if segment_ids else {}),
-            },
-            "var": var_doc,
-            "extensions": extensions or None,
-            "obsm": obsm or None,
-        }
+def parse_zarr(file_path: Path) -> dict[str, Any]:
+    packaging = zarr_packaging(file_path)
+    info = zarr_store_layout(file_path, packaging)
+    if info["packaging"] == "zip" and not info["zip"]["root_is_store"]:
+        # The archive holds the store in a sub-folder: report it rather than read a wrong root.
+        info["root_encoding_type"] = None
+        info["spatialdata"] = False
+        return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": info,
+                **parse_anndata({})}
+    root, zip_store = open_zarr_root(file_path, info)
+    try:
+        root_attrs = root.attrs
+        encoding = decode_attr(root_attrs.get("encoding-type"))
+        info["root_encoding_type"] = str(encoding) if encoding is not None else None
+        info["spatialdata"] = "spatialdata_attrs" in root_attrs or (
+            encoding != "anndata" and any(name in root for name in SPATIALDATA_ELEMENT_GROUPS)
+        )
+        parsed = parse_anndata(root)
+    finally:
+        if zip_store is not None:
+            zip_store.close()
+    return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": info, **parsed}
 
 
 def parse_loom(file_path: Path) -> dict[str, Any]:
@@ -1129,9 +1278,119 @@ def parse_file(file_path: Path) -> dict[str, Any]:
         parsed = parse_h5ad(file_path)
     elif ext == ".loom":
         parsed = parse_loom(file_path)
+    elif zarr_packaging(file_path):
+        parsed = parse_zarr(file_path)
     else:
-        raise ValueError(f"Unsupported extension: {ext} (expected .h5ad or .loom)")
+        raise ValueError(f"Unsupported extension: {ext} (expected .h5ad, .zarr, .zarr.zip or .loom)")
     return assemble_extract(parsed)
+
+
+def write_test_anndata(root: Any, string_dataset: Any) -> None:
+    """A small AnnData layout written through h5py or zarr: obs with a categorical and an index, var,
+    CSR X, uns scalars and a string list."""
+    root.attrs["encoding-type"] = "anndata"
+    root.attrs["encoding-version"] = "0.1.0"
+    obs = root.create_group("obs")
+    obs.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": ["assay_ontology_term_id", "donor_id"]})
+    string_dataset(obs, "_index", ["c1", "c2", "c3"])
+    assay = obs.create_group("assay_ontology_term_id")
+    assay.attrs["encoding-type"] = "categorical"
+    string_dataset(assay, "categories", ["EFO:0920126"])
+    assay.create_dataset("codes", data=np.array([0, 0, 0], dtype=np.int8))
+    string_dataset(obs, "donor_id", ["d1", "d1", "d2"])
+    var = root.create_group("var")
+    var.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": ["feature_is_filtered"]})
+    string_dataset(var, "_index", ["ENSG00000000001", "ENSG00000000002"])
+    var.create_dataset("feature_is_filtered", data=np.array([False, False]))
+    x = root.create_group("X")
+    x.attrs.update({"encoding-type": "csr_matrix", "shape": [3, 2]})
+    x.create_dataset("data", data=np.array([1, 2, 5], dtype=np.float32))
+    x.create_dataset("indices", data=np.array([0, 1, 1], dtype=np.int32))
+    x.create_dataset("indptr", data=np.array([0, 1, 2, 3], dtype=np.int64))
+    uns = root.create_group("uns")
+    string_dataset(uns, "title", "A title")
+    uns.create_dataset("ensembl_release", data=np.int64(110))
+    string_dataset(uns, "batch_condition", ["donor_id"])
+
+
+def run_zarr_self_tests(tmp: Path, assert_true: Any) -> None:
+    """AnnData-Zarr stores read like .h5ad files; store layout facts for the file format rules."""
+    try:
+        zarr = zarr_module()
+    except RuntimeError:
+        print("Skipping AnnData-Zarr tests (zarr not installed)")
+        return
+    import zipfile  # noqa: PLC0415
+
+    def h5_strings(group: Any, key: str, values: Any) -> None:
+        group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
+
+    def zarr_strings(group: Any, key: str, values: Any) -> None:
+        if isinstance(values, str):
+            group.create_dataset(key, data=np.array(values), shape=())
+        else:
+            group.create_dataset(key, data=np.array(values, dtype=object), dtype=object, object_codec=zarr_codec_vlen())
+
+    def zarr_codec_vlen() -> Any:
+        import numcodecs  # noqa: PLC0415
+
+        return numcodecs.VLenUTF8()
+
+    h5_path = tmp / "same.h5ad"
+    with h5py.File(h5_path, "w") as h:
+        write_test_anndata(h, h5_strings)
+    zarr_path = tmp / "same.zarr"
+    write_test_anndata(zarr.open_group(str(zarr_path), mode="w"), zarr_strings)
+    from_h5 = parse_file(h5_path)
+    from_zarr = parse_file(zarr_path)
+    keep = lambda ex: {k: v for k, v in ex.items() if k not in ("source_url", "extracted_at", "container")}  # noqa: E731
+    assert_true(keep(from_h5) == keep(from_zarr), "AnnData-Zarr store extracts like the same .h5ad")
+    assert_true(from_zarr["format"] == "h5ad", "AnnData-Zarr validated with AnnData paths")
+    assert_true(
+        from_zarr["container"] == {"type": "zarr", "packaging": "directory", "zarr_format": 2, "consolidated": False,
+                                   "root_encoding_type": "anndata", "spatialdata": False},
+        "Zarr directory layout recorded",
+    )
+    zarr.consolidate_metadata(str(zarr_path))
+    assert_true(parse_file(zarr_path)["container"]["consolidated"], "consolidated metadata detected")
+
+    def zip_store(name: str, compression: int, prefix: str = "") -> Path:
+        out = tmp / name
+        with zipfile.ZipFile(out, "w", compression) as archive:
+            for path in sorted(zarr_path.rglob("*")):
+                if path.is_file():
+                    archive.write(path, prefix + str(path.relative_to(zarr_path)))
+        return out
+
+    stored = parse_file(zip_store("same.zarr.zip", zipfile.ZIP_STORED))
+    assert_true(keep(stored) == keep(from_h5), ".zarr.zip extracts like the same .h5ad")
+    assert_true(stored["container"]["zip"]["n_compressed_entries"] == 0 and stored["container"]["zip"]["root_is_store"],
+                "uncompressed .zarr.zip rooted at the store")
+    deflated = parse_file(zip_store("deflated.zarr.zip", zipfile.ZIP_DEFLATED))
+    assert_true(deflated["container"]["zip"]["n_compressed_entries"] > 0, "compressed .zarr.zip entries counted")
+    nested = parse_file(zip_store("nested.zarr.zip", zipfile.ZIP_STORED, prefix="same.zarr/"))
+    assert_true(not nested["container"]["zip"]["root_is_store"] and nested["file_inventory"]["matrix"]["n_obs"] is None,
+                ".zarr.zip with the store in a sub-folder is not read")
+
+    sdata_path = tmp / "sdata.zarr"
+    sdata = zarr.open_group(str(sdata_path), mode="w")
+    sdata.attrs["spatialdata_attrs"] = {"version": "0.2"}
+    write_test_anndata(sdata.create_group("tables/table"), zarr_strings)
+    sdata.create_group("shapes")
+    from_sdata = parse_file(sdata_path)
+    assert_true(from_sdata["container"]["spatialdata"] and from_sdata["container"]["root_encoding_type"] is None,
+                "SpatialData store detected")
+
+    v3_path = tmp / "v3.zarr"
+    v3_path.mkdir()
+    (v3_path / "zarr.json").write_text(json.dumps({"zarr_format": 3, "node_type": "group", "attributes": {}}))
+    assert_true(zarr_store_layout(v3_path, "directory")["zarr_format"] == 3, "Zarr format 3 detected")
+    if int(str(zarr.__version__).split(".")[0]) < 3:
+        try:
+            parse_file(v3_path)
+            assert_true(False, "Zarr format 3 needs zarr-python 3")
+        except RuntimeError as exc:
+            assert_true("zarr-python 3" in str(exc), "Zarr format 3 with zarr 2 raises a clear error")
 
 
 def run_self_tests(fixture_path: Path | None = None) -> None:
@@ -1331,6 +1590,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
                 "segment_id duplicates and unknown values per library",
             )
             assert_true(summarize_segment_ids(h, "uns/spatial", {"segment_id": ["na"]}) is None, "segment summary needs both columns")
+        run_zarr_self_tests(Path(tmp), assert_true)
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

@@ -60,6 +60,30 @@ class IsolatedComplianceUrlDownloadJobTest < TestBaseWithoutFixtures
     assert_equal false, File.exist?(source_path)
   end
 
+  test 'finalize_downloaded_fu keeps the .zarr.zip extension of an AnnData-Zarr archive' do
+    source_path = File.join(@tmp_root, 'downloaded.zarr.zip')
+    File.write(source_path, 'zip-bytes')
+    fu = register_for_test_cleanup(
+      Fu.create!(
+        upload_file_name: 'pending.download',
+        upload_file_size: 0,
+        name: 'spatial.zarr.zip',
+        status: 'downloading',
+        upload_type: @upload_type_id,
+        user_id: nil,
+        project_key: 'abc123',
+        url: 'https://example.com/path/spatial.zarr.zip',
+        compliance_schema_id: 'scfair_7_1_0',
+        compliance_task_id: SecureRandom.uuid
+      )
+    )
+
+    IsolatedComplianceUrlDownloadJob.new.finalize_downloaded_fu!(fu, source_path, 'zarr.zip')
+
+    assert_equal 'input_file.zarr.zip', fu.reload.upload_file_name
+    assert File.exist?(fu.file_path.to_s)
+  end
+
   test 'perform validates inline after download instead of enqueueing a separate job' do
     task_id = SecureRandom.uuid
     fu = register_for_test_cleanup(

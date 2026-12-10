@@ -1901,6 +1901,7 @@ checks:
     - loom.mapping_manifest
     h5ad_only:
     - h5ad.structure
+    - h5ad.file_format
     - h5ad.embeddings
     - h5ad.matrix_encoding
   obs.label_pairs:
@@ -2365,6 +2366,31 @@ checks:
     - 'AnnData groups exist: obs, var, X'
     - obs column-order metadata matches stored columns
     - Required obs and uns fields are present
+  h5ad.file_format:
+    label: File format (H5AD, AnnData-Zarr)
+    formats:
+    - h5ad
+    summary: 'A dataset is a single .h5ad file; a spatial dataset MAY instead be an AnnData-Zarr store
+      (schema.md General Requirements "File formats", schema_spatial.md "File formats").'
+    rollup:
+    - 'AnnData-Zarr store (.zarr directory or .zarr.zip archive, Zarr format 2 or 3): only for a spatial dataset'
+    - 'Root group written by AnnData (encoding-type "anndata"); a SpatialData store must not be submitted
+      in place of an AnnData-Zarr store'
+    - '.zarr.zip: an uncompressed ZIP archive (ZIP_STORED) whose root is the root of the Zarr store'
+    - 'Consolidated metadata is recommended (warning when absent)'
+    - 'The content rules are the same as for an .h5ad file'
+    messages:
+      zarr_root_passed: 'AnnData-Zarr store written by AnnData (Zarr format %{zarr_format}, root encoding-type "anndata")'
+      zarr_root_encoding: 'The root group of an AnnData-Zarr store MUST have the attribute encoding-type "anndata" (written by AnnData write_zarr); found: %{found}'
+      zarr_spatialdata: 'This is a SpatialData store: a SpatialData store MUST NOT be submitted in place of an AnnData-Zarr store (write its AnnData table with AnnData write_zarr; the SpatialData store MAY be provided in addition)'
+      zarr_zip_root: 'The .zarr.zip archive MUST have the root of the Zarr store at its root (zip the content of the .zarr directory, not the directory itself)'
+      zarr_zip_compressed: 'The .zarr.zip archive MUST be uncompressed (ZIP_STORED): %{count} of %{total} entries are compressed'
+      zarr_zip_passed: 'The .zarr.zip archive is uncompressed and rooted at the Zarr store'
+      zarr_consolidated: 'Consolidated metadata present'
+      zarr_not_consolidated: 'Consolidated metadata is RECOMMENDED for an AnnData-Zarr store (e.g. zarr.consolidate_metadata)'
+      zarr_spatial_passed: 'AnnData-Zarr store holding a spatial dataset'
+      zarr_not_spatial: 'Only a spatial dataset MAY be submitted as an AnnData-Zarr store; submit this dataset as an .h5ad file (assays: %{assays})'
+      zarr_spatial_skipped: 'assay_ontology_term_id values not available: the AnnData-Zarr format rule was not checked'
   h5ad.embeddings:
     label: obsm/varm/obsp/varp checks
     formats:

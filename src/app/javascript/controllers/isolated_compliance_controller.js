@@ -182,7 +182,7 @@ class IsolatedComplianceController extends Controller {
 
   allowedComplianceExtension(filenameOrUrl) {
     const value = (filenameOrUrl || "").trim().toLowerCase()
-    return value.endsWith(".loom") || value.endsWith(".h5ad")
+    return value.endsWith(".loom") || value.endsWith(".h5ad") || value.endsWith(".zarr.zip")
   }
 
   unsupportedFormatErrorHtml() {
@@ -192,7 +192,7 @@ class IsolatedComplianceController extends Controller {
     const newProjectUrl = this.newProjectLinkUrl()
     return `
       <span class="text-red-700">
-        This tool supports only Loom (.loom) and H5AD (.h5ad) file formats.
+        This tool supports only Loom (.loom), H5AD (.h5ad) and AnnData-Zarr (.zarr.zip, for spatial datasets) file formats.
         For other file formats supported by ASAP, you can
         <a href="${this.escape(newProjectUrl)}" class="text-blue-600 hover:underline" data-new-project-link data-action="click->isolated-compliance#openNewProject">create an ASAP project</a>
         and then run the compliance tool on the project

@@ -951,6 +951,7 @@ class FusController < ApplicationController
   def extract_upload_extension(filename)
     normalized = filename.to_s.downcase
     multi_part_extension = %w[
+      .zarr.zip
       .tsv.bgz.tbi
       .tsv.bgz
       .tsv.gz

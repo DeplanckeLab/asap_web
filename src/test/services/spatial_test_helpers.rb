@@ -19,10 +19,13 @@ module SpatialTestHelpers
     'EFO:0009899' => %w[EFO:0008995]
   }.freeze
 
-  # Stubbed OntologyLineageResolver: descendant_of? from SPATIAL_LINEAGE (a term counts as its own descendant).
+  # Stubbed OntologyLineageResolver: descendant_of? from SPATIAL_LINEAGE, strict by default like the real
+  # resolver (a term is its own descendant only with include_self: true).
   def spatial_lineage_resolver(lineage = SPATIAL_LINEAGE)
     resolver = Object.new
-    resolver.define_singleton_method(:descendant_of?) { |term, root| term == root || Array(lineage[term]).include?(root) }
+    resolver.define_singleton_method(:descendant_of?) do |term, root, include_self: false|
+      (include_self && term == root) || Array(lineage[term]).include?(root)
+    end
     resolver
   end
 

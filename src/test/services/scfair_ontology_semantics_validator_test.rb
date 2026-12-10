@@ -4,11 +4,21 @@ require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
 
 class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
+  Check = Scfair::OntologyLineageResolver::Check
+
+  # Resolver stub: every term exists and every descent holds.
+  def always_descendant_resolver
+    resolver = Object.new
+    resolver.define_singleton_method(:exists?) { |_id| true }
+    resolver.define_singleton_method(:check) { |_id, _root, include_self: false| Check.new(:yes, nil) }
+    resolver
+  end
+
   test 'emits semantic subchecks without aggregate field checks' do
     field_values = { 'obs/cell_type_ontology_term_id' => ['CL:0000001'] }
     resolver = Minitest::Mock.new
     resolver.expect :exists?, true, ['CL:0000001']
-    resolver.expect :descendant_of?, true, ['CL:0000001', 'CL:0000000']
+    resolver.expect :check, Check.new(:yes, nil), ['CL:0000001', 'CL:0000000'], include_self: false
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -27,21 +37,12 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
   end
 
   test 'skips banned and descendant subchecks when rules do not define them' do
-    field_values = { 'obs/disease_ontology_term_id' => ['MONDO:0000001'] }
-    resolver = Minitest::Mock.new
-    resolver.expect :exists?, true, ['MONDO:0000001']
-    resolver.expect :descendant_of?, true, ['MONDO:0000001', 'MONDO:0000001']
+    result = semantic_result({ 'obs/disease_ontology_term_id' => ['MONDO:0005015'] }, edges: [%w[MONDO:0005015 MONDO:0000001]])
+    fields = result[:valid_checks].map { |check| check[:field] }
 
-    Scfair::OntologyLineageResolver.stub(:new, resolver) do
-      result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
-      fields = result[:valid_checks].map { |check| check[:field] }
-
-      assert_includes fields, 'ontology.semantics.disease_ontology_term_id.allowed_terms'
-      assert_includes fields, 'ontology.semantics.disease_ontology_term_id.descendants'
-      refute fields.any? { |field| field.end_with?('.banned_terms') && field.include?('disease_ontology_term_id') }
-    end
-
-    resolver.verify
+    assert_includes fields, 'ontology.semantics.disease_ontology_term_id.allowed_terms'
+    assert_includes fields, 'ontology.semantics.disease_ontology_term_id.descendants'
+    refute fields.any? { |field| field.end_with?('.banned_terms') && field.include?('disease_ontology_term_id') }
   end
 
   test 'skips descendant checks for cellosaurus tissue terms' do
@@ -67,7 +68,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     }
     resolver = Minitest::Mock.new
     resolver.expect :exists?, true, ['CL:0000084']
-    resolver.expect :descendant_of?, true, ['CL:0000084', 'CL:0000000']
+    resolver.expect :check, Check.new(:yes, nil), ['CL:0000084', 'CL:0000000'], include_self: false
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -88,9 +89,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
         'CL:0008065 || GABAergic neuron'
       ]
     }
-    resolver = Object.new
-    resolver.define_singleton_method(:exists?) { |_id| true }
-    resolver.define_singleton_method(:descendant_of?) { |_id, _root| true }
+    resolver = always_descendant_resolver
 
     term1 = Struct.new(:name).new('hematopoietic stem cell')
     term2 = Struct.new(:name).new('GABAergic neuron')
@@ -117,9 +116,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
         'CL:0008065 || GABAergic neuron'
       ]
     }
-    resolver = Object.new
-    resolver.define_singleton_method(:exists?) { |_id| true }
-    resolver.define_singleton_method(:descendant_of?) { |_id, _root| true }
+    resolver = always_descendant_resolver
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -148,7 +145,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     field_values = { 'obs/cell_type_ontology_term_id' => ['CL:0000001', 'unknown'] }
     resolver = Minitest::Mock.new
     resolver.expect :exists?, true, ['CL:0000001']
-    resolver.expect :descendant_of?, true, ['CL:0000001', 'CL:0000000']
+    resolver.expect :check, Check.new(:yes, nil), ['CL:0000001', 'CL:0000000'], include_self: false
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -189,9 +186,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
       'obs/cell_type_ontology_term_id' => %w[CL:0000037 CL:0008065],
       'obs/cell_type' => ['GABAergic neuron', 'hematopoietic stem cell']
     }
-    resolver = Object.new
-    resolver.define_singleton_method(:exists?) { |_id| true }
-    resolver.define_singleton_method(:descendant_of?) { |_id, _root| true }
+    resolver = always_descendant_resolver
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -239,9 +234,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     field_values = {
       'obs/cell_type_ontology_term_id' => %w[CL:0002214 CL:0002211 CL:0000136 CL:0002320 CL:0002212]
     }
-    resolver = Object.new
-    resolver.define_singleton_method(:exists?) { |_id| true }
-    resolver.define_singleton_method(:descendant_of?) { |_id, _root| true }
+    resolver = always_descendant_resolver
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -256,9 +249,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     field_values = {
       'obs/cell_type_ontology_term_id' => ['CL:0000540 || CL:0000136', 'CL:0000001']
     }
-    resolver = Object.new
-    resolver.define_singleton_method(:exists?) { |_id| true }
-    resolver.define_singleton_method(:descendant_of?) { |_id, _root| true }
+    resolver = always_descendant_resolver
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -275,9 +266,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     field_values = {
       'obs/tissue_ontology_term_id' => ['UBERON:0002048 || UBERON:0002048']
     }
-    resolver = Object.new
-    resolver.define_singleton_method(:exists?) { |_id| true }
-    resolver.define_singleton_method(:descendant_of?) { |_id, _root| true }
+    resolver = always_descendant_resolver
 
     Scfair::OntologyLineageResolver.stub(:new, resolver) do
       result = Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
@@ -289,11 +278,19 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     end
   end
 
-  # Resolver stub: every term exists; descendant_of? follows the listed [term, root] edges, and a
-  # term is its own descendant (as OntologyLineageResolver).
-  EdgeResolver = Struct.new(:edges) do
+  # Resolver stub: every term exists; check follows the listed [term, root] edges ("unknown" ones are
+  # not verifiable), and a root is its own descendant only with include_self (as OntologyLineageResolver).
+  EdgeResolver = Struct.new(:edges, :unknown) do
     def exists?(_term) = true
-    def descendant_of?(term, root) = term == root || edges.include?([term, root])
+
+    def check(term, root, include_self: false)
+      status = if term == root then include_self ? :yes : :no
+               elsif Array(unknown).include?([term, root]) then :unknown
+               elsif edges.include?([term, root]) then :yes
+               else :no
+               end
+      Scfair::OntologyLineageResolver::Check.new(status, status == :unknown ? "lineage of #{root} not available" : nil)
+    end
   end
 
   # NCBI lineages for the organism_overrides clade keys (Drosophila melanogaster under Diptera 7147).
@@ -302,9 +299,9 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     def self_and_ancestors(tax_id) = lineages.fetch(tax_id.to_i, [tax_id.to_i])
   end
 
-  def semantic_result(field_values, edges: [])
+  def semantic_result(field_values, edges: [], unknown: [])
     NcbiTaxonomyLineageResolver.stub(:shared, TaxonLineageStub.new(TAXON_LINEAGES)) do
-      Scfair::OntologyLineageResolver.stub(:new, EdgeResolver.new(edges)) do
+      Scfair::OntologyLineageResolver.stub(:new, EdgeResolver.new(edges, unknown)) do
         Scfair::OntologySemanticsValidator.new(field_values: field_values, format: 'h5ad').call
       end
     end
@@ -394,7 +391,7 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     )
     messages = field_errors(result, 'tissue_ontology_term_id')
     assert_includes messages, 'CL:0000540: must not be under CL:0000000'
-    assert_includes messages, 'UBERON:0003100: forbidden term for tissue_ontology_term_id'
+    assert_includes messages, 'UBERON:0003100: must not be under UBERON:0003100'
     assert_includes messages, 'WBbt:0007849: forbidden term for tissue_ontology_term_id'
     refute messages.any? { |message| message.start_with?('UBERON:0002048') }
   end
@@ -430,5 +427,121 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     assert ordering, 'expected ordering error'
     assert_includes ordering[:message], 'not sorted lexically'
     assert_includes ordering[:message], 'duplicate term PATO:0000383'
+  end
+
+  # G3: "the most accurate descendant of X" excludes X itself (schema.md "Descendants and
+  # cross-referenced terms": X itself is included only where the text says so).
+  test 'validation roots are not valid values themselves' do
+    cell = semantic_result({ 'obs/cell_type_ontology_term_id' => %w[CL:0000000 CL:0000540] }, edges: [%w[CL:0000540 CL:0000000]])
+    assert_equal ['CL:0000000: must be a descendant of CL:0000000, not a root itself'], field_errors(cell, 'cell_type_ontology_term_id')
+
+    tissue = semantic_result({ 'obs/tissue_type' => ['tissue'], 'obs/tissue_ontology_term_id' => ['UBERON:0001062'] })
+    assert_includes field_errors(tissue, 'tissue_ontology_term_id'), 'UBERON:0001062: must be a descendant of UBERON:0001062, not a root itself'
+
+    assay = semantic_result({ 'obs/assay_ontology_term_id' => ['EFO:0002772'] })
+    assert_includes field_errors(assay, 'assay_ontology_term_id').join, 'EFO:0002772: must be a descendant of'
+
+    ethnicity = semantic_result({ 'obs/self_reported_ethnicity_ontology_term_id' => ['HANCESTRO:0601'] })
+    assert_includes field_errors(ethnicity, 'self_reported_ethnicity_ontology_term_id').join, 'HANCESTRO:0601: must be a descendant of'
+  end
+
+  test 'disease accepts MONDO:0021178 itself but not MONDO:0000001 itself' do
+    injury = semantic_result({ 'obs/disease_ontology_term_id' => ['MONDO:0021178'] })
+    assert_empty field_errors(injury, 'disease_ontology_term_id')
+
+    disease = semantic_result({ 'obs/disease_ontology_term_id' => ['MONDO:0000001'] })
+    assert_includes field_errors(disease, 'disease_ontology_term_id').join, 'MONDO:0000001: must be a descendant of'
+  end
+
+  test 'include_roots: true accepts a root itself' do
+    rules = Scfair::Rules.semantic_rules_for('cell_type_ontology_term_id').merge(include_roots: true)
+    Scfair::OntologySemanticRules.stub(:rules_for, ->(field, organism: nil) { field == 'cell_type_ontology_term_id' ? rules : Scfair::Rules.semantic_rules_for(field, organism: organism) }) do
+      result = semantic_result({ 'obs/cell_type_ontology_term_id' => ['CL:0000000'] })
+      assert_empty field_errors(result, 'cell_type_ontology_term_id')
+    end
+  end
+
+  # D1 / O2: the taxon-specific stage roots are strict too. HsapDv:0000000 and MmusDv:0000000 still pass
+  # when they descend from UBERON:0000105 (collected-metazoan: genus UBERON:0000105 in the species).
+  test 'development stage roots are not valid themselves, except through another root' do
+    human_root_only = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'], 'obs/development_stage_ontology_term_id' => ['HsapDv:0000000'] }
+    )
+    assert_includes field_errors(human_root_only, 'development_stage_ontology_term_id').join, 'HsapDv:0000000: must be a descendant of'
+
+    human_genus = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'], 'obs/development_stage_ontology_term_id' => ['HsapDv:0000000'] },
+      edges: [%w[HsapDv:0000000 UBERON:0000105]]
+    )
+    assert_empty field_errors(human_genus, 'development_stage_ontology_term_id')
+
+    %w[ZFS:0100000 FBdv:00005259 WBls:0000803 UBERON:0000105].zip(%w[NCBITaxon:7955 NCBITaxon:7227 NCBITaxon:6239 NCBITaxon:9606]).each do |root, organism|
+      result = semantic_result({ 'uns/organism_ontology_term_id' => [organism], 'obs/development_stage_ontology_term_id' => [root] })
+      assert_includes field_errors(result, 'development_stage_ontology_term_id').join, "#{root}: must be a descendant of", root
+    end
+  end
+
+  # O7: female/male/hermaphroditic organism and their is_a descendants (sexed whole organisms) are
+  # rejected in the tissue branch; ovary, only part_of female organism, is a valid tissue.
+  test 'tissue rejects sexed organisms and their is_a descendants, not their parts' do
+    edges = [%w[FBbt:00007011 UBERON:0003100], %w[FBbt:00007011 UBERON:0001062], %w[UBERON:0010895 UBERON:0007197],
+             %w[UBERON:0010895 UBERON:0001062], %w[UBERON:0000992 UBERON:0001062], %w[ZFA:0000242 UBERON:0003101],
+             %w[ZFA:0000242 UBERON:0001062]]
+    result = semantic_result(
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:7227'], 'obs/tissue_type' => ['tissue'],
+        'obs/tissue_ontology_term_id' => %w[FBbt:00007011 UBERON:0000992 UBERON:0010895 ZFA:0000242] },
+      edges: edges
+    )
+    messages = field_errors(result, 'tissue_ontology_term_id')
+    assert_includes messages, 'FBbt:00007011: must not be under UBERON:0003100'
+    assert_includes messages, 'UBERON:0010895: must not be under UBERON:0007197'
+    assert_includes messages, 'ZFA:0000242: must not be under UBERON:0003101'
+    refute messages.any? { |message| message.start_with?('UBERON:0000992') }
+
+    culture = semantic_result({ 'obs/tissue_type' => ['primary cell culture'], 'obs/tissue_ontology_term_id' => ['CL:0000540'] },
+                              edges: [%w[CL:0000540 CL:0000000]])
+    assert_empty field_errors(culture, 'tissue_ontology_term_id')
+  end
+
+  # Decision 8: a descent ASAP cannot compute is a warning "not verified", neither a pass nor an error.
+  test 'an unverifiable descent is a not-verified warning' do
+    result = semantic_result({ 'obs/cell_type_ontology_term_id' => ['CL:0000540'] }, unknown: [%w[CL:0000540 CL:0000000]])
+
+    assert_empty field_errors(result, 'cell_type_ontology_term_id')
+    descendants = result[:valid_checks].find { |check| check[:field] == 'ontology.semantics.cell_type_ontology_term_id.descendants' }
+    assert_equal 'warning', descendants[:status]
+    warning = result[:warnings].find { |entry| entry[:field] == 'ontology.semantics.cell_type_ontology_term_id.descendants' }
+    assert_includes warning[:message], 'Not verified: descent from the validation roots of 1 term (CL:0000540)'
+    assert_includes warning[:message], 'lineage of CL:0000000 not available'
+  end
+
+  test 'an unverifiable forbidden branch is a not-verified warning' do
+    result = semantic_result({ 'obs/tissue_type' => ['tissue'], 'obs/tissue_ontology_term_id' => ['UBERON:0002048'] },
+                             edges: [%w[UBERON:0002048 UBERON:0001062]], unknown: [%w[UBERON:0002048 HAO:0000013]])
+
+    assert_empty field_errors(result, 'tissue_ontology_term_id')
+    banned = result[:valid_checks].find { |check| check[:field] == 'ontology.semantics.tissue_ontology_term_id.banned_terms' }
+    assert_equal 'warning', banned[:status]
+    assert_includes banned[:message], 'HAO:0000013'
+  end
+
+  test 'a term of an ontology ASAP does not load is not verified instead of not found' do
+    resolver = EdgeResolver.new([], [])
+    resolver.define_singleton_method(:exists?) { |term| !term.start_with?('ZFS:') }
+    resolver.define_singleton_method(:ontology_loaded_for?) { |_term| false }
+
+    result = NcbiTaxonomyLineageResolver.stub(:shared, TaxonLineageStub.new(TAXON_LINEAGES)) do
+      Scfair::OntologyLineageResolver.stub(:new, resolver) do
+        Scfair::OntologySemanticsValidator.new(
+          field_values: { 'uns/organism_ontology_term_id' => ['NCBITaxon:7955'], 'obs/development_stage_ontology_term_id' => ['ZFS:0000050'] },
+          format: 'h5ad'
+        ).call
+      end
+    end
+
+    assert_empty field_errors(result, 'development_stage_ontology_term_id')
+    existence = result[:valid_checks].find { |check| check[:field] == 'ontology.semantics.development_stage_ontology_term_id.existence' }
+    assert_equal 'warning', existence[:status]
+    assert_includes existence[:message], 'the ZFS ontology is not loaded in ASAP'
   end
 end

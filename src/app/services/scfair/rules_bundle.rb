@@ -1039,7 +1039,26 @@ module Scfair
       resolved[:allowed_special_values] = resolve_rule_ref(resolved[:allowed_special_values]) if resolved.key?(:allowed_special_values)
       resolved[:any_roots] = Array(resolved[:any_roots]).map(&:to_s) if resolved[:any_roots]
       resolved[:forbidden_branches] = Array(resolved[:forbidden_branches]).map(&:to_s) if resolved[:forbidden_branches]
+      # include_roots: whether a root of any_roots is valid itself ("X or one of its descendants").
+      # Absent or false: strict, the schema's "the most accurate descendant of X" excludes X.
+      resolved[:include_roots] = resolved[:include_roots] == true if resolved.key?(:include_roots)
       resolved
+    end
+
+    # rules.yaml ontology_lineage: where the descendants of a root are computed (schema.md General
+    # Requirements, "Descendants and cross-referenced terms"; Appendix B.1). Roots whose prefix is in
+    # merged_prefixes are looked up in the ontology ASAP loads from collected-metazoan
+    # (merged_product_tag); any other root in its own ontology (cell_ontologies.tag = prefix).
+    def ontology_lineage_config
+      data[:ontology_lineage] || {}
+    end
+
+    def ontology_lineage_merged_product_tag
+      ontology_lineage_config[:merged_product_tag].to_s.presence
+    end
+
+    def ontology_lineage_merged_prefixes
+      Array(ontology_lineage_config[:merged_prefixes]).map(&:to_s).freeze
     end
 
     # Clade keys (NCBITaxon:<id>) of semantic_rules.<field>.organism_overrides.

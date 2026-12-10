@@ -52,6 +52,9 @@ module Scfair
 
         term_checks = semantic_term_checks(field_name, values, rules)
         existence_seen = Set.new
+        # Checks that ASAP cannot make (schema decision: a WARNING "not verified", not a silent pass):
+        # { existence: [[term, reason]], descendants: [[term, reason]], banned_terms: [[term, reason]] }.
+        not_verified = Hash.new { |hash, key| hash[key] = [] }
         term_checks.each do |identifier, term_rules|
           # Tissue terms of primary cell culture cells carry their own special values ("unknown").
           next if special_value?(identifier, allowed_specials) || special_value?(identifier, term_rules[:allowed_special_values])
@@ -60,6 +63,12 @@ module Scfair
           first_seen = existence_seen.add?(identifier)
           unless @resolver.exists?(identifier)
             next unless first_seen
+
+            unless @resolver.ontology_loaded_for?(identifier)
+              prefix = Rules.ontology_term_prefix(identifier)
+              not_verified[:existence] << [identifier, "the #{prefix} ontology is not loaded in ASAP"]
+              next
+            end
 
             obsolete = CellOntologyTerm.original.find_by(identifier: identifier.to_s)
             if obsolete&.obsolete?
@@ -84,9 +93,23 @@ module Scfair
           next if cellosaurus_term?(field_name, identifier)
 
           if term_rules[:any_roots].present?
-            ok = term_rules[:any_roots].any? { |root| @resolver.descendant_of?(identifier, root) }
-            unless ok
-              @errors << { field: "ontology.semantics.#{field_name}.lineage", message: "#{identifier}: must be under #{term_rules[:any_roots].join(' or ')}" }
+            roots = term_rules[:any_roots]
+            # Strict unless the rule says include_roots: the schema's "the most accurate descendant of X"
+            # excludes X itself (schema.md "Descendants and cross-referenced terms").
+            include_roots = term_rules[:include_roots] == true
+            root_checks = roots.map { |root| @resolver.check(identifier, root, include_self: include_roots) }
+            unknown = root_checks.select { |check| check.status == :unknown }
+            if root_checks.any? { |check| check.status == :yes }
+              nil # a descendant of one root
+            elsif unknown.any?
+              not_verified[:descendants] << [identifier, unknown.map(&:reason).uniq.join('; ')]
+            else
+              message = if !include_roots && roots.include?(identifier)
+                          "#{identifier}: must be a descendant of #{roots.join(' or ')}, not a root itself"
+                        else
+                          "#{identifier}: must be under #{roots.join(' or ')}"
+                        end
+              @errors << { field: "ontology.semantics.#{field_name}.lineage", message: message }
               lineage_check_failed = true
             end
           elsif term_rules[:allowed_exact].present?
@@ -98,10 +121,15 @@ module Scfair
           end
 
           if term_rules[:forbidden_branches].present?
+            # A forbidden branch is the root and its descendants ("X and its descendants").
             term_rules[:forbidden_branches].each do |root|
-              if @resolver.descendant_of?(identifier, root)
+              branch_check = @resolver.check(identifier, root, include_self: true)
+              case branch_check.status
+              when :yes
                 @errors << { field: "ontology.semantics.#{field_name}.lineage", message: "#{identifier}: must not be under #{root}" }
                 banned_check_failed = true
+              when :unknown
+                not_verified[:banned_terms] << [identifier, "#{root}: #{branch_check.reason}"]
               end
             end
           end
@@ -132,27 +160,24 @@ module Scfair
         }
 
         if existence_check_tested
-          checks << {
-            field: "ontology.semantics.#{field_name}.existence",
-            status: existence_check_failed ? 'failed' : 'passed',
-            message: existence_check_failed ? 'Ontology term existence checks failed' : 'Ontology term existence checks passed'
-          }
+          checks << subcheck(field_name, 'existence', existence_check_failed, not_verified[:existence],
+                             failed_message: 'Ontology term existence checks failed',
+                             passed_message: 'Ontology term existence checks passed',
+                             what: 'existence')
         end
 
         if term_checks.any? { |_term, term_rules| term_rules[:forbidden_exact].present? || term_rules[:forbidden_branches].present? }
-          checks << {
-            field: "ontology.semantics.#{field_name}.banned_terms",
-            status: banned_check_failed ? 'failed' : 'passed',
-            message: banned_check_failed ? 'Banned ontology term checks failed' : 'Banned ontology term checks passed'
-          }
+          checks << subcheck(field_name, 'banned_terms', banned_check_failed, not_verified[:banned_terms],
+                             failed_message: 'Banned ontology term checks failed',
+                             passed_message: 'Banned ontology term checks passed',
+                             what: 'descent from a forbidden branch')
         end
 
         if term_checks.any? { |_term, term_rules| term_rules[:any_roots].present? }
-          checks << {
-            field: "ontology.semantics.#{field_name}.descendants",
-            status: lineage_check_failed ? 'failed' : 'passed',
-            message: lineage_check_failed ? 'Descendant/root restriction checks failed' : 'Descendant/root restriction checks passed'
-          }
+          checks << subcheck(field_name, 'descendants', lineage_check_failed, not_verified[:descendants],
+                             failed_message: 'Descendant/root restriction checks failed',
+                             passed_message: 'Descendant/root restriction checks passed',
+                             what: 'descent from the validation roots')
         end
 
         if rules[:sorted_multi]
@@ -185,6 +210,31 @@ module Scfair
     end
 
     private
+
+    NOT_VERIFIED_EXAMPLES = 5
+
+    # One subcheck entry: failed, else "warning" when some terms could not be verified (each such case
+    # is also a warning: schema decision, "not verified" rather than a silent pass), else passed.
+    def subcheck(field_name, suffix, failed, unverified, failed_message:, passed_message:, what:)
+      field = "ontology.semantics.#{field_name}.#{suffix}"
+      warning = not_verified_message(what, unverified)
+      @warnings << { field: field, message: warning } if warning
+      return { field: field, status: 'failed', message: failed_message } if failed
+      return { field: field, status: 'warning', message: warning } if warning
+
+      { field: field, status: 'passed', message: passed_message }
+    end
+
+    # "Not verified: <what> of 2 terms (RnorDv:0000001, RnorDv:0000002): <reason>".
+    def not_verified_message(what, entries)
+      return nil if entries.blank?
+
+      terms = entries.map(&:first).uniq
+      examples = terms.first(NOT_VERIFIED_EXAMPLES).join(', ')
+      examples += ", ... (#{terms.size - NOT_VERIFIED_EXAMPLES} more)" if terms.size > NOT_VERIFIED_EXAMPLES
+      reasons = entries.map(&:last).uniq.first(3).join('; ')
+      "Not verified: #{what} of #{terms.size} #{'term'.pluralize(terms.size)} (#{examples}): #{reasons}"
+    end
 
     def field_names
       Rules.semantic_field_names

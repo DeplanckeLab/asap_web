@@ -146,9 +146,10 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
   end
 
   test 'PECO terms must descend from PECO:0001001 (plant exposure)' do
+    # Strict like the real resolver: "one or more descendants of PECO:0001001" excludes the root itself.
     resolver = Struct.new(:edges) do
       def exists?(_term) = true
-      def descendant_of?(term, root) = term == root || edges.include?([term, root])
+      def descendant_of?(term, root, include_self: false) = (include_self && term == root) || edges.include?([term, root])
     end
     edges = [%w[PECO:0007183 PECO:0001001], %w[PECO:0007183 PECO:0007359], %w[PECO:0001001 PECO:0007359]]
 
@@ -160,6 +161,9 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
       _result, bad = plant_condition_check(organism: 'NCBITaxon:33090', ids: ['PECO:0007359'], types: ['environmental'])
       assert_equal 'failed', bad[:status]
       assert_includes bad[:message], 'must be under PECO:0001001'
+
+      _result, root = plant_condition_check(organism: 'NCBITaxon:33090', ids: ['PECO:0001001'], types: ['chemical'])
+      assert_equal 'failed', root[:status]
     end
   end
 end

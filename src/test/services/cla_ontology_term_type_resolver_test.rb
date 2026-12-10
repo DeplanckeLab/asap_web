@@ -129,6 +129,19 @@ class ClaOntologyTermTypeResolverTest < TestBaseWithoutFixtures
     end
   end
 
+  test 'a semantic root itself belongs to its field type (inclusive, unlike validation)' do
+    rules_by_field = {
+      'tissue_ontology_term_id' => { any_roots: [@tissue_root_id] },
+      'development_stage_ontology_term_id' => { any_roots: [@stage_root_id] }
+    }
+
+    Scfair::OntologySemanticRules.stub(:rules_for, ->(field) { rules_by_field[field.to_s] }) do
+      result = ClaOntologyTermTypeResolver.call(@root_tissue.id)
+      assert_equal :unique, result.status, result.inspect
+      assert_equal @ott_tissue.id, result.ontology_term_type_id
+    end
+  end
+
   test 'leaves nil when semantic roots leave multiple candidates' do
     rules_by_field = {
       'tissue_ontology_term_id' => { any_roots: [@tissue_root_id, @stage_root_id] },

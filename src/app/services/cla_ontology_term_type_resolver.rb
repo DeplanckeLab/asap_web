@@ -112,12 +112,13 @@ class ClaOntologyTermTypeResolver
       next true if allowed_exact.include?(identifier)
       next false if forbidden_exact.include?(identifier)
 
-      if forbidden_branches.any? { |root| @lineage_resolver.descendant_of?(identifier, root) }
+      # Inclusive: a root term (e.g. CL:0000000) belongs to its field's type (the resolver is strict by default).
+      if forbidden_branches.any? { |root| @lineage_resolver.descendant_of?(identifier, root, include_self: true) }
         next false
       end
 
       if any_roots.present?
-        any_roots.any? { |root| @lineage_resolver.descendant_of?(identifier, root) }
+        any_roots.any? { |root| @lineage_resolver.descendant_of?(identifier, root, include_self: true) }
       elsif allowed_exact.present?
         # Field only allows an exact set (e.g. sex via valid_terms); identifier not in set.
         false

@@ -26,19 +26,10 @@ module ScfairSchemaRules
     allowed = ASSAY_SUSPENSION_TYPE_MAP[assay_term_id]
     return allowed if allowed
 
-    cot = CellOntologyTerm.where(identifier: assay_term_id, original: true).first
-    cot ||= CellOntologyTerm.where(identifier: assay_term_id).first
-    return nil unless cot && cot.lineage.present?
-
-    lineage_ids = cot.lineage.split(',').map(&:to_i).to_set
-
-    ASSAY_ANCESTOR_TERMS.each do |ancestor_identifier|
-      ancestor_cot = CellOntologyTerm.where(identifier: ancestor_identifier, original: true).first
-      next unless ancestor_cot && lineage_ids.include?(ancestor_cot.id)
-      return ASSAY_SUSPENSION_TYPE_MAP[ancestor_identifier]
-    end
-
-    nil
+    # "X and its descendants": X itself matched the map above; descendants per the schema's is_a lineage.
+    resolver = (@suspension_lineage_resolver ||= Scfair::OntologyLineageResolver.new)
+    ancestor = ASSAY_ANCESTOR_TERMS.find { |ancestor_identifier| resolver.descendant_of?(assay_term_id, ancestor_identifier) }
+    ancestor && ASSAY_SUSPENSION_TYPE_MAP[ancestor]
   end
 
   def check_cross_field_constraints(

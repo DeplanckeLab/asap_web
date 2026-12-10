@@ -108,6 +108,26 @@ class ScfairRulesValidationMessagesTest < TestBaseWithoutFixtures
     )
   end
 
+  test 'semantic rules are strict by default and list the O7 branches' do
+    %w[assay_ontology_term_id cell_type_ontology_term_id development_stage_ontology_term_id
+       tissue_ontology_term_id disease_ontology_term_id self_reported_ethnicity_ontology_term_id].each do |field|
+      assert_equal false, Scfair::Rules.semantic_rules_for(field)[:include_roots], field
+    end
+
+    tissue = Scfair::Rules.semantic_rules_for('tissue_ontology_term_id')
+    assert_includes tissue[:forbidden_branches], 'UBERON:0003100'
+    assert_includes tissue[:forbidden_branches], 'UBERON:0003101'
+    assert_includes tissue[:forbidden_branches], 'UBERON:0007197'
+    assert_includes Scfair::Rules.semantic_rules_for('disease_ontology_term_id')[:allowed_exact], 'MONDO:0021178'
+  end
+
+  test 'ontology lineage context loads from rules.yaml' do
+    assert_equal 'UBERON', Scfair::Rules.ontology_lineage_merged_product_tag
+    prefixes = Scfair::Rules.ontology_lineage_merged_prefixes
+    %w[UBERON CL FBbt HsapDv RnorDv].each { |prefix| assert_includes prefixes, prefix }
+    %w[ZFS HAO EFO MONDO].each { |prefix| refute_includes prefixes, prefix }
+  end
+
   test 'obs layer field checks load from rules.yaml with format paths' do
     checks = Scfair::Rules.layer_field_checks(:obs, 'assay_ontology_term_id', format: 'h5ad')
     assert_operator checks.size, :>=, 1

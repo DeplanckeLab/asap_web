@@ -905,8 +905,34 @@ atac_extension:
     fragments_passed: 'Fragments file provided (dna_accessibility.tsv.bgz)'
     tabix_missing: 'A tabix index (.tbi) of the fragments file SHOULD be submitted alongside it (dna_accessibility.tsv.bgz.tbi)'
 
+# Where descendants are computed (schema.md General Requirements, "Descendants and cross-referenced
+# terms"; Appendix B.1). A descendant of X is a term in the transitive is_a closure below X, counting the
+# genus of intersection_of axioms; part_of and cross-reference links (xref, consider, replaced_by, def,
+# relationship) are not followed. The closure is computed in collected-metazoan for the ontologies merged
+# into it, and in the ontology itself otherwise ("standalone": ZFS, HAO, PO, PECO, PSO, TO; and the
+# ontologies outside Uberon: EFO, MONDO, PATO, HANCESTRO/AfPO, CHEBI).
+# merged_product_tag: the ASAP ontology (cell_ontologies.tag) loaded from collected-metazoan.obo.
+# merged_prefixes: Appendix B.1 rows "in Uberon metazoan product" (core UBERON and CL; yes), plus the
+#   other members of collected-vertebrate named there (EHDAA2, EMAPA, MA and the Allen brain atlases).
+# Read by Scfair::OntologyLineageResolver from cell_ontology_terms.isa_lineage (rake
+# extract_ids_from_ontologies); a descent that ASAP cannot compute is reported as not verified.
+ontology_lineage:
+  merged_product_tag: UBERON
+  merged_prefixes: [UBERON, CL, ZFA, XAO, FBbt, FBdv, WBbt, WBls, HsapDv, MmusDv, CEPH, CTENO, PORO,
+                    AcarDv, BtauDv, CfamDv, ChirDv, CporDv, DpseDv, DsimDv, EcabDv, FcatDv, GgalDv, GgorDv,
+                    MdomDv, MmulDv, OanaDv, OariDv, OcunDv, PpanDv, PtroDv, RnorDv, SscrDv, SsalDv,
+                    EHDAA2, EMAPA, MA, DHBA, HBA, MBA, DMBA, PBA]
+
 # Per-field ontology semantic constraints (roots, forbidden branches, allowed_exact).
 # Drives ontology.semantics.* checks; complements ontology_fields prefixes/format.
+#
+# any_roots: the term MUST be a descendant of one of them (see ontology_lineage).
+# include_roots: whether a root itself is valid. false (the default when absent): schema.md "X itself
+#   is included only where the text says so", and every field below says "the most accurate descendant
+#   of" (or "a descendant of") its roots. A single root that the text includes ("MONDO:0021178 for injury
+#   or preferably its most accurate descendant") is listed in allowed_exact instead.
+# forbidden_branches: the root and its descendants (the schema writes "X and its descendants" for each).
+# forbidden_exact / allowed_exact: the term itself only.
 #
 # organism_overrides: keys are NCBITaxon clades matched like the cross_field organism maps
 # (cross_field.organism_taxon_match; most specific clade wins). The keys given there replace the
@@ -917,8 +943,10 @@ semantic_rules:
   assay_ontology_term_id:
     # schema.md assay_ontology_term_id: a descendant of EFO:0002772 (assay by molecule), EFO:0010183
     # (single cell library construction) or EFO:0920105 (spatial molecular profiling assay, e.g.
-    # Xenium EFO:0920126, which EFO places under neither of the first two).
+    # Xenium EFO:0920126, which EFO places under neither of the first two). "The most accurate
+    # descendant of": the three roots themselves are not valid.
     any_roots: [EFO:0002772, EFO:0010183, EFO:0920105]
+    include_roots: false
     # EFO:0010961 (Visium Spatial Gene Expression) is excluded while its descendants are allowed, and
     # EFO:0022858 (Visium CytAssist Spatial Gene Expression V2): a Visium spot-based assay MUST be
     # the slide-specific term (schema_spatial.md Scope).
@@ -929,7 +957,11 @@ semantic_rules:
     # this schema version.
     forbidden_branches: [EFO:0920114, EFO:0920109, EFO:0030029]
   cell_type_ontology_term_id:
+    # schema.md: "the most accurate descendant of CL:0000000 for cell or any term from an imported
+    # ontology cross-referenced to it, e.g., FBbt:00007002": CL:0000000 itself is not valid; FBbt:00007002
+    # is (collected-metazoan defines it as CL:0000000 in Diptera, an intersection_of genus).
     any_roots: [CL:0000000]
+    include_roots: false
     allowed_special_values: [na, unknown]
     sorted_multi: true
     organism_overrides:
@@ -944,7 +976,13 @@ semantic_rules:
     # cycle stage), excluding UBERON:0000071 (death stage) and ZFS:0000000 (unknown: "unknown" MUST be
     # used instead); or, for an organism with a taxon-specific validation root (the organism_overrides
     # below), a term allowed by that root. The roots are alternatives: extra_roots keep UBERON:0000105.
+    # Every root is "the most accurate descendant of": no root is valid itself. HsapDv:0000000 and
+    # MmusDv:0000000 still pass through UBERON:0000105, as the schema's own example of a term
+    # cross-referenced to it: collected-metazoan defines each as UBERON:0000105 in its species (genus).
+    # UBERON:0000071 is a branch (its only descendant, XAO:0000437 death, is excluded too), although the
+    # schema writes "excluding UBERON:0000071" without "and its descendants".
     any_roots: [UBERON:0000105]
+    include_roots: false
     forbidden_branches: [UBERON:0000071]
     forbidden_exact: [ZFS:0000000]
     allowed_special_values: [na, unknown]
@@ -975,17 +1013,21 @@ semantic_rules:
       NCBITaxon:33090:
         any_roots: [PO:0009012]
   tissue_ontology_term_id:
+    # "the most accurate descendant of UBERON:0001062": UBERON:0001062 itself is not valid (nor
+    # HAO:0000000, PO:0025131 in the overrides); FBbt:10000000, defined as UBERON:0001062 in Diptera, is.
     any_roots: [UBERON:0001062]
+    include_roots: false
     # schema.md tissue_ontology_term_id, "organoid"/"tissue" branch: terms that MUST NOT be used (cells,
     # sub-cellular components, whole organisms of a given sex, placeholders). Branches include their
     # descendants: CL:0000000 (cell) and the cross-referenced FBbt:00007002, ZFA:0009000 and
-    # WBbt:0004017 (cell); WBbt:0006803 (Nucleus); HAO:0000013 (cell), HAO:0000014 (cell component).
+    # WBbt:0004017 (cell); WBbt:0006803 (Nucleus); HAO:0000013 (cell), HAO:0000014 (cell component);
+    # UBERON:0003100 (female organism), UBERON:0003101 (male organism) and UBERON:0007197
+    # (hermaphroditic organism). Their is_a descendants in collected-metazoan are whole organisms of a
+    # given sex (e.g. FBbt:00007011, ZFA:0000303, XAO:0003005 female organism; WBbt:0007850 male;
+    # UBERON:0010895 sequential hermaphroditic organism); ovary or testis are only part_of them, which is
+    # not followed (schema.md "Descendants and cross-referenced terms").
     # Exact terms: WBbt:0007849 (hermaphrodite), WBbt:0007850 (male), WBbt:0008595 (female),
     # ZFA:0001093 (unspecified).
-    # UBERON:0003100 (female organism), UBERON:0003101 (male organism) and UBERON:0007197
-    # (hermaphroditic organism) are excluded "and their descendants", but the ASAP lineage also
-    # follows part_of, under which ovary, testis or uterus descend from them: they are excluded as
-    # exact terms until the lineage is is_a only (schema.md: part_of is not followed).
     # The cell line and primary cell culture branches follow their own rules (TissueOntologyValidation).
     forbidden_branches:
       - CL:0000000
@@ -995,10 +1037,10 @@ semantic_rules:
       - WBbt:0006803
       - HAO:0000013
       - HAO:0000014
-    forbidden_exact:
       - UBERON:0003100
       - UBERON:0003101
       - UBERON:0007197
+    forbidden_exact:
       - WBbt:0007849
       - WBbt:0007850
       - WBbt:0008595
@@ -1014,8 +1056,11 @@ semantic_rules:
       NCBITaxon:7399:
         extra_roots: [HAO:0000000]
   disease_ontology_term_id:
+    # schema.md: "a descendant of MONDO:0000001 for disease" (strict), or "MONDO:0021178 for injury or
+    # preferably its most accurate descendant" (the term itself included: allowed_exact).
     any_roots: [MONDO:0000001, MONDO:0021178]
-    allowed_exact: [PATO:0000461]
+    include_roots: false
+    allowed_exact: [PATO:0000461, MONDO:0021178]
     # PATO:0000461 (normal) is valid only as the whole value, never combined with MONDO/PSO terms.
     standalone_terms: [PATO:0000461]
     sorted_multi: true
@@ -1026,7 +1071,11 @@ semantic_rules:
         any_roots: [PSO:0000001]
         allowed_exact: [PATO:0000461]
   self_reported_ethnicity_ontology_term_id:
+    # schema.md: "Each AfPO or HANCESTRO term MUST be a descendant of HANCESTRO:0601 ... or
+    # HANCESTRO:0602" (the roots themselves are not valid). AfPO terms descend from them through the
+    # copies that HANCESTRO imports (the closure is computed in HANCESTRO).
     any_roots: [HANCESTRO:0601, HANCESTRO:0602]
+    include_roots: false
     sorted_multi: true
     allowed_special_values: [na, unknown]
   # Allowed terms (allowed_exact) and special values come from ontology_fields.sex_ontology_term_id

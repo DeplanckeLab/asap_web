@@ -75,7 +75,7 @@ class ComplianceFileCheckQueueService
 
     def detect_compliance_format(path)
       return nil unless path.present? && File.exist?(path)
-      return nil unless Basic.hdf5_superblock_file?(path) || zip_file?(path)
+      return nil unless Basic.hdf5_file?(path) || zip_file?(path) # .h5mu: HDF5 signature after a 512-byte user block
 
       container_path = resolve_container_path(path)
       cmd = ['docker', 'exec', '-i', ASAP_RUN_CONTAINER, 'python3', '-', container_path]

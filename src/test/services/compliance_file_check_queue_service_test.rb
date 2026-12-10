@@ -2,6 +2,7 @@
 
 require 'test_helper'
 require 'tmpdir'
+require 'minitest/mock'
 
 ENV['ASAP_RUN_CONTAINER'] ||= 'asap_run_test'
 
@@ -31,6 +32,18 @@ class ComplianceFileCheckQueueServiceTest < ActiveSupport::TestCase
       File.binwrite(other, "\x89HDF\r\n\x1a\n".b)
       assert ComplianceFileCheckQueueService.zip_file?(archive)
       refute ComplianceFileCheckQueueService.zip_file?(other)
+    end
+  end
+
+  test 'a downloaded .h5mu with a user block before the HDF5 signature reaches format detection' do
+    Dir.mktmpdir do |dir|
+      h5mu = File.join(dir, 'download')
+      File.binwrite(h5mu, ("\0".b * 512) + "\x89HDF\r\n\x1a\n".b + ("\0".b * 64))
+      status = Object.new
+      def status.success? = true
+      Open3.stub(:capture3, ["h5mu\n", '', status]) do
+        assert_equal 'h5mu', ComplianceFileCheckQueueService.detect_compliance_format(h5mu)
+      end
     end
   end
 

@@ -934,12 +934,35 @@ module Basic
       false
     end
 
+    HDF5_SIGNATURE = ["894844460d0a1a0a"].pack('H*').freeze
+
     # HDF5 superblock (Cell Ranger / mtx_to_h5 output, some other matrix containers; not used for .h5ad heuristics here).
     def hdf5_superblock_file?(path)
       return false unless File.file?(path)
 
       sig = File.binread(path, 8)
-      sig == ["894844460d0a1a0a"].pack('H*')
+      sig == HDF5_SIGNATURE
+    rescue StandardError
+      false
+    end
+
+    # HDF5 file, with or without a user block: the signature sits at offset 0, 512, 1024, 2048... (HDF5 file format
+    # specification). MuData writes .h5mu files with a 512-byte user block. A tar archive also has data at 512, so
+    # where an archive must not pass for HDF5, use hdf5_superblock_file? (offset 0 only).
+    def hdf5_file?(path)
+      return false unless File.file?(path)
+
+      size = File.size(path)
+      File.open(path, 'rb') do |f|
+        offset = 0
+        while offset + HDF5_SIGNATURE.bytesize <= size
+          f.seek(offset)
+          return true if f.read(HDF5_SIGNATURE.bytesize) == HDF5_SIGNATURE
+
+          offset = offset.zero? ? 512 : offset * 2
+        end
+      end
+      false
     rescue StandardError
       false
     end

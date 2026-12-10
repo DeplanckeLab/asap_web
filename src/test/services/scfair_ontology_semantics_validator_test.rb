@@ -319,13 +319,15 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     assert_empty field_errors(xenium, 'assay_ontology_term_id')
 
     out_of_scope = semantic_result(
-      { 'obs/assay_ontology_term_id' => %w[EFO:0920109 EFO:0920114 EFO:0022858] },
-      edges: [%w[EFO:0920109 EFO:0920105], %w[EFO:0920114 EFO:0920105], %w[EFO:0022858 EFO:0010961], %w[EFO:0022858 EFO:0002772]]
+      { 'obs/assay_ontology_term_id' => %w[EFO:0920109 EFO:0920114 EFO:0022858 EFO:0030029] },
+      edges: [%w[EFO:0920109 EFO:0920105], %w[EFO:0920114 EFO:0920105], %w[EFO:0022858 EFO:0010961], %w[EFO:0022858 EFO:0002772],
+              %w[EFO:0030029 EFO:0008994], %w[EFO:0008994 EFO:0002772]]
     )
     messages = field_errors(out_of_scope, 'assay_ontology_term_id')
     assert_includes messages, 'EFO:0920109: must not be under EFO:0920109'
     assert_includes messages, 'EFO:0920114: must not be under EFO:0920114'
     assert_includes messages, 'EFO:0022858: forbidden term for assay_ontology_term_id'
+    assert_includes messages, 'EFO:0030029: must not be under EFO:0030029'
   end
 
   test 'cell type excludes WBbt:0006803 and its descendants for C. elegans only' do

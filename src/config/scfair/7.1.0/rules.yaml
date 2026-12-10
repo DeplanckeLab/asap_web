@@ -910,9 +910,11 @@ semantic_rules:
     # EFO:0022858 (Visium CytAssist Spatial Gene Expression V2): a Visium spot-based assay MUST be
     # the slide-specific term (schema_spatial.md Scope).
     forbidden_exact: [EFO:0010961, EFO:0022858]
-    # Mass-spectrometry (EFO:0920114 MS-spatial) and region-of-interest (EFO:0920109 GeoMx) spatial
-    # assays, and their descendants, are out of scope of this schema version.
-    forbidden_branches: [EFO:0920114, EFO:0920109]
+    # Mass-spectrometry (EFO:0920114 MS-spatial) and region-of-interest (EFO:0920109 GeoMx, and
+    # EFO:0030029 NanoString digital spatial profiling, which EFO places under spatial transcriptomics
+    # EFO:0008994 rather than under GeoMx) spatial assays, and their descendants, are out of scope of
+    # this schema version.
+    forbidden_branches: [EFO:0920114, EFO:0920109, EFO:0030029]
   cell_type_ontology_term_id:
     any_roots: [CL:0000000]
     allowed_special_values: [na, unknown]

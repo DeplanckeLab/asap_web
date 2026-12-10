@@ -47,9 +47,67 @@ class AnalysisJsonBuilder
   SEED_ATTR_KEYS = %w[seed random_seed random_state random.seed].freeze
 
   class << self
-    def call(project:, loom_filepath:)
-      new(project: project, loom_filepath: loom_filepath).call
+    # anndata_mapping: the Loom /attrs/anndata_mapping document (default: built from the project's Annots and
+    # the mapping stored in the loom, as AnndataMappingPersistService writes it next).
+    def call(project:, loom_filepath:, anndata_mapping: nil)
+      new(project: project, loom_filepath: loom_filepath, anndata_mapping: anndata_mapping).call
     end
+
+    # schema_analysis_json.md inputs/outputs location: for a "metadata_key", "the Python-style accessor string"
+    # (e.g. obsm['X_pca']). ASAP records Loom dataset paths; this gives the accessor under which ASAP's H5AD export
+    # (asap_run anndata_mapping_loom_export.py, driven by /attrs/anndata_mapping) stores the dataset:
+    # x_path -> X (default /matrix), raw_x_path -> raw.X, mapped layers -> layers['name'], mapped obsm / varm
+    # col_attrs and row_attrs -> obsm['key'] / varm['key'], the index keys (CellID, Accession) -> obs_names /
+    # var_names, other /col_attrs -> obs['key'], /row_attrs -> var['key'], /layers/name -> layers['name'],
+    # /attrs/a/b -> uns['a']['b']. nil when the path has no AnnData counterpart (e.g. /matrix when it is neither
+    # X nor raw.X).
+    def anndata_accessor(location, mapping = nil)
+      mapping = mapping.is_a?(Hash) ? mapping.stringify_keys : {}
+      path = location.to_s.strip
+      x_path = mapping_path(mapping['x_path']) || '/matrix'
+      raw_path = mapping_path(mapping['raw_x_path'])
+      return 'X' if path == x_path
+      return 'raw.X' if raw_path && path == raw_path
+
+      prefix, rest = path.match(%r{\A/(col_attrs|row_attrs|layers|attrs|obsm|uns)/(.+)\z})&.captures
+      case prefix
+      when 'col_attrs' then loom_attr_accessor(rest, path, mapping, 'obsm', 'obs', mapping['obs_index_key'].presence || 'CellID')
+      when 'row_attrs' then loom_attr_accessor(rest, path, mapping, 'varm', 'var', mapping['var_index_key'].presence || 'Accession')
+      when 'layers' then "layers[#{quote(mapped_key(mapping['layers'], path) || rest)}]"
+      when 'attrs', 'uns' then "uns#{rest.split('/').map { |key| "[#{quote(key)}]" }.join}"
+      when 'obsm' then "obsm[#{quote(rest)}]"
+      end
+    end
+
+    private
+
+    def mapping_path(value)
+      text = value.to_s.strip
+      return nil if text.blank?
+
+      text.start_with?('/') ? text : "/#{text}"
+    end
+
+    # Key of a mapping section ({ key => loom path }) whose path is path.
+    def mapped_key(section, path)
+      return nil unless section.is_a?(Hash)
+
+      section.find { |_key, value| mapping_path(value) == path }&.first&.to_s
+    end
+
+    def loom_attr_accessor(key, path, mapping, embedding_slot, column_slot, index_key)
+      embedding = mapped_key(mapping[embedding_slot], path)
+      return "#{embedding_slot}[#{quote(embedding)}]" if embedding
+      return "#{column_slot}_names" if key == index_key
+
+      "#{column_slot}[#{quote(key)}]"
+    end
+
+    def quote(key)
+      key.to_s.include?("'") ? key.to_s.inspect : "'#{key}'"
+    end
+
+    public
 
     # pipeline_version "SHOULD follow Semantic Versioning" (schema_analysis_json.md): a Semantic Version of the
     # asap_run image is written as it is, without a leading "v" ("v8.1.0" -> "8.1.0"); otherwise ASAP's tag
@@ -66,10 +124,11 @@ class AnalysisJsonBuilder
     end
   end
 
-  def initialize(project:, loom_filepath:)
+  def initialize(project:, loom_filepath:, anndata_mapping: nil)
     @project = project
     @loom_filepath = loom_filepath.to_s.sub(%r{\A/+}, '')
     @project_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')) + @project.user_id.to_s + @project.key
+    @anndata_mapping = anndata_mapping
   end
 
   def call
@@ -508,12 +567,16 @@ class AnalysisJsonBuilder
 
   def push_input!(inputs, label:, location:, description: nil)
     return if location.blank?
+
+    type = metadata_key?(location) ? 'metadata_key' : 'file'
+    format = file_format(location)
+    location = metadata_key_location(location) if type == 'metadata_key'
     return if inputs.any? { |i| i['location'] == location }
 
     inputs << {
       'label' => label.to_s,
-      'type' => metadata_key?(location) ? 'metadata_key' : 'file',
-      'format' => file_format(location),
+      'type' => type,
+      'format' => format,
       'location' => location,
       'description' => description,
       'checksum' => nil
@@ -533,7 +596,7 @@ class AnalysisJsonBuilder
 
         file_part, dataset = path_key.to_s.split(':', 2)
         if dataset.present?
-          location = dataset
+          location = metadata_key_location(dataset)
           location_type = 'metadata_key'
         else
           location = relativize_path(file_part)
@@ -587,6 +650,35 @@ class AnalysisJsonBuilder
     return true if opt.match?(/-f\z|--input|--loom|--matrix|--dataset/i)
 
     false
+  end
+
+  # A Loom dataset path as the AnnData accessor of the H5AD export (the Loom path when it has none).
+  def metadata_key_location(path)
+    self.class.anndata_accessor(path, anndata_mapping) || path
+  end
+
+  def anndata_mapping
+    @anndata_mapping = load_anndata_mapping unless @anndata_mapping.is_a?(Hash)
+    @anndata_mapping
+  end
+
+  # The mapping AnndataMappingPersistService writes after this document (refresh_analysis_pipeline_for_project,
+  # CompliancePipeline): built from the Annots, keeping the matrix roles of the mapping stored in the loom.
+  def load_anndata_mapping
+    AnndataMappingBuilder.call(project: @project, loom_filepath: @loom_filepath, existing: stored_anndata_mapping)
+  rescue StandardError => e
+    Rails.logger.warn("[AnalysisJsonBuilder] anndata_mapping unavailable for #{@loom_filepath}: #{e.class}: #{e.message}")
+    {}
+  end
+
+  def stored_anndata_mapping
+    loom_path = @project_dir + @loom_filepath
+    return nil unless @loom_filepath.end_with?('.loom') && File.exist?(loom_path)
+
+    parsed = Basic.safe_parse_json(H5DataService.read_global_attr_string(loom_path.to_s, AnndataMappingBuilder::LOOM_ATTR_PATH), nil)
+    parsed.is_a?(Hash) ? parsed : nil
+  rescue StandardError
+    nil
   end
 
   def metadata_key?(location)

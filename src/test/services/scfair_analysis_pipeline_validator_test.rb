@@ -188,6 +188,23 @@ class ScfairAnalysisPipelineValidatorTest < TestBaseWithoutFixtures
     assert_empty validate(doc)[:warnings]
   end
 
+  # Maintainer decision 12: a metadata_key location SHOULD be a Python-style accessor string.
+  test 'metadata_key locations SHOULD be Python-style accessors' do
+    accessors = ["obsm['X_pca']", 'X', 'raw.X', "layers['counts']", "obs['leiden']", "uns['neighbors']['params']", 'obs_names',
+                 %q{var["gene name"]}, "adata.obsm['X_umap']", "mod['rna'].obsm['X_umap']", "mod['atac'].raw.X"]
+    doc = example
+    doc['steps'][0]['inputs'] = accessors.map { |location| { 'label' => location, 'type' => 'metadata_key', 'format' => nil, 'location' => location } }
+    assert_empty validate(doc)[:warnings]
+
+    doc['steps'][0]['inputs'] = ['/col_attrs/_umap_4_umap_2D', 'obsm.X_pca', "obsm['X_pca'", 'neighbors'].map do |location|
+      { 'label' => 'x', 'type' => 'metadata_key', 'format' => nil, 'location' => location }
+    end
+    doc['steps'][0]['inputs'] << { 'label' => 'file', 'type' => 'file', 'format' => 'loom', 'location' => '/data/out.loom' }
+    assert_equal [%q{metadata_key location SHOULD be a Python-style accessor string such as "obsm['X_pca']": other values in } +
+                  %q{steps[0].inputs[0] ("/col_attrs/_umap_4_umap_2D"), steps[0].inputs[1] ("obsm.X_pca"), steps[0].inputs[2] ("obsm['X_pca'") and 1 more}],
+                 validate(doc)[:warnings]
+  end
+
   test 'a RECOMMENDED-field warning lists three paths and counts the rest' do
     doc = example
     doc['steps'].each { |step| step.delete('software_version') }

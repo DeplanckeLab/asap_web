@@ -2653,7 +2653,10 @@ checks:
     - Steps in chronological order of execution_timestamp
     - 'Warnings (SHOULD): a Docker image or conda environment for steps whose command is not null;
       unique step_label values; pipeline_version follows Semantic Versioning (when not null); parameter
-      type one of analysis_json_rules.parameter_type_values'
+      type one of analysis_json_rules.parameter_type_values; the location of a metadata_key input or output
+      is a Python-style accessor string (e.g. obsm[''X_pca''], uns[''neighbors''], raw.X)'
+    - 'ASAP writes the AnnData accessor of each Loom dataset under which its H5AD export stores it
+      (/attrs/anndata_mapping: X, raw.X, layers, obsm, varm; other col_attrs obs, row_attrs var, attrs uns)'
     - 'Warnings (RECOMMENDED fields, absent or null): software_version (absent only; null means not
       applicable or unknown), parameters[*].type, inputs/outputs[*].location; docker_repo when a Docker
       image was used; docker_image_url and docker_image_name when docker_repo is not null;

@@ -13,12 +13,14 @@ module Scfair
   # parameters[*].type, inputs/outputs[*].location) and the conditional ones (docker_repo when a Docker
   # image was used, docker_image_url and docker_image_name when docker_repo is not null,
   # docker_image_digest when docker_image_name is not null, parameters / inputs / outputs when command is
-  # not null, inputs/outputs[*].format when the type is "file"). A RECOMMENDED field counts as missing when
-  # it is absent or null, except where the schema gives null a meaning that meets the recommendation
-  # (software_version: "null if not applicable or unknown"; parameters: "null if not applicable").
+  # not null, inputs/outputs[*].format when the type is "file"); the location of a "metadata_key" input or
+  # output SHOULD be a Python-style accessor string such as obsm['X_pca'] (maintainer decision 12). A
+  # RECOMMENDED field counts as missing when it is absent or null, except where the schema gives null a
+  # meaning that meets the recommendation (software_version: "null if not applicable or unknown";
+  # parameters: "null if not applicable").
   # Not checked: EDAM formats (free text is accepted), random_seed ("if the method involves any stochastic
-  # component" cannot be decided), the most specific step_category, the order of parameters within the
-  # command, and the Python-style accessor of metadata_key locations.
+  # component" cannot be decided), the most specific step_category, and the order of parameters within the
+  # command.
   #
   # Vocabularies: rules.yaml analysis_json_rules; accepted schema_version values: schema.published_versions.
   # Returns { errors: [message, ...], warnings: [message, ...] }.
@@ -26,6 +28,11 @@ module Scfair
     ISSUE_LIMIT = 10
     # Paths listed per RECOMMENDED-field warning before "and N more".
     PATH_EXAMPLES = 3
+    # A Python-style accessor of an AnnData (or MuData) object: an optional object name ("adata."), an optional
+    # mod['rna']. prefix and raw. , a slot, then ['key'] subscripts, e.g. X, obs['leiden'], obsm['X_pca'],
+    # uns['neighbors']['params'], raw.X, mod['atac'].obsm['X_lsi'].
+    ACCESSOR_KEY = %q{\[(?:'[^']*'|"[^"]*")\]}
+    PYTHON_ACCESSOR = /\A(?:[A-Za-z_]\w*\.)?(?:mod#{ACCESSOR_KEY}\.)?(?:raw\.)?(?:X|obs|var|obsm|obsp|varm|varp|uns|layers|obs_names|var_names)(?:#{ACCESSOR_KEY})*\z/
     # https://semver.org/ (2.0.0), the suggested regular expression.
     SEMVER = /\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?\z/
     BOM = "﻿"
@@ -221,7 +228,19 @@ module Scfair
         item_path = "#{path}[#{index}]"
         recommend(item_path, 'input/output location is RECOMMENDED') unless filled?(item['location'])
         recommend(item_path, 'input/output format is RECOMMENDED when type is "file"') if item['type'] == 'file' && !filled?(item['format'])
+        check_accessor(item, item_path)
       end
+    end
+
+    # schema_analysis_json.md location: "For "metadata_key" type inputs, this SHOULD be the Python-style accessor
+    # string" (e.g. obsm['X_pca'], uns['neighbors']).
+    def check_accessor(item, item_path)
+      location = item['location']
+      return unless item['type'] == 'metadata_key' && location.is_a?(String) && filled?(location)
+      return if location.strip.match?(PYTHON_ACCESSOR)
+
+      recommend("#{item_path} (#{location.inspect})",
+                %q{metadata_key location SHOULD be a Python-style accessor string such as "obsm['X_pca']"}, where: 'other values in')
     end
 
     def recommend(path, message, where: 'missing in')

@@ -117,7 +117,7 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
     assert_equal '17.0.19', step_doc['programming_language_version']
     assert_equal digest, step_doc['docker_image_digest']
     assert step_doc['parameters'].any? { |p| p['name'] == 'tool' && p['value'] == 'Parsing' }
-    assert step_doc['outputs'].any? { |o| o['location'] == '/matrix' }
+    assert step_doc['outputs'].any? { |o| o['location'] == 'X' && o['type'] == 'metadata_key' }
     assert step_doc['inputs'].any? { |i| i['label'] == 'input_filename' && i['location'] == 'input_file.h5ad' }
   end
 
@@ -384,8 +384,9 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
       start_time: Time.utc(2026, 1, 2, 3, 4, 5), duration: 3.0, nber_cores: 2, max_ram_gb: 1.5
     )
     h_env = { 'docker_images' => { 'asap_run' => { 'name' => 'fabdavid/asap_run', 'tag' => 'v8' } } }
-    builder = AnalysisJsonBuilder.new(project: project, loom_filepath: 'parsing/output.loom')
+    builder = AnalysisJsonBuilder.new(project: project, loom_filepath: 'parsing/output.loom', anndata_mapping: {})
     step_doc = DockerImage.stub(:find_by, nil) { builder.send(:build_step, run, h_env) }
+    assert_equal ["obs['cluster']"], step_doc['outputs'].map { |output| output['location'] }
     doc = {
       'schema_version' => AnalysisJsonBuilder::SCHEMA_VERSION,
       'pipeline_name' => 'ASAP',
@@ -400,5 +401,85 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
                   'it SHOULD be null if the pipeline is not versioned',
                   'docker_image_digest is RECOMMENDED when docker_image_name is not null: missing in steps[0]'],
                  result[:warnings]
+  end
+
+  # Maintainer decision 12: metadata_key locations are the AnnData accessors of ASAP's H5AD export
+  # (asap_run anndata_mapping_loom_export.py), not Loom paths.
+  test 'anndata_accessor maps Loom paths as the H5AD export stores them' do
+    default = {}
+    assert_equal 'X', AnalysisJsonBuilder.anndata_accessor('/matrix', default)
+    assert_equal "layers['norm_5']", AnalysisJsonBuilder.anndata_accessor('/layers/norm_5', default)
+    assert_equal "obs['leiden']", AnalysisJsonBuilder.anndata_accessor('/col_attrs/leiden', default)
+    assert_equal 'obs_names', AnalysisJsonBuilder.anndata_accessor('/col_attrs/CellID', default)
+    assert_equal 'var_names', AnalysisJsonBuilder.anndata_accessor('/row_attrs/Accession', default)
+    assert_equal "var['_Sum']", AnalysisJsonBuilder.anndata_accessor('/row_attrs/_Sum', default)
+    assert_equal "uns['analysis_pipeline']", AnalysisJsonBuilder.anndata_accessor('/attrs/analysis_pipeline', default)
+    assert_equal "uns['spatial']['lib1']['images']", AnalysisJsonBuilder.anndata_accessor('/attrs/spatial/lib1/images', default)
+    assert_equal "obsm['X_umap']", AnalysisJsonBuilder.anndata_accessor('/obsm/X_umap', default)
+    assert_nil AnalysisJsonBuilder.anndata_accessor('/other/x', default)
+
+    # Case A (anndata_mapping_defaults.json): counts in /matrix are raw.X, the normalized layer X is X.
+    case_a = { 'x_path' => '/layers/X', 'raw_x_path' => '/matrix', 'obs_index_key' => 'barcode', 'var_index_key' => 'gene_id',
+               'layers' => { 'X' => '/layers/X', 'spliced' => '/layers/spliced_7' },
+               'obsm' => { '_umap_4_umap_2D' => '/col_attrs/_umap_4_umap_2D', 'spatial' => '/col_attrs/spatial' },
+               'varm' => { 'loadings' => '/row_attrs/_pca_3_loadings' } }
+    assert_equal 'raw.X', AnalysisJsonBuilder.anndata_accessor('/matrix', case_a)
+    assert_equal 'X', AnalysisJsonBuilder.anndata_accessor('/layers/X', case_a)
+    assert_equal "layers['spliced']", AnalysisJsonBuilder.anndata_accessor('/layers/spliced_7', case_a)
+    assert_equal "obsm['_umap_4_umap_2D']", AnalysisJsonBuilder.anndata_accessor('/col_attrs/_umap_4_umap_2D', case_a)
+    assert_equal "obsm['spatial']", AnalysisJsonBuilder.anndata_accessor('/col_attrs/spatial', case_a)
+    assert_equal "varm['loadings']", AnalysisJsonBuilder.anndata_accessor('/row_attrs/_pca_3_loadings', case_a)
+    assert_equal 'obs_names', AnalysisJsonBuilder.anndata_accessor('/col_attrs/barcode', case_a)
+    assert_equal "obs['CellID']", AnalysisJsonBuilder.anndata_accessor('/col_attrs/CellID', case_a)
+    assert_equal 'var_names', AnalysisJsonBuilder.anndata_accessor('/row_attrs/gene_id', case_a)
+  end
+
+  test 'a typical project builds analysis_json whose metadata_key locations raise no accessor warning' do
+    project = Struct.new(:id, :user_id, :key, :version, :version_id, :organism_id, :input_filename, :group_filename,
+                         :parsing_attrs_json, keyword_init: true).new(id: 1, user_id: 1, key: 'typical', version_id: 8)
+    image = Struct.new(:name, :tag, :full_name, :digest, :tools_json).new(
+      'fabdavid/asap_run', 'v8', 'fabdavid/asap_run:v8', "sha256:#{'a' * 64}", { 'python3' => '3.12.3', 'r' => '4.4.1' }.to_json
+    )
+    step_struct = Struct.new(:name, :label, :description, :docker_image)
+    method_struct = Struct.new(:name, :label, :description, :command_program, :docker_image)
+    run_struct = Struct.new(:id, :step, :std_method, :command_json, :attrs_json, :output_json, :docker_build, :start_time,
+                            :duration, :nber_cores, :max_ram_gb, keyword_init: true)
+    loom = 'parsing/output.loom'
+    run = lambda do |id, step, method, program, inputs, outputs|
+      run_struct.new(
+        id: id, step: step_struct.new(step, step.capitalize, nil, image), std_method: method_struct.new(method, method, nil, nil, image),
+        command_json: { 'program' => program,
+                        'opts' => [{ 'opt' => '-f', 'param_key' => 'loom_filename', 'value' => loom }] +
+                                  inputs.map { |key, path| { 'opt' => "--#{key}", 'param_key' => key, 'value' => path } } }.to_json,
+        attrs_json: { 'seed' => '42' }.to_json,
+        output_json: outputs.transform_values { |path| { "#{loom}:#{path}" => {} } }.to_json,
+        docker_build: nil, start_time: Time.utc(2026, 1, 2, 3, id, 0), duration: 1.0, nber_cores: 1, max_ram_gb: 1.0
+      )
+    end
+    runs = [
+      run.call(1, 'normalization', 'seurat', 'Rscript normalization.R', { 'input_matrix' => '/matrix' }, { 'normalized' => '/layers/norm_1' }),
+      run.call(2, 'hvg', 'vst', 'Rscript hvg.R', { 'input_matrix' => '/layers/norm_1' }, { 'hvg' => '/row_attrs/_hvg_2_vst' }),
+      run.call(3, 'dim_reduction', 'pca', 'python3 dim_reduction.py', { 'input_matrix' => '/layers/norm_1' },
+               { 'pca' => '/col_attrs/_pca_3_pca_50D' }),
+      run.call(4, 'dim_reduction', 'umap', 'python3 dim_reduction.py', { 'input_dr' => '/col_attrs/_pca_3_pca_50D' },
+               { 'umap' => '/col_attrs/_umap_4_umap_2D' }),
+      run.call(5, 'clustering', 'leiden', 'python3 clustering.py', { 'input_dr' => '/col_attrs/_pca_3_pca_50D' },
+               { 'clusters' => '/col_attrs/_clust_5_leiden' }),
+      run.call(6, 'de', 'wilcoxon', 'Rscript de.R', { 'input_matrix' => '/layers/norm_1', 'groups' => '/col_attrs/_clust_5_leiden' },
+               { 'de' => '/row_attrs/_de_6_wilcoxon' })
+    ]
+    mapping = { 'x_path' => '/matrix', 'obs_index_key' => 'CellID', 'var_index_key' => 'Accession',
+                'layers' => { 'norm_1' => '/layers/norm_1' },
+                'obsm' => { '_pca_3_pca_50D' => '/col_attrs/_pca_3_pca_50D', '_umap_4_umap_2D' => '/col_attrs/_umap_4_umap_2D' } }
+
+    builder = AnalysisJsonBuilder.new(project: project, loom_filepath: loom, anndata_mapping: mapping)
+    doc = builder.stub(:relevant_runs, runs) { builder.call }
+    result = Scfair::AnalysisPipelineValidator.new(JSON.generate(doc)).call
+
+    assert_empty result[:errors]
+    assert_empty result[:warnings].grep(/metadata_key/), result[:warnings].inspect
+    items = doc['steps'].flat_map { |step| step['inputs'] + step['outputs'] }.select { |item| item['type'] == 'metadata_key' }
+    assert_equal ['X', "layers['norm_1']", "var['_hvg_2_vst']", "obsm['_pca_3_pca_50D']", "obsm['_umap_4_umap_2D']",
+                  "obs['_clust_5_leiden']", "var['_de_6_wilcoxon']"].sort, items.map { |item| item['location'] }.uniq.sort
   end
 end

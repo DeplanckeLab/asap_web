@@ -784,8 +784,9 @@ perturb_extension:
     optional:
       - derived_genomic_regions
       - derived_features
-      # RECOMMENDED for role "targeting" (schema_perturb.md): feature_id => gene name of the declared
-      # Ensembl annotation, checked against ASAP reference genes when available.
+      # RECOMMENDED for role "targeting" (schema_perturb.md; missing: a warning): feature_id => gene name
+      # of the declared Ensembl annotation, checked against ASAP reference genes when available (otherwise
+      # a "not verified" warning).
       - intended_features
   id_delimiter: *multi_value_delimiter
 
@@ -2212,7 +2213,9 @@ checks:
     - 'derived_genomic_regions: unique SEQUENCE_ID:START-END(STRAND) regions, START >= 1, END > START,
       no leading zeros'
     - 'intended_features (optional): feature_id => gene name; no version on ENS gene_ids; gene and
-      gene_name checked against ASAP reference genes at an integer ensembl_release when available'
+      gene_name checked against ASAP reference genes at an integer ensembl_release when available,
+      otherwise a "not verified" warning'
+    - 'intended_features missing on a perturbation whose role is "targeting": a warning (RECOMMENDED)'
   metadata.other:
     label: Other checks
   loom.structure:
@@ -2407,7 +2410,8 @@ checks:
       and "control" for observations whose perturbations all have role "control".
   extension.perturb.uns:
     summary: uns genetic_perturbations dictionary structure, curator-required fields, region format
-      and intended_features.
+      and intended_features (a warning when a targeting perturbation has none, or when ASAP cannot
+      verify it against the declared annotation).
   metadata.other.reserved_prefix:
     label: Reserved name prefix
     summary: Metadata field names must not start with "__".

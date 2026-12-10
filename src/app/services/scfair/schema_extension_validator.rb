@@ -26,6 +26,7 @@ module Scfair
           format: @format
         ).call
         errors.concat(perturb_result[:errors])
+        warnings.concat(Array(perturb_result[:warnings]))
         valid_checks.concat(perturb_result[:valid_checks])
       else
         valid_checks << { field: 'extension.perturb', status: 'skipped', message: 'No perturb extension detected' }

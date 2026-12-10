@@ -152,6 +152,13 @@ class ScfairPerturbExtensionValidatorTest < TestBaseWithoutFixtures
     def expected_feature_name(feature_reference:, index_id:, biotype:, release:)
       genes.dig(index_id, :name) || index_id
     end
+
+    # The gene tables of the release are loaded for the genes flagged in_release (all by default).
+    def gene_annotation_at_release(feature_reference:, ensembl_id:, release:)
+      return nil if genes.dig(ensembl_id, :in_release) == false
+
+      { biotype: 'protein_coding', chromosome: '17' }
+    end
   end
 
   def validate_with_lookup(field_values, genes)
@@ -197,6 +204,56 @@ class ScfairPerturbExtensionValidatorTest < TestBaseWithoutFixtures
     assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000012048] must be the gene_name "BRCA1" (found "brca1")'
     assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000999999]: ENSG00000999999 is not a gene of NCBITaxon:9606 in ASAP reference genes'
     assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000111111]: ENSG00000111111 is not in Ensembl release 115'
+  end
+
+  def warnings(result)
+    Array(result[:warnings]).select { |entry| entry[:field] == 'extension.perturb.uns' }.map { |entry| entry[:message] }
+  end
+
+  # schema_perturb.md intended_features: "OPTIONAL. It is RECOMMENDED when role is "targeting"".
+  test 'warns when a targeting perturbation has no intended_features' do
+    targeting = with_entry(perturb_field_values(format: 'h5ad'), 'guide_b', role: 'targeting')
+    result = validate(targeting)
+
+    assert_empty messages(result, 'extension.perturb.uns')
+    assert_includes warnings(result),
+                    'genetic_perturbations[id]/intended_features is RECOMMENDED when role is "targeting": missing for guide_a, guide_b'
+    assert_equal 'warning', result[:valid_checks].find { |entry| entry[:field] == 'extension.perturb.uns' }[:status]
+
+    control = perturb_field_values(format: 'h5ad', role: 'control', strategy: 'control')
+    assert_empty warnings(validate(control))
+    with_features = perturb_field_values(format: 'h5ad').merge("#{UNS}/guide_a/intended_features/FBgn0003996" => ['w'])
+    refute warnings(validate(with_features)).any? { |m| m.include?('RECOMMENDED') }
+  end
+
+  test 'the extension validator reports the perturb warnings' do
+    result = Scfair::SchemaExtensionValidator.new(field_values: perturb_field_values(format: 'h5ad'), format: 'h5ad').call
+
+    assert result[:warnings].any? { |entry| entry[:field] == 'extension.perturb.uns' && entry[:message].include?('RECOMMENDED') }
+  end
+
+  test 'intended_features are reported as not verified when ASAP lacks the annotation' do
+    features = { "#{UNS}/guide_a/intended_features/ENSG00000141510" => ['TP53'] }
+    genebuild = perturb_field_values(format: 'h5ad').merge(features).merge('uns/ensembl_release' => ['2023_03'])
+    result = validate_with_lookup(genebuild, { 'ENSG00000141510' => { status: :ok, name: 'TP53' } })
+    assert_empty result[:errors]
+    assert warnings(result).any? { |m| m.match?(/1 intended_features entry not verified .*genebuild date/) }
+
+    no_organism = Class.new(IntendedLookupStub) { def remote_organism_for_tax_id(_tax_id) = nil }
+    release = perturb_field_values(format: 'h5ad').merge(features).merge('uns/ensembl_release' => ['115'])
+    result = Scfair::PerturbExtensionValidator.new(field_values: release, format: 'h5ad', lookup: no_organism.new(genes: {})).call
+    assert warnings(result).any? { |m| m.include?('ASAP has no reference genes for NCBITaxon:9606') }
+
+    unavailable = { 'ENSG00000141510' => { status: :unavailable } }
+    assert warnings(validate_with_lookup(release, unavailable)).any? { |m| m.include?('ASAP reference gene database unavailable') }
+
+    current_names = { 'ENSG00000141510' => { status: :ok, name: 'TP53', in_release: false } }
+    result = validate_with_lookup(release, current_names)
+    assert_empty result[:errors]
+    assert warnings(result).any? { |m| m.include?("1 intended_features gene name compared with ASAP's current gene names") }
+
+    verified = validate_with_lookup(release, { 'ENSG00000141510' => { status: :ok, name: 'TP53' } })
+    assert_empty warnings(verified)
   end
 
   test 'intended_features is an allowed entry key and must be a dict' do

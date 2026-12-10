@@ -16,6 +16,7 @@ module Scfair
     GENETIC_TYPE = 'genetic'
     CONTROL_VALUE = 'control'
     INTENDED_FEATURES_KEY = 'intended_features'
+    TARGETING_ROLE = 'targeting'
     EXAMPLE_LIMIT = 3
 
     def initialize(field_values:, format:, lookup: nil)
@@ -31,6 +32,7 @@ module Scfair
       unless PerturbAssayHelper.perturb_enabled?(@field_values, @format)
         return {
           errors: [],
+          warnings: [],
           valid_checks: [{
             field: 'extension.perturb',
             status: 'skipped',
@@ -40,6 +42,7 @@ module Scfair
       end
 
       errors = []
+      @warnings = []
       valid_checks = []
 
       validate_presence(errors, valid_checks)
@@ -54,7 +57,7 @@ module Scfair
         message: status == 'passed' ? 'Perturb schema checks passed' : 'Perturb schema checks failed'
       }
 
-      { errors: errors, valid_checks: valid_checks }
+      { errors: errors, warnings: @warnings, valid_checks: valid_checks }
     end
 
     private
@@ -403,14 +406,19 @@ module Scfair
 
         validate_entry_values(errors, id, entry)
       end
+      warnings_before = @warnings.length
       validate_intended_features(errors)
 
       structure_issues = errors.length - before
-      valid_checks << {
-        field: 'extension.perturb.uns',
-        status: structure_issues.positive? ? 'failed' : 'passed',
-        message: structure_issues.positive? ? 'genetic_perturbations structure checks failed' : 'genetic_perturbations structure checks passed'
-      }
+      recommendations = @warnings.length - warnings_before
+      status, message = if structure_issues.positive?
+                          ['failed', 'genetic_perturbations structure checks failed']
+                        elsif recommendations.positive?
+                          ['warning', 'genetic_perturbations structure checks passed, with recommendations not met or not verified']
+                        else
+                          ['passed', 'genetic_perturbations structure checks passed']
+                        end
+      valid_checks << { field: 'extension.perturb.uns', status: status, message: message }
     end
 
     def validate_entry_values(errors, id, entry)
@@ -503,10 +511,13 @@ module Scfair
 
     # schema_perturb.md intended_features: an OPTIONAL dict feature_id => gene name, where feature_id is
     # the gene_id of the declared Ensembl annotation (version removed for "ENS" identifiers) and the value is
-    # its gene_name, or the feature_id when the gene has none. The annotation lookup needs ASAP reference
-    # genes for the organism and an integer ensembl_release; otherwise only the format is checked.
+    # its gene_name, or the feature_id when the gene has none. "It is RECOMMENDED when role is "targeting"":
+    # a warning when a targeting perturbation has none. The annotation lookup needs ASAP reference genes for
+    # the organism and an integer ensembl_release; when ASAP lacks them the features are reported as not
+    # verified (a warning).
     def validate_intended_features(errors)
       features = []
+      missing = []
       @structure[:perturbation_ids].each do |id|
         entry = @structure[:entries][id]
         if entry[:scalar_keys].include?(INTENDED_FEATURES_KEY)
@@ -527,28 +538,63 @@ module Scfair
             features << [label, feature_id, value]
           end
         end
+
+        no_features = Array(entry[:intended_feature_ids]).empty? && !entry[:scalar_keys].include?(INTENDED_FEATURES_KEY)
+        missing << id if no_features && entry_scalar(id, 'role').first.to_s == TARGETING_ROLE
       end
 
+      warn_missing_intended_features(missing)
       validate_intended_features_against_annotation(errors, features) if features.any?
     end
 
+    # The dict is RECOMMENDED for targeting perturbations, in particular when derived_features could not
+    # be computed (an empty dict cannot be told apart from an absent one in the extract).
+    def warn_missing_intended_features(ids)
+      return if ids.empty?
+
+      more = ids.size > EXAMPLE_LIMIT ? " and #{ids.size - EXAMPLE_LIMIT} more" : ''
+      add_warning(
+        "genetic_perturbations[id]/#{INTENDED_FEATURES_KEY} is RECOMMENDED when role is \"#{TARGETING_ROLE}\": " \
+        "missing for #{ids.first(EXAMPLE_LIMIT).join(', ')}#{more}"
+      )
+    end
+
+    def add_warning(message)
+      @warnings << { field: 'extension.perturb.uns', message: message }
+    end
+
+    def warn_features_not_verified(features, reason)
+      add_warning("#{features.size} #{INTENDED_FEATURES_KEY} #{features.size == 1 ? 'entry' : 'entries'} not verified " \
+                  "against the declared annotation: #{reason}")
+    end
+
+    # A missing or malformed organism or ensembl_release is reported by the core uns checks; a genebuild date
+    # ("YYYY_MM", new Ensembl platform), an organism without ASAP reference genes or an unavailable gene
+    # database leave the features not verified. Gene names are compared with the release annotation when ASAP
+    # holds its gene tables, otherwise with ASAP's current gene names (then reported as not verified).
     def validate_intended_features_against_annotation(errors, features)
       organism = Array(@field_values[PerturbAssayHelper.organism_key(@format)]).first.to_s.strip
       tax_id = organism[/\ANCBITaxon:(\d+)\z/, 1]
       release_raw = Array(@field_values[Rules.field_path(@format, :uns, 'ensembl_release')]).first.to_s.strip
-      return if tax_id.nil? || !release_raw.match?(/\A\d+\z/) || release_raw.to_i <= 0
+      return if tax_id.nil?
+
+      if UnsEnsemblValidator.genebuild_date?(release_raw)
+        return warn_features_not_verified(features, "ensembl_release #{release_raw.inspect} is a genebuild date (new Ensembl platform); ASAP has no gene tables for it")
+      end
+      return if !release_raw.match?(/\A\d+\z/) || release_raw.to_i <= 0
 
       release = release_raw.to_i
       lookup = @lookup || EnsemblReferenceLookup.new
       remote_organism = lookup.remote_organism_for_tax_id(tax_id.to_i)
-      return unless remote_organism
+      return warn_features_not_verified(features, "ASAP has no reference genes for #{organism}") unless remote_organism
 
       gene_ids = features.map { |_label, feature_id, _value| feature_id }.uniq
       statuses = lookup.gene_statuses_at_release(organism_id: remote_organism.id, release: release, ensembl_ids: gene_ids)
-      return if statuses.values.include?(:unavailable)
+      return warn_features_not_verified(features, 'ASAP reference gene database unavailable') if statuses.values.include?(:unavailable)
 
       lookup.preload_release_gene_names(feature_reference: organism, release: release, ensembl_ids: gene_ids)
       issues = []
+      names_unverified = 0
       features.each do |label, feature_id, value|
         case statuses[lookup.normalize_ensembl_id(feature_id)] || :not_found
         when :not_found
@@ -556,6 +602,7 @@ module Scfair
         when :too_new, :deprecated
           issues << "#{label}: #{feature_id} is not in Ensembl release #{release}"
         else
+          names_unverified += 1 unless release_annotation?(lookup, organism, feature_id, release)
           expected = lookup.expected_feature_name(feature_reference: organism, index_id: feature_id, biotype: 'gene', release: release)
           next if expected.blank? || value == expected
 
@@ -565,6 +612,16 @@ module Scfair
 
       issues.first(EXAMPLE_LIMIT).each { |message| errors << { field: 'extension.perturb.uns', message: message } }
       append_more(errors, 'extension.perturb.uns', issues.size, 'intended feature')
+      return unless names_unverified.positive?
+
+      add_warning("#{names_unverified} #{INTENDED_FEATURES_KEY} gene #{names_unverified == 1 ? 'name' : 'names'} compared with " \
+                  "ASAP's current gene names, not verified against Ensembl release #{release} (gene tables of the " \
+                  'release not available in ASAP)')
+    end
+
+    # True when ASAP holds the gene in the annotation of the release (its gene tables are loaded).
+    def release_annotation?(lookup, organism, feature_id, release)
+      lookup.gene_annotation_at_release(feature_reference: organism, ensembl_id: feature_id, release: release).present?
     end
 
     def valid_perturbation_id?(id)

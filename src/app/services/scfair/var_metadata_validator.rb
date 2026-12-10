@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Validates required var (gene) metadata columns and basic value constraints.
+  # Validates required var (gene) metadata columns and basic value constraints. For an unpaired scATAC-seq
+  # dataset the var holds ATAC features: the ATAC columns and feature_biotype values apply instead
+  # (schema_atac.md "var for ATAC features"), and the gene value rules are not applied.
   class VarMetadataValidator
     CHECK_PREFIX = 'var.required'
 
@@ -10,8 +12,10 @@ module Scfair
     def initialize(field_values:, format:)
       @field_values = field_values || {}
       @format = format.to_s
-      @required_fields = Rules.required_var_fields
-      @biotype_values = Rules.enum_field_values('feature_biotype')
+      @atac = AssayProjectTypeHelper.atac_feature_var?(@field_values, @format)
+      atac_rules = Rules.atac_extension_rules
+      @required_fields = @atac ? atac_rules[:var_required_fields] : Rules.required_var_fields
+      @biotype_values = @atac ? atac_rules[:var_feature_biotype_values] : Rules.enum_field_values('feature_biotype')
       @reference_policy = FeatureReferenceTaxonPolicy.new
     end
 
@@ -52,8 +56,15 @@ module Scfair
     def validate_values(errors, valid_checks, var_columns)
       validate_biotype_values(errors, valid_checks, var_columns)
       validate_bool_values(errors, valid_checks, 'feature_is_filtered', var_columns)
+      if @atac
+        # feature_chromosome = the CHROM part of the index: var.cross_field.atac.feature_chromosome
+        validate_non_empty_values(errors, valid_checks, 'feature_chromosome', var_columns)
+        return
+      end
+
       validate_length_values(errors, valid_checks, var_columns)
       validate_reference_values(errors, valid_checks, var_columns)
+      # feature_name, feature_type and feature_chromosome per feature: var.cross_field (gene annotation, spike-ins)
       %w[feature_name feature_type feature_chromosome].each do |field_name|
         validate_non_empty_values(errors, valid_checks, field_name, var_columns)
       end
@@ -64,9 +75,13 @@ module Scfair
       return unless var_columns.include?(field_name)
 
       field = var_path(field_name)
-      invalid = values_for_var(field_name).reject { |value| @biotype_values.include?(value) }
+      values = values_for_var(field_name)
+      invalid = values.reject { |value| @biotype_values.include?(value) }
       if invalid.any?
         message = "feature_biotype must be one of: #{@biotype_values.join(', ')} (found: #{invalid.first(3).join(', ')})"
+        record_value_failure(errors, valid_checks, field:, message:)
+      elsif @atac && values.uniq.size > 1
+        message = "feature_biotype MUST be the same for all ATAC features (found: #{values.uniq.join(', ')})"
         record_value_failure(errors, valid_checks, field:, message:)
       else
         record_value_pass(valid_checks, field)
@@ -91,9 +106,10 @@ module Scfair
       return unless var_columns.include?(field_name)
 
       field = var_path(field_name)
-      invalid = values_for_var(field_name).reject { |value| value.match?(/\A\d+\z/) && value.to_i.positive? }
+      # uint: 0 is allowed (the median isoform length is a SHOULD, not enforced)
+      invalid = values_for_var(field_name).reject { |value| value.match?(/\A\d+\z/) }
       if invalid.any?
-        message = "feature_length must be a positive integer (found: #{invalid.first(3).join(', ')})"
+        message = "feature_length must be an unsigned integer (found: #{invalid.first(3).join(', ')})"
         record_value_failure(errors, valid_checks, field:, message:)
       else
         record_value_pass(valid_checks, field)

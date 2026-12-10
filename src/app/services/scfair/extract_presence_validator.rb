@@ -26,7 +26,8 @@ module Scfair
         check_presence(path, errors, valid_checks)
       end
 
-      Rules.required_var_fields.each do |field|
+      # ATAC features (unpaired scATAC-seq) require only the atac schema columns
+      AssayProjectTypeHelper.required_var_fields(@field_values, @format).each do |field|
         path = Rules.field_path(@format, :var, field)
         check_presence(path, errors, valid_checks)
       end

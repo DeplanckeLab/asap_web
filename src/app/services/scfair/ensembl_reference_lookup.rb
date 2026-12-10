@@ -4,6 +4,13 @@ module Scfair
   # Resolves organism, assembly, and gene annotation data from the ASAP reference DB.
   class EnsemblReferenceLookup
     SPIKE_IN_TAXON = 'NCBITaxon:32630'
+    # SARS-CoV-2 genes come from Ensembl COVID-19 (ASM985889v3), loaded in ASAP as release 101 of the viruses
+    # division (rake asap_data:load_ensembl_covid). uns ensembl_release is the release of the organism annotation.
+    COVID_ANNOTATION_RELEASE = AsapData::EnsemblCovidLoader::RELEASE
+
+    def self.covid_taxon
+      Rules.feature_reference_policy[:covid_taxon]
+    end
 
     def initialize(remote_db: nil, release_gene_names: nil)
       @remote_db = remote_db.presence || default_remote_db
@@ -185,6 +192,27 @@ module Scfair
       nil
     end
 
+    # Gene type and Ensembl sequence name of a gene in the annotation of a release, from the local Ensembl dumps
+    # loaded by preload_release_gene_names: { biotype:, chromosome: }, or nil when not available.
+    def gene_annotation_at_release(feature_reference:, ensembl_id:, release:)
+      source = release_dump_source(feature_reference)
+      return nil unless source && release.present?
+
+      @release_gene_names.gene_annotation_for(normalize_ensembl_id(ensembl_id), **source, release: release)
+    rescue StandardError
+      nil
+    end
+
+    # { sequence name => length } of the assembly of a release for an organism (local Ensembl dumps), or nil.
+    def sequence_lengths_at_release(organism_term:, release:)
+      source = release_dump_source(organism_term)
+      return nil unless source && release.present?
+
+      @release_gene_names.sequence_lengths(**source, release: release)
+    rescue StandardError
+      nil
+    end
+
     def expected_feature_name(feature_reference:, index_id:, biotype:, release: nil)
       index = index_id.to_s.strip
       return nil if index.blank?
@@ -308,26 +336,28 @@ module Scfair
 
     def release_gene_name(feature_reference:, ensembl_id:, release:)
       return nil if release.blank?
-      return nil unless remote_available?
-      return nil unless @release_gene_names.available?
 
-      tax_id = extract_tax_id(feature_reference)
-      return nil unless tax_id
+      source = release_dump_source(feature_reference)
+      return nil unless source
 
-      organism = remote_organism_for_tax_id(tax_id)
-      return nil unless organism
-
-      db_type = ensembl_subdomain_for_organism(organism)
-      return nil unless db_type
-
-      @release_gene_names.gene_name_for(
-        ensembl_id,
-        db_type: db_type,
-        ensembl_db_name: organism.ensembl_db_name,
-        release: release
-      )
+      @release_gene_names.gene_name_for(ensembl_id, **source, release: release)
     rescue StandardError
       nil
+    end
+
+    # Ensembl division and database name of the local dumps for a feature_reference, memoized: the per-feature
+    # lookups (gene names, types, sequence names) would otherwise query the organism once per feature.
+    def release_dump_source(feature_reference)
+      @release_dump_sources ||= {}
+      key = feature_reference.to_s
+      return @release_dump_sources[key] if @release_dump_sources.key?(key)
+
+      @release_dump_sources[key] = begin
+        tax_id = extract_tax_id(feature_reference)
+        organism = tax_id && remote_available? && @release_gene_names.available? ? remote_organism_for_tax_id(tax_id) : nil
+        db_type = organism && ensembl_subdomain_for_organism(organism)
+        db_type ? { db_type: db_type, ensembl_db_name: organism.ensembl_db_name } : nil
+      end
     end
 
     def ensembl_subdomain_for_organism(organism)

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'test_base_without_fixtures'
+require 'tmpdir'
 
 class ScfairEnsemblReleaseGeneNameResolverTest < TestBaseWithoutFixtures
   test 'resolves display gene names for ensembl release from local dumps' do
@@ -32,5 +33,61 @@ class ScfairEnsemblReleaseGeneNameResolverTest < TestBaseWithoutFixtures
       ensembl_db_name: 'homo_sapiens',
       release: 114
     )
+  end
+
+  # Local Ensembl dump of one release, written as the MySQL table dumps ASAP keeps (tab-separated, no header).
+  def with_fake_ensembl_dump
+    Dir.mktmpdir('scfair_ensembl_') do |base|
+      dir = File.join(base, 'vertebrates', '114', 'homo_sapiens')
+      FileUtils.mkdir_p(dir)
+      gene = lambda do |id, biotype, seq_region_id, xref, stable_id|
+        [id, biotype, '1', seq_region_id, '100', '900', '1', xref, 'ensembl', 'desc', '1', '1', stable_id, '1', '', ''].join("\t")
+      end
+      File.write(File.join(dir, 'gene.txt'), [
+        gene.call('1', 'protein_coding', '10', '501', 'ENSG00000141510'),
+        gene.call('2', 'Mt_tRNA', '12', '\\N', 'ENSG00000210049')
+      ].join("\n") + "\n")
+      File.write(File.join(dir, 'xref.txt'), "501\t1\tTP53\tTP53\t1\tdesc\n")
+      File.write(File.join(dir, 'coord_system.txt'), [
+        "1\t1\tchromosome\tGRCh38\t1\tdefault_version",
+        "2\t1\tchromosome\tGRCh37\t3\t",
+        "3\t1\tcontig\t\\N\t4\tdefault_version,sequence_level"
+      ].join("\n") + "\n")
+      File.write(File.join(dir, 'seq_region.txt'), [
+        "10\t17\t1\t83257441",
+        "11\t17\t2\t81195210",
+        "12\tMT\t1\t16569",
+        "13\tY\t2\t59373566",
+        "14\tAC000001.1\t3\t40000"
+      ].join("\n") + "\n")
+      previous = ENV['ENSEMBL_DATA_DIR']
+      ENV['ENSEMBL_DATA_DIR'] = base
+      yield
+    ensure
+      ENV['ENSEMBL_DATA_DIR'] = previous
+    end
+  end
+
+  test 'keeps the gene type and Ensembl sequence name of each preloaded gene' do
+    with_fake_ensembl_dump do
+      resolver = Scfair::EnsemblReleaseGeneNameResolver.new
+      source = { db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: 114 }
+      resolver.preload!(**source, ensembl_ids: %w[ENSG00000141510 ENSG00000210049])
+
+      assert_equal 'TP53', resolver.gene_name_for('ENSG00000141510', **source)
+      assert_equal({ biotype: 'protein_coding', chromosome: '17' }, resolver.gene_annotation_for('ENSG00000141510', **source))
+      assert_equal({ biotype: 'Mt_tRNA', chromosome: 'MT' }, resolver.gene_annotation_for('ENSG00000210049', **source))
+      assert_nil resolver.gene_annotation_for('ENSG00000000003', **source)
+    end
+  end
+
+  test 'reads sequence names and lengths of the default assembly version' do
+    with_fake_ensembl_dump do
+      resolver = Scfair::EnsemblReleaseGeneNameResolver.new
+      lengths = resolver.sequence_lengths(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: 114)
+
+      assert_equal({ '17' => 83_257_441, 'MT' => 16_569, 'AC000001.1' => 40_000 }, lengths)
+      assert_nil resolver.sequence_lengths(db_type: :vertebrates, ensembl_db_name: 'homo_sapiens', release: 113)
+    end
   end
 end

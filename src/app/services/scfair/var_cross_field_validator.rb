@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Cross-field checks between var gene metadata, var index, and uns organism / ensembl_release.
+  # Cross-field checks between var gene metadata, var index, and uns organism / ensembl_release. For an unpaired
+  # scATAC-seq dataset the var holds ATAC features (schema_atac.md "var for ATAC features"): the index and
+  # feature_chromosome rules of the atac schema replace the gene rules.
   class VarCrossFieldValidator
     CHECK_PREFIX = 'var.cross_field'
     SERIES_SUFFIX = '#series'
@@ -9,6 +11,11 @@ module Scfair
     SPIKE_IN_BIOTYPE = 'spike-in'
     GENE_BIOTYPE = 'gene'
     EXAMPLE_LIMIT = 3
+    # schema.md feature_type / feature_chromosome for spike-in features
+    SPIKE_IN_EXPECTED = { 'feature_type' => 'synthetic', 'feature_chromosome' => 'na' }.freeze
+    ANNOTATION_KEYS = { 'feature_type' => :biotype, 'feature_chromosome' => :chromosome }.freeze
+    GENE_CHECKS = %w[feature_reference feature_name.index feature_type feature_chromosome index.release].freeze
+    ATAC_CHECKS = %w[atac.index atac.feature_chromosome].freeze
 
     # gene_policy (Scfair::GenePolicy, project loom only): the scFAIR H5AD export leaves the genes not found in Ensembl
     # out, so the release check does not count them.
@@ -18,6 +25,7 @@ module Scfair
       @gene_policy = @format == 'loom' && GenePolicy.valid?(gene_policy) ? gene_policy.to_s : nil
       @lookup = lookup
       @reference_policy = FeatureReferenceTaxonPolicy.new(remote_lookup: lookup)
+      @atac = AssayProjectTypeHelper.atac_feature_var?(@field_values, @format)
     end
 
     def call
@@ -27,9 +35,17 @@ module Scfair
       organism_term = first_uns_value('organism_ontology_term_id')
       release = parse_ensembl_release
 
-      validate_feature_reference(errors, valid_checks, organism_term)
-      validate_feature_name_index(errors, valid_checks)
-      validate_var_index_release(errors, valid_checks, organism_term, release)
+      if @atac
+        skip_checks(valid_checks, GENE_CHECKS, 'ATAC features (unpaired scATAC-seq): the gene rules do not apply')
+        validate_atac_index(errors, valid_checks, organism_term, release)
+        validate_atac_feature_chromosome(errors, valid_checks)
+      else
+        skip_checks(valid_checks, ATAC_CHECKS, 'Applies to ATAC features (unpaired scATAC-seq) only')
+        validate_feature_reference(errors, valid_checks, organism_term)
+        validate_feature_name_index(errors, valid_checks)
+        validate_feature_annotation(errors, valid_checks, release)
+        validate_var_index_release(errors, valid_checks, organism_term, release)
+      end
       validate_raw_var(errors, valid_checks)
 
       { errors: errors, valid_checks: valid_checks }
@@ -68,7 +84,7 @@ module Scfair
       issues = []
       issues << 'raw.var index MUST be identical to the var index' unless raw_var['index_matches_var'] == true
       issues << "#{FILTERED_FIELD} MUST NOT be present in raw.var" if columns.include?(FILTERED_FIELD)
-      missing = Rules.required_var_fields.map(&:to_s) - [FILTERED_FIELD] - columns
+      missing = AssayProjectTypeHelper.required_var_fields(@field_values, @format).map(&:to_s) - [FILTERED_FIELD] - columns
       issues << "raw.var is missing required columns: #{missing.join(', ')}" if missing.any?
 
       if issues.any?
@@ -131,8 +147,10 @@ module Scfair
                "#{reference}: not an allowed feature_reference for feature_biotype #{biotype.inspect}"
       end
 
-      if biotype == GENE_BIOTYPE && organism_term.present? && reference != organism_term
-        return "#{reference}: gene feature_reference must match organism_ontology_term_id (#{organism_term})"
+      # Genes come from the organism annotation, or from SARS-CoV-2 (schema.md var index / feature_reference)
+      if biotype == GENE_BIOTYPE && organism_term.present? && reference != organism_term && reference != covid_taxon
+        return "#{reference}: gene feature_reference must match organism_ontology_term_id (#{organism_term}), " \
+               "or be #{covid_taxon} for SARS-CoV-2 genes"
       end
 
       nil
@@ -225,7 +243,7 @@ module Scfair
           feature_reference: reference,
           index_id: VarIndexValidator.made_unique_base(index_id) || index_id,
           biotype: biotype,
-          release: release
+          release: annotation_release(reference, release)
         )
         return "#{index_id}: feature_name must be #{expected.inspect} (got #{name.inspect})" unless name == expected
 
@@ -237,28 +255,209 @@ module Scfair
       end
     end
 
-    def preload_release_gene_names(rows, release)
-      return if release.blank?
+    # Reads the gene names, types and sequence names of every gene feature once, per annotation (organism at
+    # ensembl_release; SARS-CoV-2 genes at the SARS-CoV-2 annotation release).
+    def preload_release_gene_names(_rows, release)
+      return if release.blank? || @preloaded
 
-      gene_ids = rows.filter_map do |row|
-        next unless row['feature_biotype'].to_s == GENE_BIOTYPE
+      @preloaded = true
+      rows = paired_var_rows(['feature_biotype', 'feature_reference', INDEX_FIELD])
+      organism = first_uns_value('organism_ontology_term_id')
+      gene_rows = rows.select { |row| row['feature_biotype'] == GENE_BIOTYPE && !VarIndexValidator.unknown_id?(row[INDEX_FIELD]) }
+      gene_rows.group_by { |row| row['feature_reference'].presence || organism }.each do |reference, group|
+        next if reference.blank?
 
-        index_id = row[INDEX_FIELD].to_s
-        next if VarIndexValidator.unknown_id?(index_id)
+        gene_ids = group.filter_map { |row| VarIndexValidator.made_unique_base(row[INDEX_FIELD]) || row[INDEX_FIELD].presence }.uniq
+        next if gene_ids.empty?
 
-        VarIndexValidator.made_unique_base(index_id) || index_id.presence
-      end.uniq
-      return if gene_ids.empty?
+        @lookup.preload_release_gene_names(
+          feature_reference: reference,
+          release: annotation_release(reference, release),
+          ensembl_ids: gene_ids
+        )
+      end
+    end
 
-      reference = rows.map { |row| row['feature_reference'].to_s }.find(&:present?)
-      reference ||= first_uns_value('organism_ontology_term_id')
-      return if reference.blank?
+    # schema.md feature_type and feature_chromosome: spike-ins "synthetic" and "na"; genes the gene type and the
+    # Ensembl sequence name of their annotation (a "chr" prefix of that name may be removed). Gene rows are
+    # compared only when ASAP holds the gene tables of that annotation release.
+    def validate_feature_annotation(errors, valid_checks, release)
+      ANNOTATION_KEYS.each_key do |field_name|
+        validate_feature_annotation_field(errors, valid_checks, field_name, release)
+      end
+    end
 
-      @lookup.preload_release_gene_names(
+    def validate_feature_annotation_field(errors, valid_checks, field_name, release)
+      check_id = "#{CHECK_PREFIX}.#{field_name}"
+      rows = paired_var_rows(['feature_biotype', 'feature_reference', field_name, INDEX_FIELD])
+      if rows.empty?
+        record_skip(valid_checks, check_id, "Row-level #{field_name}, feature_biotype and var index series not available")
+        return
+      end
+
+      preload_release_gene_names(rows, release)
+      issues = []
+      spike_ins = 0
+      genes_checked = 0
+      genes_unverified = 0
+      rows.each do |row|
+        value = row[field_name]
+        case row['feature_biotype']
+        when SPIKE_IN_BIOTYPE
+          spike_ins += 1
+          expected = SPIKE_IN_EXPECTED[field_name]
+          issues << "#{row[INDEX_FIELD]}: spike-in #{field_name} must be #{expected.inspect} (got #{value.inspect})" unless value == expected
+        when GENE_BIOTYPE
+          next if VarIndexValidator.unknown_id?(row[INDEX_FIELD])
+
+          expected = gene_annotation_value(row, field_name, release)
+          if expected.nil?
+            genes_unverified += 1
+            next
+          end
+
+          genes_checked += 1
+          issues << "#{row[INDEX_FIELD]}: #{field_name} must be #{expected.inspect} (got #{value.inspect})" unless annotation_match?(field_name, value, expected)
+        end
+      end
+
+      if issues.any?
+        message = build_failure_message(
+          summary: "#{field_name} must follow the schema (spike-ins: #{SPIKE_IN_EXPECTED[field_name].inspect}; genes: " \
+                   "the #{field_name == 'feature_type' ? 'gene type' : 'Ensembl sequence name'} at the annotation release)",
+          failed_count: issues.size,
+          total_count: spike_ins + genes_checked,
+          examples: issues
+        )
+        record_failure(errors, valid_checks, check_id:, message:)
+        return
+      end
+
+      unverified_note = if genes_unverified.positive?
+                          reason = release.blank? ? 'ensembl_release not set' : "gene tables of the annotation release not available in ASAP"
+                          "#{genes_unverified} gene #{genes_unverified == 1 ? 'feature' : 'features'} not verified (#{reason})"
+                        end
+      if spike_ins.zero? && genes_checked.zero?
+        record_skip(valid_checks, check_id, unverified_note || "No gene or spike-in features to verify for #{field_name}")
+        return
+      end
+
+      message = "#{field_name} values match the schema (#{spike_ins} spike-ins and #{genes_checked} genes checked)"
+      message += "; #{unverified_note}" if unverified_note
+      record_pass(valid_checks, check_id, message)
+    end
+
+    def gene_annotation_value(row, field_name, release)
+      return nil if release.blank?
+
+      reference = row['feature_reference'].presence || first_uns_value('organism_ontology_term_id')
+      ensembl_id = VarIndexValidator.made_unique_base(row[INDEX_FIELD]) || row[INDEX_FIELD]
+      annotation = @lookup.gene_annotation_at_release(
         feature_reference: reference,
-        release: release,
-        ensembl_ids: gene_ids
+        ensembl_id: ensembl_id,
+        release: annotation_release(reference, release)
       )
+      annotation&.dig(ANNOTATION_KEYS[field_name]).presence
+    end
+
+    def annotation_match?(field_name, value, expected)
+      return true if value == expected
+      return false unless field_name == 'feature_chromosome'
+
+      self.class.sequence_name_match?(value, expected)
+    end
+
+    # schema.md feature_chromosome: the Ensembl sequence name verbatim; the only change allowed is the removal
+    # of a "chr" prefix.
+    def self.sequence_name_match?(value, ensembl_name)
+      value == ensembl_name || (ensembl_name.start_with?('chr') && value == ensembl_name.delete_prefix('chr'))
+    end
+
+    # schema_atac.md var index: unique "CHROM:START-END", 0-based half-open, START and END unsigned without
+    # leading zeros, END > START, CHROM an Ensembl sequence name of the declared assembly and END <= its length
+    # (checked when ASAP holds the sequence table of ensembl_release for the organism). Uniqueness: var.index.
+    def validate_atac_index(errors, valid_checks, organism_term, release)
+      check_id = "#{CHECK_PREFIX}.atac.index"
+      ids = var_index_ids
+      if ids.empty?
+        record_skip(valid_checks, check_id, 'Var index identifiers not available for ATAC feature check')
+        return
+      end
+
+      rules = Rules.atac_extension_rules
+      lengths = release.present? && organism_term.present? ? @lookup.sequence_lengths_at_release(organism_term: organism_term, release: release) : nil
+      # Ensembl names that start with "chr" may be written without it (same rule as feature_chromosome)
+      chr_stripped = lengths&.keys&.select { |name| name.start_with?('chr') }&.to_h { |name| [name.delete_prefix('chr'), name] }
+      issues = ids.filter_map { |feature_id| atac_index_issue(feature_id, rules, lengths, chr_stripped) }
+      if issues.any?
+        message = build_failure_message(
+          summary: "ATAC var index must be CHROM:START-END (e.g. #{rules[:var_index_example]}; 0-based half-open, " \
+                   'START and END without leading zeros, END > START, CHROM an Ensembl sequence name)',
+          failed_count: issues.size,
+          total_count: ids.size,
+          examples: issues
+        )
+        record_failure(errors, valid_checks, check_id:, message:)
+        return
+      end
+
+      note = if lengths
+               "CHROM and END checked against the Ensembl #{organism_term} release #{release} sequences"
+             else
+               'CHROM names and lengths not verified: Ensembl sequence table of the declared release not available in ASAP'
+             end
+      record_pass(valid_checks, check_id, "ATAC var index format valid (#{ids.size} features); #{note}")
+    end
+
+    def atac_index_issue(feature_id, rules, lengths, chr_stripped)
+      match = feature_id.match(rules[:var_index_pattern])
+      return "#{feature_id}: not CHROM:START-END" unless match
+
+      chrom = match[1]
+      start = match[2].to_i
+      stop = match[3].to_i
+      return "#{feature_id}: END must be greater than START" unless stop > start
+      return nil unless lengths
+
+      name = lengths.key?(chrom) ? chrom : chr_stripped[chrom]
+      return "#{feature_id}: #{chrom} is not an Ensembl sequence name of the assembly" unless name
+
+      length = lengths[name].to_i
+      return "#{feature_id}: END exceeds the length of #{chrom} (#{length})" if length.positive? && stop > length
+
+      nil
+    end
+
+    # schema_atac.md feature_chromosome: the CHROM part of the index of the same feature.
+    def validate_atac_feature_chromosome(errors, valid_checks)
+      check_id = "#{CHECK_PREFIX}.atac.feature_chromosome"
+      rows = paired_var_rows(['feature_chromosome', INDEX_FIELD])
+      if rows.empty?
+        record_skip(valid_checks, check_id, 'Row-level feature_chromosome and var index series not available')
+        return
+      end
+
+      pattern = Rules.atac_extension_rules[:var_index_pattern]
+      issues = rows.filter_map do |row|
+        chrom = row[INDEX_FIELD][pattern, 1]
+        next if chrom.nil? # reported by var.cross_field.atac.index
+        next if row['feature_chromosome'] == chrom
+
+        "#{row[INDEX_FIELD]}: feature_chromosome must be #{chrom.inspect} (got #{row['feature_chromosome'].inspect})"
+      end
+
+      if issues.any?
+        message = build_failure_message(
+          summary: 'feature_chromosome must be the CHROM part of the ATAC var index',
+          failed_count: issues.size,
+          total_count: rows.size,
+          examples: issues
+        )
+        record_failure(errors, valid_checks, check_id:, message:)
+        return
+      end
+
+      record_pass(valid_checks, check_id, "feature_chromosome matches the CHROM part of the var index (#{rows.size} features checked)")
     end
 
     def validate_var_index_release(errors, valid_checks, organism_term, release)
@@ -292,6 +491,8 @@ module Scfair
       # renamed by the H5AD export (ENSG...-1) is checked as the Ensembl ID it stands for.
       unknown_ids, gene_ids = all_gene_ids.partition { |feature_id| VarIndexValidator.unknown_id?(feature_id) }
       lookup_id = ->(feature_id) { VarIndexValidator.made_unique_base(feature_id) || feature_id }
+      # SARS-CoV-2 genes (feature_reference NCBITaxon:2697049) are looked up in the SARS-CoV-2 annotation
+      covid_ids, gene_ids = gene_ids.partition { |feature_id| covid_index_ids.include?(feature_id) }
 
       issues = []
       left_out = @gene_policy && unknown_ids.any?
@@ -300,29 +501,39 @@ module Scfair
         hint = @format == 'loom' ? '; choose "Genes sharing an Ensembl ID" in the scFAIR-compliant H5AD box to leave them out of the export' : ''
         issues << "#{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl (#{VarIndexValidator::UNKNOWN_ID})#{hint}"
       end
-      statuses = if gene_ids.any?
-                   @lookup.gene_statuses_at_release(
-                     organism_id: remote_organism.id,
-                     release: release,
-                     ensembl_ids: gene_ids.map(&lookup_id).uniq
-                   )
-                 else
-                   {}
-                 end
+      covid_organism = covid_ids.any? ? @lookup.remote_organism_for_tax_id(extract_tax_id(covid_taxon)) : nil
+      groups = [[gene_ids, remote_organism, release]]
+      groups << [covid_ids, covid_organism, EnsemblReferenceLookup::COVID_ANNOTATION_RELEASE] if covid_organism
 
-      gene_ids.each do |feature_id|
-        ensembl_id = @lookup.normalize_ensembl_id(lookup_id.call(feature_id))
-        status = statuses[ensembl_id] || :not_found
-        case status
-        when :not_found
-          issues << "#{feature_id} (not in ASAP genes)"
-        when :too_new, :deprecated
-          issues << "#{feature_id} (not present at Ensembl release #{release})"
-        when :unavailable
-          record_skip(valid_checks, check_id, 'ASAP reference gene database unavailable')
-          return
+      groups.each do |ids_in_group, organism, group_release|
+        next if ids_in_group.empty?
+
+        statuses = @lookup.gene_statuses_at_release(
+          organism_id: organism.id,
+          release: group_release,
+          ensembl_ids: ids_in_group.map(&lookup_id).uniq
+        )
+        ids_in_group.each do |feature_id|
+          ensembl_id = @lookup.normalize_ensembl_id(lookup_id.call(feature_id))
+          status = statuses[ensembl_id] || :not_found
+          case status
+          when :not_found
+            issues << "#{feature_id} (not in ASAP genes)"
+          when :too_new, :deprecated
+            issues << "#{feature_id} (not present at Ensembl release #{group_release})"
+          when :unavailable
+            record_skip(valid_checks, check_id, 'ASAP reference gene database unavailable')
+            return
+          end
         end
       end
+      covid_note = if covid_ids.any? && covid_organism.nil?
+                     "; #{covid_ids.size} SARS-CoV-2 #{covid_ids.size == 1 ? 'gene' : 'genes'} not verified " \
+                       '(no SARS-CoV-2 annotation in ASAP)'
+                   elsif covid_ids.any?
+                     "; #{covid_ids.size} SARS-CoV-2 #{covid_ids.size == 1 ? 'gene' : 'genes'} checked in the SARS-CoV-2 " \
+                       "annotation (release #{EnsemblReferenceLookup::COVID_ANNOTATION_RELEASE})"
+                   end
 
       if issues.any?
         # The unknown genes are one summary line but count as features
@@ -338,7 +549,24 @@ module Scfair
       end
 
       note = left_out ? "; #{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl, left out of the scFAIR H5AD" : ''
-      record_pass(valid_checks, check_id, "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked#{note})")
+      record_pass(valid_checks, check_id, "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked#{note})#{covid_note}")
+    end
+
+    # Var index values of the gene features whose feature_reference is SARS-CoV-2.
+    def covid_index_ids
+      @covid_index_ids ||= paired_var_rows(['feature_biotype', 'feature_reference', INDEX_FIELD])
+                           .select { |row| row['feature_biotype'] != SPIKE_IN_BIOTYPE && row['feature_reference'] == covid_taxon }
+                           .map { |row| row[INDEX_FIELD] }
+                           .to_set
+    end
+
+    def covid_taxon
+      @covid_taxon ||= EnsemblReferenceLookup.covid_taxon
+    end
+
+    # Release of the annotation a feature comes from (SARS-CoV-2 genes: the SARS-CoV-2 annotation)
+    def annotation_release(reference, release)
+      reference.to_s == covid_taxon ? EnsemblReferenceLookup::COVID_ANNOTATION_RELEASE : release
     end
 
     def paired_var_rows(fields)
@@ -366,13 +594,16 @@ module Scfair
       Array(VarIndexSeries.resolve(@field_values, @format)&.dig(:values)).map(&:to_s).map(&:strip).reject(&:blank?)
     end
 
+    # The var index series is read where the extract stores it (H5AD var/_index, Loom /row_attrs/Accession).
     def series_values(field_name)
-      key = if field_name == INDEX_FIELD
-              var_path(INDEX_FIELD) + SERIES_SUFFIX
-            else
-              "#{var_path(field_name)}#{SERIES_SUFFIX}"
-            end
+      return Array(VarIndexSeries.resolve(@field_values, @format)&.dig(:values)) if field_name == INDEX_FIELD
+
+      key = "#{var_path(field_name)}#{SERIES_SUFFIX}"
       Array(@field_values[key] || @field_values[key.to_sym]).map(&:to_s)
+    end
+
+    def skip_checks(valid_checks, names, message)
+      names.each { |name| record_skip(valid_checks, "#{CHECK_PREFIX}.#{name}", message) }
     end
 
     def values_for_var(field_name)

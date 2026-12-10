@@ -31,27 +31,10 @@ module Scfair
         valid_checks << { field: 'extension.perturb', status: 'skipped', message: 'No perturb extension detected' }
       end
 
-      if atac_enabled?
-        if fragment_assets_present?
-          valid_checks << {
-            field: 'extension.atac',
-            status: 'passed',
-            message: 'ATAC fragment assets provided (dna_accessibility.tsv.bgz and dna_accessibility.tsv.bgz.tbi)'
-          }
-        else
-          message = 'ATAC extension detected; fragment assets should be provided separately'
-          warnings << { field: 'extension.atac', message: message }
-          valid_checks << { field: 'extension.atac', status: 'warning', message: message }
-        end
-      elsif mixed_atac_with_other_assays?
-        valid_checks << {
-          field: 'extension.atac',
-          status: 'skipped',
-          message: 'ATAC/multiome mixed with other assays; fragment assets not required'
-        }
-      else
-        valid_checks << { field: 'extension.atac', status: 'skipped', message: 'No ATAC extension detected' }
-      end
+      atac_result = validate_atac_extension
+      errors.concat(atac_result[:errors])
+      warnings.concat(atac_result[:warnings])
+      valid_checks.concat(atac_result[:valid_checks])
 
       analysis_json_result = validate_analysis_json
       errors.concat(analysis_json_result[:errors])
@@ -63,10 +46,101 @@ module Scfair
 
     private
 
-    def fragment_assets_present?
+    # schema_atac.md "scATAC-seq assets": assays all paired or all unpaired (so scATAC-seq mixed with any other
+    # assay fails), is_primary_data all True, exactly one fragments file (ASAP stores one, under a fixed name).
+    def validate_atac_extension
+      result = { errors: [], warnings: [], valid_checks: [] }
+      unless atac_enabled?
+        result[:valid_checks] << { field: 'extension.atac', status: 'skipped', message: 'No ATAC extension detected' }
+        return result
+      end
+
+      validate_atac_assays(result)
+      validate_atac_primary_data(result)
+      validate_atac_fragments(result)
+
+      failed = result[:errors].any?
+      result[:valid_checks] << {
+        field: 'extension.atac',
+        status: failed ? 'failed' : 'passed',
+        message: failed ? 'ATAC schema checks failed' : 'ATAC schema checks passed'
+      }
+      result
+    end
+
+    def validate_atac_assays(result)
+      field = 'extension.atac.assays'
+      classes = AssayProjectTypeHelper.atac_assay_classes(assay_ontology_terms, resolver: @resolver)
+      if classes.values.all?(&:empty?)
+        result[:valid_checks] << { field: field, status: 'skipped', message: 'assay_ontology_term_id values not available' }
+        return
+      end
+
+      message = if classes[:other].any?
+                  Rules.atac_message(:assays_mixed_other, terms: classes[:other].join(', '))
+                elsif classes[:paired].any? && classes[:unpaired].any?
+                  Rules.atac_message(:assays_mixed_pairing, paired: classes[:paired].join(', '),
+                                                            unpaired: classes[:unpaired].join(', '))
+                end
+      if message
+        record_atac_failure(result, field, message)
+      else
+        kind = classes[:paired].any? ? 'paired' : 'unpaired'
+        result[:valid_checks] << {
+          field: field, status: 'passed',
+          message: Rules.atac_message(:assays_passed, kind: kind, terms: (classes[:paired] + classes[:unpaired]).join(', '))
+        }
+      end
+    end
+
+    def validate_atac_primary_data(result)
+      field = 'extension.atac.is_primary_data'
+      values = Array(@field_values[Rules.field_path(@format, :obs, 'is_primary_data')]).map { |v| v.to_s.strip }.reject(&:blank?)
+      if values.empty?
+        result[:valid_checks] << { field: field, status: 'skipped', message: 'is_primary_data values not available' }
+        return
+      end
+
+      not_true = values.reject { |value| SpatialAssayHelper.truthy?(value) }.uniq
+      if not_true.any?
+        record_atac_failure(result, field, Rules.atac_message(:is_primary_data_failed, values: not_true.first(3).join(', ')))
+      else
+        result[:valid_checks] << { field: field, status: 'passed', message: Rules.atac_message(:is_primary_data_passed) }
+      end
+    end
+
+    # The fragments file is REQUIRED (an error when missing); its tabix index SHOULD be submitted (a warning).
+    def validate_atac_fragments(result)
+      field = 'extension.atac.fragments'
+      unless fragments_file_present?
+        key = @project_compliance ? :fragments_missing_project : :fragments_missing_file_check
+        record_atac_failure(result, field, Rules.atac_message(key))
+        return
+      end
+
+      result[:valid_checks] << { field: field, status: 'passed', message: Rules.atac_message(:fragments_passed) }
+      return if fragment_asset_present?('dna_accessibility_tbi')
+
+      message = Rules.atac_message(:tabix_missing)
+      result[:warnings] << { field: 'extension.atac.tabix', message: message }
+      result[:valid_checks] << { field: 'extension.atac.tabix', status: 'warning', message: message }
+    end
+
+    def record_atac_failure(result, field, message)
+      result[:errors] << { field: field, message: message }
+      result[:valid_checks] << { field: field, status: 'failed', message: message }
+    end
+
+    def fragments_file_present?
+      fragment_asset_present?('dna_accessibility')
+    end
+
+    # Fragments files are uploaded to a project; a single-file check has none.
+    def fragment_asset_present?(upload_type_name)
       return false unless @project_compliance
 
-      DnaAccessibilityFinalizeService.assets_present?(@fragment_assets_dir)
+      DnaAccessibilityFinalizeService.download_assets(@fragment_assets_dir)
+                                     .any? { |asset| asset[:upload_type_name] == upload_type_name && asset[:present] }
     end
 
     def key(path)
@@ -141,22 +215,17 @@ module Scfair
       PerturbAssayHelper.perturb_enabled?(@field_values, @format)
     end
 
-    # True only for multiome-only or ATAC-seq/scATAC-seq-only datasets (or ATAC attrs
-    # when no assay terms are present). Mixed ATAC/multiome + other assays skip the
-    # fragment-file warning.
+    # True when the atac schema applies: any assay_ontology_term_id is scATAC-seq EFO:0010891 or a descendant,
+    # also when mixed with other assays (decision D3: such a dataset is then invalid); or, with no assay terms,
+    # when ASAP ATAC attributes are present. The fragments file is then required.
     def self.atac_enabled?(field_values:, format: 'loom')
       new(field_values: field_values || {}, format: format).send(:atac_enabled?)
     end
 
     def atac_enabled?
-      return false if mixed_atac_with_other_assays?
       return true if atac_like_assay_terms.any?
 
       assay_ontology_terms.empty? && atac_attrs_present?
-    end
-
-    def mixed_atac_with_other_assays?
-      atac_like_assay_terms.any? && other_assay_terms.any?
     end
 
     def assay_ontology_terms
@@ -165,10 +234,6 @@ module Scfair
 
     def atac_like_assay_terms
       assay_ontology_terms.select { |term| atac_like_assay?(term) }
-    end
-
-    def other_assay_terms
-      assay_ontology_terms - atac_like_assay_terms
     end
 
     def atac_like_assay?(term)

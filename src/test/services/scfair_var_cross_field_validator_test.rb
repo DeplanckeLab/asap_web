@@ -8,13 +8,19 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     :remote_organism,
     :gene_statuses,
     :genes_by_reference_index,
+    :organisms_by_tax_id,
+    :annotations,
+    :sequence_lengths,
+    :calls,
     keyword_init: true
   ) do
     def remote_available?
       remote_available
     end
 
-    def remote_organism_for_tax_id(_tax_id)
+    def remote_organism_for_tax_id(tax_id)
+      return organisms_by_tax_id[tax_id] if organisms_by_tax_id
+
       remote_organism
     end
 
@@ -24,13 +30,14 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     end
 
     def gene_statuses_at_release(organism_id:, release:, ensembl_ids:)
+      calls&.push([:gene_statuses_at_release, organism_id, release, Array(ensembl_ids)])
       Array(ensembl_ids).each_with_object({}) do |ensembl_id, memo|
         key = normalize_ensembl_id(ensembl_id)
         memo[key] = gene_status_at_release(organism_id: organism_id, release: release, ensembl_id: key)
       end
     end
 
-    ALLOWED_GENE_REFERENCES = %w[NCBITaxon:9606 NCBITaxon:10090 NCBITaxon:7159].freeze
+    ALLOWED_GENE_REFERENCES = %w[NCBITaxon:9606 NCBITaxon:10090 NCBITaxon:7159 NCBITaxon:2697049].freeze
 
     def known_gene_reference_taxon?(reference)
       ALLOWED_GENE_REFERENCES.include?(reference.to_s)
@@ -58,6 +65,7 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     end
 
     def expected_feature_name(feature_reference:, index_id:, biotype:, release: nil)
+      calls&.push([:expected_feature_name, feature_reference, index_id, release])
       index = index_id.to_s.strip
       return nil if index.blank?
 
@@ -85,8 +93,17 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
       value.to_s.sub(/\.\d+\z/, '')
     end
 
-    def preload_release_gene_names(**)
+    def preload_release_gene_names(**kwargs)
+      calls&.push([:preload_release_gene_names, kwargs[:feature_reference], kwargs[:release], kwargs[:ensembl_ids]])
       nil
+    end
+
+    def gene_annotation_at_release(feature_reference:, ensembl_id:, release:)
+      (annotations || {})[[feature_reference, ensembl_id, release]]
+    end
+
+    def sequence_lengths_at_release(organism_term:, release:)
+      sequence_lengths
     end
   end
 
@@ -377,4 +394,239 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_match(/2 genes not found in Ensembl, left out of the scFAIR H5AD/, with[:message])
   end
 
+  # V1: genes from SARS-CoV-2 (schema.md var index and feature_reference)
+  test 'gene feature_reference may be SARS-CoV-2 besides the dataset organism' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+        'var/feature_biotype#series' => %w[gene gene],
+        'var/feature_reference#series' => ['NCBITaxon:9606', 'NCBITaxon:2697049']
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_reference' }[:status]
+  end
+
+  test 'SARS-CoV-2 genes are looked up in the SARS-CoV-2 annotation, not at the organism ensembl_release' do
+    human = Struct.new(:id).new(1)
+    covid = Struct.new(:id).new(2)
+    calls = []
+    lookup = LookupStub.new(
+      remote_available: true, gene_statuses: {}, calls: calls,
+      organisms_by_tax_id: { 9606 => human, 2697049 => covid }
+    )
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene gene],
+        'var/feature_reference#series' => ['NCBITaxon:9606', 'NCBITaxon:2697049'],
+        'var/feature_name#series' => %w[TP53 ORF1ab],
+        'var/_index#series' => %w[ENSG00000141510 ENSSASG00005000002]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    status_calls = calls.select { |call| call.first == :gene_statuses_at_release }
+    assert_includes status_calls, [:gene_statuses_at_release, 1, 114, %w[ENSG00000141510]]
+    assert_includes status_calls, [:gene_statuses_at_release, 2, 101, %w[ENSSASG00005000002]]
+    assert_includes calls, [:expected_feature_name, 'NCBITaxon:2697049', 'ENSSASG00005000002', 101]
+    assert_includes calls, [:preload_release_gene_names, 'NCBITaxon:2697049', 101, %w[ENSSASG00005000002]]
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }
+    assert_equal 'passed', check[:status]
+    assert_match(/1 SARS-CoV-2 gene checked in the SARS-CoV-2 annotation \(release 101\)/, check[:message])
+  end
+
+  test 'SARS-CoV-2 genes are reported as not verified when ASAP has no SARS-CoV-2 annotation' do
+    lookup = LookupStub.new(
+      remote_available: true, gene_statuses: {},
+      organisms_by_tax_id: { 9606 => Struct.new(:id).new(1) }
+    )
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene gene],
+        'var/feature_reference#series' => ['NCBITaxon:9606', 'NCBITaxon:2697049'],
+        'var/_index#series' => %w[ENSG00000141510 ENSSASG00005000002]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }
+    assert_equal 'passed', check[:status]
+    assert_match(/1 SARS-CoV-2 gene not verified \(no SARS-CoV-2 annotation in ASAP\)/, check[:message])
+  end
+
+  # V3: feature_type and feature_chromosome (schema.md)
+  test 'spike-in features need feature_type synthetic and feature_chromosome na' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[spike-in spike-in],
+        'var/feature_reference#series' => ['NCBITaxon:32630', 'NCBITaxon:32630'],
+        'var/feature_type#series' => %w[synthetic protein_coding],
+        'var/feature_chromosome#series' => %w[na MT],
+        'var/_index#series' => %w[ERCC-00002 ERCC-00003]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    type_error = result[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_type' }
+    assert_match(/1 of 2 feature failed.*ERCC-00003: spike-in feature_type must be "synthetic" \(got "protein_coding"\)/, type_error[:message])
+    chromosome_error = result[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_chromosome' }
+    assert_match(/ERCC-00003: spike-in feature_chromosome must be "na" \(got "MT"\)/, chromosome_error[:message])
+  end
+
+  test 'gene feature_type and feature_chromosome follow the annotation of ensembl_release' do
+    annotations = {
+      ['NCBITaxon:9606', 'ENSG00000141510', 114] => { biotype: 'protein_coding', chromosome: '17' },
+      ['NCBITaxon:9606', 'ENSG00000198888', 114] => { biotype: 'protein_coding', chromosome: 'MT' },
+      ['NCBITaxon:9606', 'ENSG00000230021', 114] => { biotype: 'lncRNA', chromosome: '1' }
+    }
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {}, annotations: annotations)
+    run = lambda do |types, chromosomes|
+      Scfair::VarCrossFieldValidator.new(
+        field_values: {
+          'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+          'uns/ensembl_release' => ['114'],
+          'var/feature_biotype#series' => %w[gene gene gene gene],
+          'var/feature_reference#series' => ['NCBITaxon:9606'] * 4,
+          'var/feature_type#series' => types,
+          'var/feature_chromosome#series' => chromosomes,
+          'var/_index#series' => %w[ENSG00000141510 ENSG00000198888 ENSG00000230021 ENSG00000999999]
+        },
+        format: 'h5ad',
+        lookup: lookup
+      ).call
+    end
+
+    ok = run.call(%w[protein_coding protein_coding lncRNA unknown_type], %w[17 MT 1 Z])
+    type_check = ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_type' }
+    assert_equal 'passed', type_check[:status]
+    assert_match(/3 genes checked\); 1 gene feature not verified/, type_check[:message])
+
+    bad = run.call(%w[protein_coding protein_coding lincRNA x], %w[chr17 chrM 1 Z])
+    assert_match(/ENSG00000230021: feature_type must be "lncRNA" \(got "lincRNA"\)/,
+                 bad[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_type' }[:message])
+    chromosome_error = bad[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_chromosome' }
+    assert_match(/2 of 3 features failed/, chromosome_error[:message])
+    assert_match(/ENSG00000141510: feature_chromosome must be "17" \(got "chr17"\)/, chromosome_error[:message])
+  end
+
+  test 'a chr prefix of the Ensembl sequence name may be removed in feature_chromosome' do
+    assert Scfair::VarCrossFieldValidator.sequence_name_match?('Un', 'chrUn')
+    assert Scfair::VarCrossFieldValidator.sequence_name_match?('chrUn', 'chrUn')
+    refute Scfair::VarCrossFieldValidator.sequence_name_match?('chr1', '1')
+  end
+
+  test 'gene feature_type is not verified when the annotation release is not available' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene],
+        'var/feature_reference#series' => ['NCBITaxon:9606'],
+        'var/feature_type#series' => %w[protein_coding],
+        'var/_index#series' => %w[ENSG00000141510]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_type' }
+    assert_equal 'skipped', check[:status]
+    assert_match(/gene tables of the annotation release not available in ASAP/, check[:message])
+  end
+
+  test 'Loom feature_name checks pair the var index stored as row_attrs Accession' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        '/attrs/ensembl_release' => ['114'],
+        '/row_attrs/feature_biotype#series' => %w[spike-in],
+        '/row_attrs/feature_reference#series' => ['NCBITaxon:32630'],
+        '/row_attrs/feature_name#series' => %w[ERCC-00003],
+        '/row_attrs/Accession#series' => %w[ERCC-00003]
+      },
+      format: 'loom',
+      lookup: lookup
+    ).call
+
+    assert_match(/1 of 1 feature failed/, result[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_name.index' }[:message])
+  end
+
+  # A1: var for ATAC features (schema_atac.md)
+  def atac_field_values(index, chromosomes: nil)
+    {
+      'obs/assay_ontology_term_id' => %w[EFO:0010891],
+      'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+      'uns/ensembl_release' => ['114'],
+      'var/_index#series' => index,
+      'var/feature_biotype#series' => ['peak'] * index.size,
+      'var/feature_chromosome#series' => chromosomes || index.map { |id| id.split(':').first }
+    }
+  end
+
+  test 'ATAC var index must be CHROM:START-END and the gene checks are skipped' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    ok = Scfair::VarCrossFieldValidator.new(field_values: atac_field_values(%w[1:9768-10660 MT:0-16569]), format: 'h5ad', lookup: lookup).call
+
+    index_check = ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.atac.index' }
+    assert_equal 'passed', index_check[:status]
+    assert_match(/CHROM names and lengths not verified/, index_check[:message])
+    assert_equal 'skipped', ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.index.release' }[:status]
+    assert_equal 'skipped', ok[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_reference' }[:status]
+    assert_empty ok[:errors]
+
+    bad = Scfair::VarCrossFieldValidator.new(
+      field_values: atac_field_values(%w[1:10660-9768 1:09768-10660 ENSG00000141510 1:5-5]), format: 'h5ad', lookup: lookup
+    ).call
+    message = bad[:errors].find { |entry| entry[:field] == 'var.cross_field.atac.index' }[:message]
+    assert_match(/4 of 4 features failed/, message)
+    assert_match(/1:10660-9768: END must be greater than START/, message)
+    assert_match(/1:09768-10660: not CHROM:START-END/, message)
+  end
+
+  test 'ATAC var index CHROM and END are checked against the assembly sequences when ASAP has them' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {},
+                            sequence_lengths: { '1' => 248_956_422, 'MT' => 16_569 })
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: atac_field_values(%w[1:9768-10660 chr1:9768-10660 MT:100-16570]), format: 'h5ad', lookup: lookup
+    ).call
+
+    message = result[:errors].find { |entry| entry[:field] == 'var.cross_field.atac.index' }[:message]
+    assert_match(/2 of 3 features failed/, message)
+    assert_match(/chr1:9768-10660: chr1 is not an Ensembl sequence name of the assembly/, message)
+    assert_match(/MT:100-16570: END exceeds the length of MT \(16569\)/, message)
+  end
+
+  test 'ATAC feature_chromosome must be the CHROM part of the index' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: atac_field_values(%w[1:9768-10660 MT:0-100], chromosomes: %w[1 chrM]), format: 'h5ad', lookup: lookup
+    ).call
+
+    message = result[:errors].find { |entry| entry[:field] == 'var.cross_field.atac.feature_chromosome' }[:message]
+    assert_match(/1 of 2 feature failed.*MT:0-100: feature_chromosome must be "MT" \(got "chrM"\)/, message)
+  end
+
+  test 'ATAC raw.var needs only feature_biotype and feature_chromosome' do
+    raw_key = Scfair::FieldValuesFromExtract::RAW_KEY
+    values = atac_field_values(%w[1:9768-10660]).merge(
+      raw_key => { 'present' => true, 'x_present' => true,
+                   'var' => { 'column_names' => %w[feature_biotype feature_chromosome], 'n_vars' => 1, 'index_matches_var' => true } }
+    )
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call
+
+    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.raw_var' }[:status]
+  end
 end

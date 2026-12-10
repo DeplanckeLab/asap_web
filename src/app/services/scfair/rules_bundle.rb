@@ -683,6 +683,27 @@ module Scfair
       }.freeze
     end
 
+    def atac_extension_rules
+      raw = data[:atac_extension] || {}
+      var_raw = raw[:var] || {}
+      {
+        assay_root: raw[:assay_root].to_s,
+        paired_root: raw[:paired_root].to_s,
+        paired_assay_terms: Array(raw[:paired_assay_terms]).map(&:to_s).freeze,
+        unpaired_assay_terms: Array(raw[:unpaired_assay_terms]).map(&:to_s).freeze,
+        var_required_fields: Array(var_raw[:required_fields]).map(&:to_s).freeze,
+        var_feature_biotype_values: Array(var_raw[:feature_biotype_values]).map(&:to_s).freeze,
+        var_index_pattern: Regexp.new(var_raw[:index_pattern].to_s),
+        var_index_example: var_raw[:index_example].to_s,
+        messages: (raw[:messages] || {}).transform_keys(&:to_sym).transform_values(&:to_s).freeze
+      }.freeze
+    end
+
+    def atac_message(key, **kwargs)
+      template = atac_extension_rules[:messages][key.to_sym].to_s
+      kwargs.empty? ? template : format(template, **kwargs)
+    end
+
     def assay_suspension_type_map
       raw = cross_field_rule_by_key('CF-1')&.dig(:mapping, :suspension_by_assay_ontology_term_id)
       raw = data.dig(:cross_field, :assay_suspension_type_map) if raw.blank?

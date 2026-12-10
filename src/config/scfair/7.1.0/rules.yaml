@@ -13,7 +13,7 @@
 #   fix_form                - compliance fix UI field groups (field_groups) and metadata
 #   ontology_*              - format, prefixes, semantics, label pairs
 #   constants               - shared lookup tables (not column enums)
-#   spatial_extension, perturb_extension, analysis_json_rules - optional schema extensions
+#   spatial_extension, perturb_extension, atac_extension, analysis_json_rules - optional schema extensions
 #   cross_field             - rules that depend on multiple fields (CF-1 .. CF-11)
 #   organism_specific_*     - taxon-dependent ontology prefix rules (keys match clades, see
 #                             cross_field.organism_taxon_match)
@@ -277,13 +277,14 @@ presence_field_metadata:
       extra_checks:
       - Values must be boolean true or false (true, false, True, or False)
     feature_biotype:
-      summary: 'Gene biotype: distinguishes annotated genes from ERCC spike-in controls.'
+      summary: 'Gene biotype: distinguishes annotated genes from ERCC spike-in controls (ATAC features: peak or tile).'
       extra_checks:
-      - Values must be one of the schema biotype enum values
+      - Values must be one of the schema biotype enum values (gene, spike-in)
+      - 'ATAC features (unpaired scATAC-seq): "peak" or "tile", the same value for every feature'
     feature_length:
-      summary: Gene length in base pairs as a positive integer.
+      summary: Gene length in base pairs as an unsigned integer (uint).
       extra_checks:
-      - Values must be a positive integer (gene length in base pairs)
+      - Values must be an unsigned integer (gene length in base pairs; 0 allowed)
     feature_name:
       summary: 'Display name from the gene reference: gene_name when assigned to var index, otherwise the index identifier; spike-ins use ERCC-ID (spike-in control).'
       extra_checks:
@@ -293,14 +294,19 @@ presence_field_metadata:
       summary: NCBITaxon term for the reference organism of the feature (any Ensembl species, SARS-CoV-2, or ERCC spike-ins).
       extra_checks:
       - Gene rows must use an allowed NCBITaxon lineage per feature_reference_policy (Metazoa, Viridiplantae, or Ensembl COVID-19)
+      - Gene rows must be organism_ontology_term_id, or NCBITaxon:2697049 for SARS-CoV-2 genes
     feature_type:
-      summary: Feature type label such as protein_coding or synthetic (non-empty string).
+      summary: 'Gene type of the feature in its gene annotation (e.g. protein_coding); "synthetic" for spike-ins.'
       extra_checks:
       - Values must be a non-empty string (e.g. protein_coding, synthetic)
+      - 'Spike-in rows: "synthetic"; gene rows: the gene type of the var index at the annotation release (var.cross_field.feature_type)'
     feature_chromosome:
-      summary: Chromosome name for the feature, or na for spike-ins (non-empty string).
+      summary: 'Chromosome of the feature as its Ensembl sequence name (e.g. "1", "MT"), "na" for spike-ins; ATAC features: the CHROM part of the index.'
       extra_checks:
       - Values must be a non-empty string (chromosome name or na for spike-ins)
+      - 'Spike-in rows: "na"; gene rows: the Ensembl sequence name of the var index at the annotation release, verbatim
+        or without a "chr" prefix (var.cross_field.feature_chromosome)'
+      - 'ATAC features: the CHROM part of the var index (var.cross_field.atac.feature_chromosome)'
 
 # AnnData DataFrame indices (schema object model). @ separates layer from index attribute;
 # / in h5ad.path is the on-disk HDF5 location (not a metadata column).
@@ -379,18 +385,24 @@ field_constraints:
         values: [true, false, True, False]
     feature_length:
       - label: Requirement
-        value: 'Positive integer (uint)'
+        value: 'Unsigned integer (uint; 0 allowed)'
     feature_name:
       - label: Spike-in format
         value: 'ERCC-<digits> (spike-in control)'
       - label: Gene rule
         value: 'gene_name from reference for var index, or var index when absent'
     feature_type:
-      - label: Requirement
-        value: 'Non-empty string per gene or feature'
+      - label: Gene rule
+        value: 'Gene type of the var index in the gene annotation (ensembl_release; SARS-CoV-2 annotation for NCBITaxon:2697049)'
+      - label: Spike-in value
+        value: 'synthetic'
     feature_chromosome:
-      - label: Requirement
-        value: 'Non-empty string per gene or feature'
+      - label: Gene rule
+        value: 'Ensembl sequence name of the var index (verbatim; only a "chr" prefix may be removed), e.g. 1, MT'
+      - label: Spike-in value
+        value: 'na'
+      - label: ATAC features
+        value: 'CHROM part of the var index (CHROM:START-END)'
 
 # UI constraint text for ontology.semantics.* subcheck types in check detail popups.
 ontology_semantics_display:
@@ -810,6 +822,50 @@ analysis_json_rules:
   docker_repo_values: [dockerhub, ghcr, quay, custom]
   io_type_values: [file, metadata_key, url]
 
+# scATAC-seq extension (schema_atac.md). Validated under extension.atac.* (assays, is_primary_data,
+# fragments file) and var.* (ATAC features). The schema applies as soon as one assay_ontology_term_id
+# is assay_root or a descendant (is_a). A paired assay is also a descendant of paired_root; an unpaired
+# assay is not. paired_assay_terms / unpaired_assay_terms are a fast path checked in OLS (EFO, 2026-12);
+# other descendants are classified through the ontology lineage.
+atac_extension:
+  assay_root: EFO:0010891
+  paired_root: EFO:0008913
+  paired_assay_terms:
+    - EFO:0022962   # SHARE-seq
+    - EFO:0030059   # 10x multiome
+    - EFO:0920134   # 10x GEM-X Epi Multiome
+    - EFO:0920135   # 10x Next-GEM Multiome
+  unpaired_assay_terms:
+    - EFO:0010891   # scATAC-seq
+    - EFO:0008904   # scATAC-seq (Microfluidics)
+    - EFO:0008925   # scATAC-seq (cell index)
+    - EFO:0022045   # sci-ATAC-seq3
+    - EFO:0030007   # 10x scATAC-seq
+  # var and raw.var of an unpaired assay ("var for ATAC features"): these replace the gene-centric
+  # index, feature_biotype and feature_chromosome rules; feature_name, feature_reference,
+  # feature_length and feature_type MAY be present and are then not checked.
+  var:
+    required_fields:
+      - feature_is_filtered
+      - feature_biotype
+      - feature_chromosome
+    feature_biotype_values:
+      - peak
+      - tile
+    # CHROM:START-END, 0-based half-open, START and END unsigned without leading zeros, END > START.
+    index_pattern: '\A(\S+):(0|[1-9][0-9]*)-(0|[1-9][0-9]*)\z'
+    index_example: '1:9768-10660'
+  messages:
+    assays_mixed_other: 'A dataset that mixes scATAC-seq and other assays is not valid: assay_ontology_term_id values MUST be either all paired or all unpaired scATAC-seq assays (other assays: %{terms})'
+    assays_mixed_pairing: 'assay_ontology_term_id values MUST be either all paired assays or all unpaired assays (paired: %{paired}; unpaired: %{unpaired})'
+    assays_passed: 'All assays are %{kind} scATAC-seq assays (%{terms})'
+    is_primary_data_failed: 'is_primary_data values MUST be all True for scATAC-seq datasets (found: %{values})'
+    is_primary_data_passed: 'is_primary_data is True for every observation'
+    fragments_missing_project: 'Exactly one fragments file MUST be submitted with the dataset: upload the fragments file (dna_accessibility.tsv.bgz)'
+    fragments_missing_file_check: 'Exactly one fragments file MUST be submitted with the dataset; a single-file check cannot receive it, so this dataset is incomplete until the fragments file is submitted with the project'
+    fragments_passed: 'Fragments file provided (dna_accessibility.tsv.bgz)'
+    tabix_missing: 'A tabix index (.tbi) of the fragments file SHOULD be submitted alongside it (dna_accessibility.tsv.bgz.tbi)'
+
 # Per-field ontology semantic constraints (roots, forbidden branches, allowed_exact).
 # Drives ontology.semantics.* checks; complements ontology_fields prefixes/format.
 #
@@ -1095,14 +1151,14 @@ fix_form:
       layer: var
       term_field: feature_biotype
       label: Feature Biotype
-      description: Gene or spike-in; map from an existing per-gene annotation
+      description: Gene or spike-in; map from an existing per-gene annotation (ATAC features of an unpaired scATAC-seq dataset use peak or tile)
       display_order: 21
       field_kind: enum
     - id: feature_length
       layer: var
       term_field: feature_length
       label: Feature Length
-      description: Gene length in base pairs; map from legacy row metadata (e.g. Gene length columns)
+      description: Gene length in base pairs (unsigned integer); map from legacy row metadata (e.g. Gene length columns)
       display_order: 22
       field_kind: free_text
     - id: feature_name
@@ -1123,14 +1179,14 @@ fix_form:
       layer: var
       term_field: feature_type
       label: Feature Type
-      description: Gene biotype label (e.g. protein_coding); map from legacy row metadata
+      description: Gene type of the gene in its annotation (e.g. protein_coding), synthetic for spike-ins; map from legacy row metadata
       display_order: 25
       field_kind: free_text
     - id: feature_chromosome
       layer: var
       term_field: feature_chromosome
       label: Feature Chromosome
-      description: Chromosome name or na for spike-ins; map from legacy row metadata
+      description: Ensembl sequence name (e.g. 1, MT; no chr prefix added) or na for spike-ins; map from legacy row metadata
       display_order: 26
       field_kind: free_text
   # Legacy ASAP row_attrs names that can be mapped to scFAIR var columns (first match wins).
@@ -1671,14 +1727,15 @@ checks:
       EFO diet, UniProt protein, EFO:0001702 temperature)
   var.required:
     label: Gene (var) metadata fields
-    summary: Required per-gene metadata columns in var / row_attrs.
+    summary: 'Required per-gene metadata columns in var / row_attrs (ATAC features of an unpaired scATAC-seq dataset:
+      feature_is_filtered, feature_biotype and feature_chromosome only).'
     messages:
       found: Found %{path} metadata
       missing: Missing %{path} metadata (required by schema)
   var.index:
     label: Var index (feature identifiers)
     summary: 'Var pandas.DataFrame index: unique feature identifiers (Ensembl gene_id
-      or ERCC spike-in).'
+      or ERCC spike-in; ATAC features: CHROM:START-END, checked under var.cross_field.atac.index).'
     rollup:
     - AnnData var.index must be present (H5AD var/_index; Loom /row_attrs/Accession
       or manifest var_index_key)
@@ -1721,9 +1778,12 @@ checks:
     - feature_reference must use allowed NCBITaxon lineages per feature biotype (Metazoa, Vertebrata, Ensembl COVID-19)
     - feature_name must match var index per gene reference rules (gene_name or index;
       ERCC for spike-ins)
-    - var index gene identifiers must exist for the organism at ensembl_release
+    - feature_type and feature_chromosome must match the gene annotation (spike-ins "synthetic" and "na")
+    - var index gene identifiers must exist for the organism at ensembl_release (SARS-CoV-2 genes in the SARS-CoV-2 annotation)
     - 'raw.var (H5AD): index identical to var, no feature_is_filtered, the other feature_* columns
       present; without a raw matrix, feature_is_filtered must be False for every feature'
+    - 'ATAC features (unpaired scATAC-seq): index CHROM:START-END and feature_chromosome its CHROM part;
+      the gene rules above do not apply'
     checks:
       feature_reference:
         title: feature_reference
@@ -1732,7 +1792,7 @@ checks:
         checks_performed:
         - Spike-in rows must use NCBITaxon:32630
         - Gene rows must use an NCBITaxon term in Metazoa, Vertebrata, or Ensembl COVID-19
-        - Gene rows must match organism_ontology_term_id for the dataset
+        - Gene rows must match organism_ontology_term_id for the dataset, or be NCBITaxon:2697049 for SARS-CoV-2 genes
       feature_name.index:
         title: feature_name vs var index
         summary: 'feature_name must follow the gene reference for each var index:
@@ -1745,6 +1805,22 @@ checks:
           index
         - Gene feature_name must match gene_name from the reference for the index,
           or default to the index when gene_name is absent
+      feature_type:
+        title: feature_type vs gene annotation
+        summary: 'feature_type must be the gene type of the var index in its gene annotation;
+          "synthetic" for spike-ins.'
+        checks_performed:
+        - 'Spike-in rows: feature_type must be "synthetic"'
+        - Gene rows are compared with the gene type at ensembl_release (SARS-CoV-2 genes at the SARS-CoV-2 annotation release)
+        - Gene rows are not verified when ASAP does not hold the gene tables of that release
+      feature_chromosome:
+        title: feature_chromosome vs gene annotation
+        summary: 'feature_chromosome must be the Ensembl sequence name of the var index
+          (verbatim, only a "chr" prefix may be removed); "na" for spike-ins.'
+        checks_performed:
+        - 'Spike-in rows: feature_chromosome must be "na"'
+        - Gene rows are compared with the sequence name at ensembl_release (e.g. "MT" for Homo sapiens GRCh38)
+        - Gene rows are not verified when ASAP does not hold the gene tables of that release
       index.release:
         title: var index vs ensembl_release
         summary: Gene identifiers in var index must resolve in ASAP genes for the
@@ -1753,6 +1829,21 @@ checks:
         - Fails when required uns/ensembl_release is missing
         - Strips Ensembl version suffixes before lookup
         - Skips ERCC spike-in identifiers
+        - Looks up SARS-CoV-2 genes (feature_reference NCBITaxon:2697049) in the SARS-CoV-2 annotation of ASAP
+      atac.index:
+        title: ATAC var index
+        summary: 'ATAC features (unpaired scATAC-seq): each var index value is a genomic region
+          CHROM:START-END (e.g. 1:9768-10660), 0-based half-open.'
+        checks_performed:
+        - START and END are unsigned integers without leading zeros, END greater than START
+        - CHROM is an Ensembl sequence name of the assembly and END at most its length, when ASAP holds the
+          sequence table of ensembl_release for the organism
+        - Uniqueness is checked under var.index
+      atac.feature_chromosome:
+        title: ATAC feature_chromosome
+        summary: 'ATAC features: feature_chromosome must be the CHROM part of the var index of the same feature.'
+        checks_performed:
+        - Pairs feature_chromosome with the var index per feature
   cross-field.uns_ensembl:
     label: Ensembl release and assembly consistency
     summary: Ensembl release and assembly must match the dataset organism in ASAP
@@ -2024,11 +2115,34 @@ checks:
     - Numeric values are finite where required by the schema
   extension.atac:
     label: ATAC schema extension checks
-    summary: ATAC-seq extension metadata.
+    summary: 'scATAC-seq extension (schema_atac.md): applies when any assay is scATAC-seq (EFO:0010891) or a descendant.'
     rollup:
-    - Detects ATAC-seq/scATAC-seq-only or 10x multiome-only assays via ontology lineage
-    - Warns that fragment file assets should be supplied separately
-    - Skips the fragment-file warning when ATAC/multiome is mixed with other assays
+    - Detects scATAC-seq assays (EFO:0010891 or a descendant, e.g. 10x multiome) via ontology lineage
+    - 'Assays all paired (also descendants of EFO:0008913) or all unpaired; scATAC-seq mixed with other assays fails'
+    - is_primary_data must be True for every observation
+    - Exactly one fragments file is required (an error when missing); a missing tabix index is a warning
+    - 'ATAC features of an unpaired assay (var, raw.var) are checked under var.required and var.cross_field.atac'
+    checks:
+      assays:
+        title: ATAC assays
+        summary: assay_ontology_term_id values must be either all paired or all unpaired scATAC-seq assays.
+        checks_performed:
+        - 'Paired: a descendant of both EFO:0010891 (scATAC-seq) and EFO:0008913 (single-cell RNA sequencing), e.g. EFO:0030059 10x multiome'
+        - 'Unpaired: EFO:0010891 or a descendant that is not a descendant of EFO:0008913'
+        - Any assay outside EFO:0010891 makes the dataset invalid
+      is_primary_data:
+        title: ATAC is_primary_data
+        summary: is_primary_data values must be all True for scATAC-seq datasets.
+      fragments:
+        title: ATAC fragments file
+        summary: Exactly one fragments file must be submitted with the dataset (paired or unpaired, .h5ad or .h5mu).
+        checks_performed:
+        - 'Project validation: the uploaded fragments file (dna_accessibility.tsv.bgz) must be present'
+        - A single-file check cannot receive the fragments file and reports it as missing
+        - Fragments file content is not checked
+      tabix:
+        title: ATAC fragments tabix index
+        summary: A tabix index (.tbi) of the fragments file should be submitted alongside it (warning).
   extension.analysis_json:
     label: analysis_json extension checks
     summary: uns analysis_pipeline (OPTIONAL) must be a JSON document following schema_analysis_json.md.

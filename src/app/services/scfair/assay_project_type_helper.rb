@@ -52,12 +52,57 @@ module Scfair
       terms.all? { |term| atac_like_term?(term, resolver: resolver) }
     end
 
+    # In the scope of the atac schema: scATAC-seq EFO:0010891 or one of its descendants (schema_atac.md
+    # "Scope and file formats"). 10x multiome is such a descendant (EFO).
     def atac_like_term?(term, resolver: nil)
       t = term.to_s
       return false if t.blank?
+
+      rules = Rules.atac_extension_rules
       return true if t == MULTIOME_ASSAY || t == ATAC_ASSAY_ROOT
+      return true if rules[:paired_assay_terms].include?(t) || rules[:unpaired_assay_terms].include?(t)
 
       (resolver || OntologyLineageResolver.new).descendant_of?(t, ATAC_ASSAY_ROOT)
+    end
+
+    # Paired assay: a descendant of both scATAC-seq EFO:0010891 and single-cell RNA sequencing EFO:0008913.
+    def paired_atac_term?(term, resolver: nil)
+      t = term.to_s
+      rules = Rules.atac_extension_rules
+      return true if rules[:paired_assay_terms].include?(t)
+      return false if rules[:unpaired_assay_terms].include?(t)
+
+      resolver ||= OntologyLineageResolver.new
+      atac_like_term?(t, resolver: resolver) && resolver.descendant_of?(t, rules[:paired_root])
+    end
+
+    # Splits assay terms for the atac schema: { paired: [...], unpaired: [...], other: [...] }.
+    def atac_assay_classes(terms, resolver: nil)
+      resolver ||= OntologyLineageResolver.new
+      classes = { paired: [], unpaired: [], other: [] }
+      Array(terms).map(&:to_s).reject(&:blank?).uniq.each do |term|
+        kind = if !atac_like_term?(term, resolver: resolver) then :other
+               elsif paired_atac_term?(term, resolver: resolver) then :paired
+               else :unpaired
+               end
+        classes[kind] << term
+      end
+      classes
+    end
+
+    # The var (and raw.var) hold ATAC features, not genes: every assay is an unpaired scATAC-seq assay
+    # ("var for ATAC features" in schema_atac.md). A paired assay stored as .h5ad holds genes; a dataset
+    # that mixes scATAC-seq with other assays fails extension.atac.assays and keeps the gene rules.
+    def atac_feature_var?(field_values, format, resolver: nil)
+      classes = atac_assay_classes(SpatialAssayHelper.assay_terms(field_values || {}, format), resolver: resolver)
+      classes[:unpaired].any? && classes[:paired].empty? && classes[:other].empty?
+    end
+
+    # Required var / raw.var columns: the core gene columns, or the ATAC feature columns.
+    def required_var_fields(field_values, format, resolver: nil)
+      return Rules.atac_extension_rules[:var_required_fields] if atac_feature_var?(field_values, format, resolver: resolver)
+
+      Rules.required_var_fields
     end
 
     def tag_for_format(field_values, format, resolver)

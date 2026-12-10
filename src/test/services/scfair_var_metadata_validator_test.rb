@@ -87,4 +87,64 @@ class ScfairVarMetadataValidatorTest < TestBaseWithoutFixtures
 
     assert_empty result[:errors]
   end
+
+  test 'feature_length accepts 0 (uint) and rejects non-integers' do
+    run = lambda do |values|
+      Scfair::VarMetadataValidator.new(
+        field_values: { 'metadata/var/columns' => %w[feature_length], 'var/feature_length' => values },
+        format: 'h5ad'
+      ).call[:valid_checks].find { |entry| entry[:field] == 'var/feature_length' && entry[:message] != 'Found var/feature_length metadata' }
+    end
+
+    assert_equal 'passed', run.call(%w[0 1200])[:status]
+    assert_match(/unsigned integer \(found: -5, 12.5\)/, run.call(%w[-5 12.5])[:message])
+  end
+
+  test 'ATAC features need only feature_is_filtered, feature_biotype and feature_chromosome' do
+    result = Scfair::VarMetadataValidator.new(
+      field_values: {
+        'obs/assay_ontology_term_id' => %w[EFO:0010891],
+        'metadata/var/columns' => %w[feature_is_filtered feature_biotype feature_chromosome feature_name feature_length],
+        'var/feature_is_filtered' => %w[False],
+        'var/feature_biotype' => %w[peak],
+        'var/feature_chromosome' => %w[1 MT],
+        # MAY be present; the gene rules do not apply to them
+        'var/feature_name' => %w[TP53],
+        'var/feature_length' => %w[-1]
+      },
+      format: 'h5ad'
+    ).call
+
+    assert_empty result[:errors]
+    refute result[:valid_checks].any? { |entry| entry[:field] == 'var/feature_reference' }
+  end
+
+  test 'ATAC feature_biotype is peak or tile, one value per dataset' do
+    run = lambda do |values|
+      Scfair::VarMetadataValidator.new(
+        field_values: {
+          '/col_attrs/assay_ontology_term_id' => %w[EFO:0030007],
+          'metadata/var/columns' => %w[feature_is_filtered feature_biotype feature_chromosome],
+          '/row_attrs/feature_biotype' => values
+        },
+        format: 'loom'
+      ).call[:errors].find { |entry| entry[:field] == '/row_attrs/feature_biotype' }
+    end
+
+    assert_nil run.call(%w[tile])
+    assert_match(/must be one of: peak, tile \(found: gene\)/, run.call(%w[gene])[:message])
+    assert_match(/same for all ATAC features/, run.call(%w[peak tile])[:message])
+  end
+
+  test 'gene datasets still require every core var column' do
+    result = Scfair::VarMetadataValidator.new(
+      field_values: {
+        'obs/assay_ontology_term_id' => %w[EFO:0030059],
+        'metadata/var/columns' => %w[feature_is_filtered feature_biotype feature_chromosome]
+      },
+      format: 'h5ad'
+    ).call
+
+    assert_equal 'failed', result[:valid_checks].find { |entry| entry[:field] == 'var/feature_name' }[:status]
+  end
 end

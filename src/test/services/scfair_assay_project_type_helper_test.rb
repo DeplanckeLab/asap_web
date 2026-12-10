@@ -97,4 +97,41 @@ class ScfairAssayProjectTypeHelperTest < TestBaseWithoutFixtures
     )
     refute Scfair::AssayProjectTypeHelper.catalog_assays_atac_or_multiome_only?([])
   end
+
+  test 'splits ATAC assays into paired, unpaired and other assays' do
+    classes = Scfair::AssayProjectTypeHelper.atac_assay_classes(
+      %w[EFO:0030059 EFO:0022962 EFO:0010891 EFO:0030007 EFO:0009899]
+    )
+
+    assert_equal %w[EFO:0030059 EFO:0022962], classes[:paired]
+    assert_equal %w[EFO:0010891 EFO:0030007], classes[:unpaired]
+    assert_equal %w[EFO:0009899], classes[:other]
+  end
+
+  test 'a scATAC-seq descendant is paired when it also descends from single-cell RNA sequencing' do
+    resolver = Object.new
+    def resolver.descendant_of?(term, root)
+      { 'EFO:NEW_PAIRED' => %w[EFO:0010891 EFO:0008913], 'EFO:NEW_ATAC' => %w[EFO:0010891] }.fetch(term, []).include?(root)
+    end
+
+    classes = Scfair::AssayProjectTypeHelper.atac_assay_classes(%w[EFO:NEW_PAIRED EFO:NEW_ATAC], resolver: resolver)
+
+    assert_equal %w[EFO:NEW_PAIRED], classes[:paired]
+    assert_equal %w[EFO:NEW_ATAC], classes[:unpaired]
+  end
+
+  test 'the var holds ATAC features only when every assay is an unpaired scATAC-seq assay' do
+    atac_var = lambda do |terms|
+      Scfair::AssayProjectTypeHelper.atac_feature_var?({ 'obs/assay_ontology_term_id' => terms }, 'h5ad')
+    end
+
+    assert atac_var.call(%w[EFO:0010891 EFO:0030007])
+    refute atac_var.call(%w[EFO:0030059])
+    refute atac_var.call(%w[EFO:0010891 EFO:0009899])
+    refute atac_var.call(%w[EFO:0009899])
+    assert_equal %w[feature_is_filtered feature_biotype feature_chromosome],
+                 Scfair::AssayProjectTypeHelper.required_var_fields({ 'obs/assay_ontology_term_id' => %w[EFO:0010891] }, 'h5ad')
+    assert_equal Scfair::Rules.required_var_fields,
+                 Scfair::AssayProjectTypeHelper.required_var_fields({ 'obs/assay_ontology_term_id' => %w[EFO:0030059] }, 'h5ad')
+  end
 end

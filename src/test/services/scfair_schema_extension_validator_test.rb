@@ -4,53 +4,126 @@ require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
 require_relative 'spatial_test_helpers'
 require_relative 'perturb_test_helpers'
+require 'tmpdir'
 
 class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
   include SpatialTestHelpers
   include PerturbTestHelpers
 
-  test 'skips ATAC fragment warning when multiome is mixed with other assays' do
+  def atac_check(result, field)
+    result[:valid_checks].find { |entry| entry[:field] == field }
+  end
+
+  test 'multiome mixed with other assays fails the ATAC assay rule and still requires the fragments file' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0030059', 'EFO:0009899'] },
       format: 'h5ad'
     ).call
 
-    refute result[:warnings].any? { |entry| entry[:field] == 'extension.atac' }
-    atac = result[:valid_checks].find { |entry| entry[:field] == 'extension.atac' }
-    assert_equal 'skipped', atac[:status]
-    assert_match(/mixed with other assays/, atac[:message])
+    assays = result[:errors].find { |entry| entry[:field] == 'extension.atac.assays' }
+    assert_match(/mixes scATAC-seq and other assays/, assays[:message])
+    assert_match(/EFO:0009899/, assays[:message])
+    assert result[:errors].any? { |entry| entry[:field] == 'extension.atac.fragments' }
+    assert_equal 'failed', atac_check(result, 'extension.atac')[:status]
   end
 
-  test 'skips ATAC fragment warning when scATAC-seq is mixed with other assays' do
+  test 'scATAC-seq mixed with other assays fails the ATAC assay rule' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0010891', 'EFO:0009899'] },
       format: 'h5ad'
     ).call
 
-    refute result[:warnings].any? { |entry| entry[:field] == 'extension.atac' }
-    atac = result[:valid_checks].find { |entry| entry[:field] == 'extension.atac' }
-    assert_equal 'skipped', atac[:status]
+    assert_equal 'failed', atac_check(result, 'extension.atac.assays')[:status]
+    refute result[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
   end
 
-  test 'warns about ATAC fragments for scATAC-seq-only assays' do
+  test 'paired and unpaired scATAC-seq assays are not mixed' do
+    result = Scfair::SchemaExtensionValidator.new(
+      field_values: { 'obs/assay_ontology_term_id' => ['EFO:0030059', 'EFO:0010891'] },
+      format: 'h5ad'
+    ).call
+
+    message = atac_check(result, 'extension.atac.assays')[:message]
+    assert_match(/all paired assays or all unpaired assays/, message)
+    assert_match(/paired: EFO:0030059; unpaired: EFO:0010891/, message)
+  end
+
+  test 'all paired or all unpaired scATAC-seq assays pass the assay rule' do
+    paired = Scfair::SchemaExtensionValidator.new(
+      field_values: { 'obs/assay_ontology_term_id' => ['EFO:0030059', 'EFO:0920135'] },
+      format: 'h5ad'
+    ).call
+    unpaired = Scfair::SchemaExtensionValidator.new(
+      field_values: { 'obs/assay_ontology_term_id' => ['EFO:0010891', 'EFO:0030007'] },
+      format: 'h5ad'
+    ).call
+
+    assert_equal 'passed', atac_check(paired, 'extension.atac.assays')[:status]
+    assert_match(/paired scATAC-seq/, atac_check(paired, 'extension.atac.assays')[:message])
+    assert_equal 'passed', atac_check(unpaired, 'extension.atac.assays')[:status]
+    assert_match(/unpaired scATAC-seq/, atac_check(unpaired, 'extension.atac.assays')[:message])
+  end
+
+  test 'ATAC datasets require is_primary_data True for every observation' do
+    run = lambda do |values|
+      Scfair::SchemaExtensionValidator.new(
+        field_values: { 'obs/assay_ontology_term_id' => ['EFO:0010891'], 'obs/is_primary_data' => values },
+        format: 'h5ad'
+      ).call
+    end
+
+    failed = run.call(%w[True False])
+    assert_match(/MUST be all True/, failed[:errors].find { |e| e[:field] == 'extension.atac.is_primary_data' }[:message])
+    assert_equal 'passed', atac_check(run.call(%w[True]), 'extension.atac.is_primary_data')[:status]
+  end
+
+  test 'the fragments file is required for scATAC-seq-only assays' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0010891'] },
       format: 'h5ad'
     ).call
 
-    assert result[:warnings].any? { |entry| entry[:field] == 'extension.atac' }
+    error = result[:errors].find { |entry| entry[:field] == 'extension.atac.fragments' }
+    assert_match(/Exactly one fragments file MUST be submitted/, error[:message])
+    refute result[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
   end
 
-  test 'records extension warnings in warnings list and valid_checks' do
+  test 'project compliance passes with the fragments file and warns when its tabix index is missing' do
+    Dir.mktmpdir('scfair_atac_') do |dir|
+      File.write(File.join(dir, 'dna_accessibility.tsv.bgz'), 'x')
+      run = lambda do
+        Scfair::SchemaExtensionValidator.new(
+          field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0010891'] },
+          format: 'loom',
+          project_compliance: true,
+          fragment_assets_dir: dir
+        ).call
+      end
+
+      without_tbi = run.call
+      assert_equal 'passed', atac_check(without_tbi, 'extension.atac.fragments')[:status]
+      assert without_tbi[:warnings].any? { |entry| entry[:field] == 'extension.atac.tabix' }
+      refute without_tbi[:errors].any? { |entry| entry[:field].start_with?('extension.atac') }
+
+      File.write(File.join(dir, 'dna_accessibility.tsv.bgz.tbi'), 'x')
+      with_tbi = run.call
+      refute with_tbi[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
+      assert_equal 'passed', atac_check(with_tbi, 'extension.atac')[:status]
+    end
+  end
+
+  test 'a multiome file without fragments records an error, and no warning for the absent analysis_pipeline' do
     field_values = {
       'obs/assay_ontology_term_id' => ['EFO:0030059']
     }
 
     result = Scfair::SchemaExtensionValidator.new(field_values: field_values, format: 'h5ad').call
 
-    assert_equal 1, result[:warnings].size
-    assert result[:warnings].any? { |entry| entry[:field] == 'extension.atac' }
-    assert_equal 1, result[:valid_checks].count { |entry| entry[:status] == 'warning' }
+    # A missing fragments file is an error (schema_atac.md: exactly one MUST be submitted) and an absent
+    # analysis_pipeline is skipped (OPTIONAL), so neither extension warns here.
+    assert result[:errors].any? { |entry| entry[:field] == 'extension.atac.fragments' }
+    refute result[:warnings].any? { |entry| entry[:field] == 'extension.analysis_json' }
+    assert_equal 0, result[:valid_checks].count { |entry| entry[:status] == 'warning' }
   end
 
   def analysis_json_check(result)

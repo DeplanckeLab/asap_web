@@ -76,6 +76,7 @@ module Scfair
         format: format,
         project_compliance: @project_compliance,
         fragment_assets_dir: fragment_assets_dir_for_validation,
+        dataset_path: @file_path,
         lookup: ensembl_lookup
       ).call
       metadata_general = MetadataGeneralValidator.new(field_values: field_values, format: format).call

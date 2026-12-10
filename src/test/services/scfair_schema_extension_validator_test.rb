@@ -117,17 +117,44 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     end
   end
 
+  # The fragments file content checks run through Scfair::FragmentsFileValidator (stubbed runner and lookup here).
+  FragmentsRunnerStub = Struct.new(:summary_hash, :calls) do
+    def summary(fragments_path:, dataset_path:)
+      calls << [fragments_path, dataset_path]
+      summary_hash
+    end
+  end
+
+  SequencesLookupStub = Struct.new(:list) do
+    def genome_sequences_at_release(organism_term:, release:, assembly: nil)
+      list
+    end
+  end
+
+  def fragments_summary(chromosome: '1', missing_obs: 0)
+    { 'bgzf' => { 'valid' => true, 'eof_marker' => true }, 'rows' => 10, 'issues' => {},
+      'chromosomes' => [{ 'name' => chromosome, 'rows' => 10, 'max_end' => 5_000 }],
+      'obs' => { 'source' => '/col_attrs/CellID', 'n_obs' => 3, 'missing_count' => missing_obs, 'missing_examples' => ['AAAC-1'] } }
+  end
+
+  def atac_project_validator(dir, runner, list: AsapData::EnsemblGenomeSequences::List.new(fasta: 'H.fa.gz', lengths: { '1' => 10_000 }))
+    Scfair::SchemaExtensionValidator.new(
+      field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0010891'],
+                      '/attrs/organism_ontology_term_id' => ['NCBITaxon:9606'], '/attrs/ensembl_release' => ['115'] },
+      format: 'loom',
+      project_compliance: true,
+      fragment_assets_dir: dir,
+      dataset_path: File.join(dir, 'output.loom'),
+      lookup: SequencesLookupStub.new(list),
+      fragments_runner: runner
+    )
+  end
+
   test 'project compliance passes with the fragments file and warns when its tabix index is missing' do
     Dir.mktmpdir('scfair_atac_') do |dir|
       File.write(File.join(dir, 'dna_accessibility.tsv.bgz'), 'x')
-      run = lambda do
-        Scfair::SchemaExtensionValidator.new(
-          field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0010891'] },
-          format: 'loom',
-          project_compliance: true,
-          fragment_assets_dir: dir
-        ).call
-      end
+      runner = FragmentsRunnerStub.new(fragments_summary, [])
+      run = -> { atac_project_validator(dir, runner).call }
 
       without_tbi = run.call
       assert_equal 'passed', atac_check(without_tbi, 'extension.atac.fragments')[:status]
@@ -138,6 +165,28 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
       with_tbi = run.call
       refute with_tbi[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
       assert_equal 'passed', atac_check(with_tbi, 'extension.atac')[:status]
+    end
+  end
+
+  test 'project compliance checks the fragments file content against the dataset' do
+    Dir.mktmpdir('scfair_atac_') do |dir|
+      File.write(File.join(dir, 'dna_accessibility.tsv.bgz'), 'x')
+      File.write(File.join(dir, 'dna_accessibility.tsv.bgz.tbi'), 'x')
+      calls = []
+
+      ok = atac_project_validator(dir, FragmentsRunnerStub.new(fragments_summary, calls)).call
+      assert_equal [[File.join(dir, 'dna_accessibility.tsv.bgz'), File.join(dir, 'output.loom')]], calls
+      assert_equal %w[passed passed passed],
+                   %w[format chromosomes barcodes].map { |c| atac_check(ok, "extension.atac.fragments.#{c}")[:status] }
+
+      bad = atac_project_validator(dir, FragmentsRunnerStub.new(fragments_summary(chromosome: 'chr1', missing_obs: 1), [])).call
+      assert_equal %w[extension.atac.fragments.barcodes extension.atac.fragments.chromosomes],
+                   bad[:errors].map { |entry| entry[:field] }.sort
+      assert_equal 'failed', atac_check(bad, 'extension.atac')[:status]
+
+      unverified = atac_project_validator(dir, FragmentsRunnerStub.new(fragments_summary, []), list: nil).call
+      assert_equal ['extension.atac.fragments.chromosomes'], unverified[:warnings].map { |entry| entry[:field] }
+      assert_equal 'passed', atac_check(unverified, 'extension.atac')[:status]
     end
   end
 

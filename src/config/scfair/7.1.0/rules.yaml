@@ -904,6 +904,34 @@ atac_extension:
     fragments_missing_file_check: 'Exactly one fragments file MUST be submitted with the dataset; a single-file check cannot receive it, so submit it with the dataset (project upload of the fragments file)'
     fragments_passed: 'Fragments file provided (dna_accessibility.tsv.bgz)'
     tabix_missing: 'A tabix index (.tbi) of the fragments file SHOULD be submitted alongside it (dna_accessibility.tsv.bgz.tbi)'
+    # Fragments file content (project validation; Scfair::FragmentsFileValidator over lib/scfair/scfair_fragments_check.py).
+    fragments_not_checked: 'Fragments file content not verified: the fragments check could not run (%{reason})'
+    fragments_unreadable_skip: 'Not checked: the fragments file could not be read as bgzip (see extension.atac.fragments.format)'
+    fragments_format_failed: 'The fragments file does not follow schema_atac.md: %{issues}'
+    fragments_format_passed: 'Fragments file is bgzip-compressed with %{rows} rows of five header-less tab-separated columns, sorted by chromosome then start, start < end, read counts >= 1, each row a unique fragment'
+    fragments_eof_missing: 'Fragments file rows follow schema_atac.md (%{rows} rows), but the file ends without the bgzip end-of-file block: it may be truncated (compress it again with bgzip)'
+    fragments_not_bgzf: 'it MUST be compressed with bgzip so that it can be indexed with tabix (%{detail})'
+    fragments_no_rows: 'the fragments file holds no fragment'
+    fragments_issue_header_line: 'header lines beginning with "#" MUST NOT be included'
+    fragments_issue_columns: 'each row MUST have exactly five tab-separated columns'
+    fragments_issue_chromosome_blank: 'the chromosome (first column) MUST NOT be empty'
+    fragments_issue_start_not_int: 'the start (second column) MUST be an integer >= 0'
+    fragments_issue_end_not_int: 'the end (third column) MUST be an integer'
+    fragments_issue_end_not_greater: 'the end MUST be greater than the start'
+    fragments_issue_count_not_int: 'the read count (fifth column) MUST be an integer'
+    fragments_issue_count_below_one: 'the read count MUST be 1 or greater'
+    fragments_issue_barcode_blank: 'the barcode (fourth column) MUST NOT be empty'
+    fragments_issue_unsorted_chromosome: 'the file MUST be sorted by the first column: the rows of a chromosome are not all together'
+    fragments_issue_unsorted_start: 'the file MUST be sorted by the second column (numerically) within each chromosome'
+    fragments_issue_duplicate_fragment: 'each row MUST represent a unique fragment (same chromosome, start, end and barcode repeated)'
+    fragments_chromosomes_not_verified: 'Fragments chromosome names and ends not verified (%{chromosomes} chromosomes): %{reason}'
+    fragments_chromosomes_unknown: '%{count} chromosome names are not sequence names of %{fasta} (e.g. %{examples})'
+    fragments_chromosomes_too_long: 'the end MUST be at most the length of the chromosome (%{examples})'
+    fragments_chromosomes_passed: '%{chromosomes} chromosomes, all sequence names of %{fasta} (Ensembl release %{release}), every end within the sequence length'
+    fragments_barcodes_not_verified: 'Fragments barcodes not verified: the obs index of the dataset could not be read (%{reason})'
+    fragments_barcodes_missing: 'Every obs index value MUST appear at least once in the barcode column: %{count} of %{n_obs} have no fragment (e.g. %{examples})'
+    fragments_barcodes_not_in_obs: 'Each barcode MUST be an observation identifier from the obs index: %{rows} rows (%{distinct} distinct barcodes) are not (e.g. %{examples})'
+    fragments_barcodes_passed: 'Every one of the %{n_obs} obs index values (%{source}) appears in the barcode column, and every barcode is an obs index value'
 
 # Where descendants are computed (schema.md General Requirements, "Descendants and cross-referenced
 # terms"; Appendix B.1). A descendant of X is a term in the transitive is_a closure below X, counting the
@@ -2364,6 +2392,7 @@ checks:
     - 'Assays all paired (also descendants of EFO:0008913) or all unpaired; scATAC-seq mixed with other assays fails'
     - is_primary_data must be True for every observation
     - 'Exactly one fragments file is required (an error in project validation; a warning in a single-file check, which cannot receive it); a missing tabix index is a warning'
+    - 'Project validation checks the fragments file content: bgzip, five sorted header-less columns, chromosome names and lengths of the declared assembly, barcodes covering the obs index'
     - 'ATAC features of an unpaired assay (var, raw.var) are checked under var.required and var.cross_field.atac'
     checks:
       assays:
@@ -2382,7 +2411,31 @@ checks:
         checks_performed:
         - 'Project validation: the uploaded fragments file (dna_accessibility.tsv.bgz) must be present'
         - A single-file check cannot receive the fragments file and reports it as a warning
-        - Fragments file content is not checked
+        - Its content is checked in project validation (fragments.format, fragments.chromosomes, fragments.barcodes)
+      fragments.format:
+        title: ATAC fragments file format
+        summary: 'The fragments file is a bgzip-compressed TSV that tabix can index, with five header-less columns.'
+        checks_performed:
+        - Every block is a BGZF (bgzip) block; a file without the bgzip end-of-file block is a warning (possibly truncated)
+        - 'No header lines beginning with "#"; exactly five tab-separated columns per row'
+        - 'Sorted by the first column (the rows of a chromosome together) then by the second column, numerically'
+        - Start an integer >= 0, end an integer greater than the start, read count an integer >= 1
+        - Each row a unique fragment (chromosome, start, end and barcode not repeated)
+        - The file is read once in the asap_run container; the summary is kept next to it while it is unchanged
+      fragments.chromosomes:
+        title: ATAC fragments chromosomes
+        summary: 'Chromosome names are sequence names of the Ensembl genome FASTA of the organism, ensembl_release and ensembl_assembly.'
+        checks_performed:
+        - 'dna.primary_assembly FASTA if Ensembl provides one for the species, otherwise dna.toplevel; an Ensembl
+          name starting with "chr" may be written without it'
+        - The end of every fragment is at most the length of its chromosome
+        - 'Not verified (a warning) when ASAP holds no sequence list for them (rake asap_data:load_genome_sequences)'
+      fragments.barcodes:
+        title: ATAC fragments barcodes
+        summary: 'The barcode column covers the obs index of the dataset (global obs for .h5mu), and holds only obs index values.'
+        checks_performed:
+        - Every obs index value appears at least once in the fourth column
+        - Every barcode of the fourth column is an obs index value
       tabix:
         title: ATAC fragments tabix index
         summary: A tabix index (.tbi) of the fragments file should be submitted alongside it (warning).

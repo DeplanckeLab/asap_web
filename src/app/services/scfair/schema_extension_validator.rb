@@ -2,13 +2,17 @@
 
 module Scfair
   class SchemaExtensionValidator
-    # lookup: the Ensembl reference lookup (sequence lists of derived_genomic_regions)
-    def initialize(field_values:, format:, project_compliance: false, fragment_assets_dir: nil, lookup: nil)
+    # dataset_path: the validated file, whose obs index the fragments barcodes must cover; lookup: the Ensembl
+    # reference lookup (sequence lists); fragments_runner: Scfair::FragmentsCheckRunner (stubbed in tests).
+    def initialize(field_values:, format:, project_compliance: false, fragment_assets_dir: nil, dataset_path: nil,
+                   lookup: nil, fragments_runner: nil)
       @field_values = field_values || {}
       @format = format
       @project_compliance = project_compliance
       @fragment_assets_dir = fragment_assets_dir
+      @dataset_path = dataset_path
       @lookup = lookup
+      @fragments_runner = fragments_runner
       @resolver = OntologyLineageResolver.new
     end
 
@@ -114,7 +118,8 @@ module Scfair
     end
 
     # The fragments file is REQUIRED: an error when a project has none. A single-file check cannot receive
-    # it, so there its absence is a warning. Its tabix index SHOULD be submitted (a warning).
+    # it, so there its absence is a warning. Its content is checked (FragmentsFileValidator); its tabix index
+    # SHOULD be submitted (a warning).
     def validate_atac_fragments(result)
       field = 'extension.atac.fragments'
       unless fragments_file_present?
@@ -129,11 +134,26 @@ module Scfair
       end
 
       result[:valid_checks] << { field: field, status: 'passed', message: Rules.atac_message(:fragments_passed) }
+      validate_atac_fragments_content(result)
       return if fragment_asset_present?('dna_accessibility_tbi')
 
       message = Rules.atac_message(:tabix_missing)
       result[:warnings] << { field: 'extension.atac.tabix', message: message }
       result[:valid_checks] << { field: 'extension.atac.tabix', status: 'warning', message: message }
+    end
+
+    def validate_atac_fragments_content(result)
+      content = FragmentsFileValidator.new(
+        fragments_path: File.join(@fragment_assets_dir.to_s, DnaAccessibilityFinalizeService.default_filename_for('dna_accessibility')),
+        dataset_path: @dataset_path,
+        field_values: @field_values,
+        format: @format,
+        lookup: @lookup,
+        runner: @fragments_runner
+      ).call
+      result[:errors].concat(content[:errors])
+      result[:warnings].concat(content[:warnings])
+      result[:valid_checks].concat(content[:valid_checks])
     end
 
     def record_atac_failure(result, field, message)

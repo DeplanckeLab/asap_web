@@ -109,12 +109,18 @@ module Scfair
       end
     end
 
-    # The fragments file is REQUIRED (an error when missing); its tabix index SHOULD be submitted (a warning).
+    # The fragments file is REQUIRED: an error when a project has none. A single-file check cannot receive
+    # it, so there its absence is a warning. Its tabix index SHOULD be submitted (a warning).
     def validate_atac_fragments(result)
       field = 'extension.atac.fragments'
       unless fragments_file_present?
-        key = @project_compliance ? :fragments_missing_project : :fragments_missing_file_check
-        record_atac_failure(result, field, Rules.atac_message(key))
+        if @project_compliance
+          record_atac_failure(result, field, Rules.atac_message(:fragments_missing_project))
+        else
+          message = Rules.atac_message(:fragments_missing_file_check)
+          result[:warnings] << { field: field, message: message }
+          result[:valid_checks] << { field: field, status: 'warning', message: message }
+        end
         return
       end
 

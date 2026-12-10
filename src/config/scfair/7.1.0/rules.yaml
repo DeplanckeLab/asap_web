@@ -888,7 +888,7 @@ atac_extension:
     is_primary_data_failed: 'is_primary_data values MUST be all True for scATAC-seq datasets (found: %{values})'
     is_primary_data_passed: 'is_primary_data is True for every observation'
     fragments_missing_project: 'Exactly one fragments file MUST be submitted with the dataset: upload the fragments file (dna_accessibility.tsv.bgz)'
-    fragments_missing_file_check: 'Exactly one fragments file MUST be submitted with the dataset; a single-file check cannot receive it, so this dataset is incomplete until the fragments file is submitted with the project'
+    fragments_missing_file_check: 'Exactly one fragments file MUST be submitted with the dataset; a single-file check cannot receive it, so submit it with the dataset (project upload of the fragments file)'
     fragments_passed: 'Fragments file provided (dna_accessibility.tsv.bgz)'
     tabix_missing: 'A tabix index (.tbi) of the fragments file SHOULD be submitted alongside it (dna_accessibility.tsv.bgz.tbi)'
 
@@ -2267,7 +2267,7 @@ checks:
     - Detects scATAC-seq assays (EFO:0010891 or a descendant, e.g. 10x multiome) via ontology lineage
     - 'Assays all paired (also descendants of EFO:0008913) or all unpaired; scATAC-seq mixed with other assays fails'
     - is_primary_data must be True for every observation
-    - Exactly one fragments file is required (an error when missing); a missing tabix index is a warning
+    - 'Exactly one fragments file is required (an error in project validation; a warning in a single-file check, which cannot receive it); a missing tabix index is a warning'
     - 'ATAC features of an unpaired assay (var, raw.var) are checked under var.required and var.cross_field.atac'
     checks:
       assays:
@@ -2285,7 +2285,7 @@ checks:
         summary: Exactly one fragments file must be submitted with the dataset (paired or unpaired, .h5ad or .h5mu).
         checks_performed:
         - 'Project validation: the uploaded fragments file (dna_accessibility.tsv.bgz) must be present'
-        - A single-file check cannot receive the fragments file and reports it as missing
+        - A single-file check cannot receive the fragments file and reports it as a warning
         - Fragments file content is not checked
       tabix:
         title: ATAC fragments tabix index

@@ -14,7 +14,7 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     result[:valid_checks].find { |entry| entry[:field] == field }
   end
 
-  test 'multiome mixed with other assays fails the ATAC assay rule and still requires the fragments file' do
+  test 'multiome mixed with other assays fails the ATAC assay rule and still asks for the fragments file' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0030059', 'EFO:0009899'] },
       format: 'h5ad'
@@ -23,7 +23,7 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     assays = result[:errors].find { |entry| entry[:field] == 'extension.atac.assays' }
     assert_match(/mixes scATAC-seq and other assays/, assays[:message])
     assert_match(/EFO:0009899/, assays[:message])
-    assert result[:errors].any? { |entry| entry[:field] == 'extension.atac.fragments' }
+    assert result[:warnings].any? { |entry| entry[:field] == 'extension.atac.fragments' }
     assert_equal 'failed', atac_check(result, 'extension.atac')[:status]
   end
 
@@ -34,7 +34,8 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     ).call
 
     assert_equal 'failed', atac_check(result, 'extension.atac.assays')[:status]
-    refute result[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
+    # The only ATAC warning of a single-file check is the fragments file it cannot receive
+    assert_equal ['extension.atac.fragments'], result[:warnings].map { |entry| entry[:field] }.grep(/\Aextension\.atac/)
   end
 
   test 'paired and unpaired scATAC-seq assays are not mixed' do
@@ -77,15 +78,31 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', atac_check(run.call(%w[True]), 'extension.atac.is_primary_data')[:status]
   end
 
-  test 'the fragments file is required for scATAC-seq-only assays' do
+  test 'a single-file check warns that the fragments file must be submitted with the dataset' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0010891'] },
       format: 'h5ad'
     ).call
 
-    error = result[:errors].find { |entry| entry[:field] == 'extension.atac.fragments' }
-    assert_match(/Exactly one fragments file MUST be submitted/, error[:message])
-    refute result[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
+    warning = result[:warnings].find { |entry| entry[:field] == 'extension.atac.fragments' }
+    assert_match(/Exactly one fragments file MUST be submitted/, warning[:message])
+    assert_equal 'warning', atac_check(result, 'extension.atac.fragments')[:status]
+    refute result[:errors].any? { |entry| entry[:field].start_with?('extension.atac') }
+  end
+
+  test 'project compliance fails when the project has no fragments file' do
+    Dir.mktmpdir('scfair_atac_') do |dir|
+      result = Scfair::SchemaExtensionValidator.new(
+        field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0010891'] },
+        format: 'loom',
+        project_compliance: true,
+        fragment_assets_dir: dir
+      ).call
+
+      error = result[:errors].find { |entry| entry[:field] == 'extension.atac.fragments' }
+      assert_match(/Exactly one fragments file MUST be submitted/, error[:message])
+      assert_equal 'failed', atac_check(result, 'extension.atac.fragments')[:status]
+    end
   end
 
   test 'project compliance passes with the fragments file and warns when its tabix index is missing' do
@@ -112,18 +129,18 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     end
   end
 
-  test 'a multiome file without fragments records an error, and no warning for the absent analysis_pipeline' do
+  test 'a multiome file check warns about the fragments file, and not about the absent analysis_pipeline' do
     field_values = {
       'obs/assay_ontology_term_id' => ['EFO:0030059']
     }
 
     result = Scfair::SchemaExtensionValidator.new(field_values: field_values, format: 'h5ad').call
 
-    # A missing fragments file is an error (schema_atac.md: exactly one MUST be submitted) and an absent
-    # analysis_pipeline is skipped (OPTIONAL), so neither extension warns here.
-    assert result[:errors].any? { |entry| entry[:field] == 'extension.atac.fragments' }
+    # A single-file check cannot receive the fragments file (a warning); an absent analysis_pipeline is
+    # skipped (OPTIONAL), with no warning.
+    assert result[:warnings].any? { |entry| entry[:field] == 'extension.atac.fragments' }
     refute result[:warnings].any? { |entry| entry[:field] == 'extension.analysis_json' }
-    assert_equal 0, result[:valid_checks].count { |entry| entry[:status] == 'warning' }
+    assert_equal 1, result[:valid_checks].count { |entry| entry[:status] == 'warning' }
   end
 
   def analysis_json_check(result)

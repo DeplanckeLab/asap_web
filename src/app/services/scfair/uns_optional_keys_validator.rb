@@ -1,11 +1,9 @@
 # frozen_string_literal: true
 
-require 'json'
-
 module Scfair
   # Optional uns keys (schema.md uns section): a present key must not be empty, plus the value
-  # rules of batch_condition, {column}_colors, default_embedding, X_approximate_distribution,
-  # analysis_pipeline and citation. Config: rules.yaml uns_optional_rules.
+  # rules of batch_condition, {column}_colors, default_embedding, X_approximate_distribution and
+  # citation (analysis_pipeline content: extension.analysis_json). Config: rules.yaml uns_optional_rules.
   class UnsOptionalKeysValidator
     # CSS Color Module Level 4 named colors (https://www.w3.org/TR/css-color-4/#named-colors).
     CSS4_COLOR_NAMES = %w[
@@ -176,20 +174,14 @@ module Scfair
       end
     end
 
+    # The content (JSON following schema_analysis_json.md) is validated once, under extension.analysis_json
+    # (SchemaExtensionValidator / AnalysisPipelineValidator).
     def check_analysis_pipeline
       key = @rules[:analysis_pipeline_key]
       field = "#{@prefix}.#{key}"
       return skip(field, "#{key} not present") unless uns_key?(key)
 
-      raw = uns_values(key).first.to_s
-      parsed = JSON.parse(raw)
-      if parsed.is_a?(Hash)
-        pass(field, "#{key} is a JSON document")
-      else
-        warn_check(field, "#{key} should be a JSON object following schema_analysis_json.md")
-      end
-    rescue JSON::ParserError => e
-      fail_check(field, "#{key} MUST be valid JSON (#{e.message.to_s[0, 120]})")
+      skip(field, "#{key} is checked against schema_analysis_json.md under extension.analysis_json")
     end
 
     def check_citation
@@ -197,11 +189,12 @@ module Scfair
       field = "#{@prefix}.#{key}"
       return skip(field, "#{key} not present") unless uns_key?(key)
 
+      # schema.md: "This MUST be the DOI URL of the publication associated with the dataset".
       value = uns_values(key).first.to_s
       if value.match?(@rules[:citation_pattern])
-        pass(field, "#{key} contains a DOI URL")
+        pass(field, "#{key} is a DOI URL")
       else
-        warn_check(field, "#{key} should be a publication DOI URL such as https://doi.org/10.xxxx/... (found #{value.inspect})")
+        fail_check(field, "#{key} MUST be the DOI URL of the publication, such as https://doi.org/10.xxxx/xxxxx (found #{value.inspect})")
       end
     end
 
@@ -247,11 +240,6 @@ module Scfair
     def fail_check(field, message)
       @errors << { field: field, message: message }
       @valid_checks << { field: field, status: 'failed', message: message }
-    end
-
-    def warn_check(field, message)
-      @warnings << { field: field, message: message }
-      @valid_checks << { field: field, status: 'warning', message: message }
     end
   end
 end

@@ -148,7 +148,10 @@ module Scfair
         id: s[:id],
         label: s[:label],
         schema_version: s[:schema_version],
-        source_url: s[:source_url]
+        source_url: s[:source_url],
+        # Every accepted value (schema.md: "a valid schema version / URL"); the current one is always included.
+        published_versions: (Array(s[:published_versions]).map(&:to_s) | [s[:schema_version].to_s]).reject(&:empty?).freeze,
+        published_references: (Array(s[:published_references]).map(&:to_s) | [s[:source_url].to_s]).reject(&:empty?).freeze
       }
     end
 
@@ -637,13 +640,23 @@ module Scfair
       {
         obs_fields: Array(raw[:obs_fields]).map(&:to_s).freeze,
         uns_root_key: raw[:uns_root_key].to_s,
-        allowed_organisms: Array(raw[:allowed_organisms]).map(&:to_s).freeze,
         strategy_values: Array(raw[:strategy_values]).map(&:to_s).freeze,
         strategy_no_perturbations: raw[:strategy_no_perturbations].to_s,
         role_values: Array(raw[:role_values]).map(&:to_s).freeze,
         curator_required_keys: Array(entry_keys[:curator_required]).map(&:to_s).freeze,
         optional_keys: Array(entry_keys[:optional]).map(&:to_s).freeze,
         id_delimiter: raw[:id_delimiter].to_s
+      }.freeze
+    end
+
+    # schema_analysis_json.md vocabularies (rules.yaml analysis_json_rules), read by AnalysisPipelineValidator.
+    def analysis_json_rules
+      raw = data[:analysis_json_rules] || {}
+      {
+        check_field: (raw[:check_field] || 'extension.analysis_json').to_s,
+        step_categories: Array(raw[:step_categories]).map(&:to_s).freeze,
+        docker_repo_values: Array(raw[:docker_repo_values]).map(&:to_s).freeze,
+        io_type_values: Array(raw[:io_type_values]).map(&:to_s).freeze
       }.freeze
     end
 

@@ -65,25 +65,41 @@ class ScfairUnsOptionalKeysValidatorTest < TestBaseWithoutFixtures
     assert_match(/MUST match an obsm key \(available: X_umap\)/, check(bad, 'default_embedding')[:message])
   end
 
-  test 'X_approximate_distribution, analysis_pipeline and citation values' do
+  test 'X_approximate_distribution and citation values' do
     result = validate({
       'X_approximate_distribution' => { values: ['poisson'] },
-      'analysis_pipeline' => { values: ['{not json'] },
       'citation' => { values: ['see paper'] }
     })
 
     assert_equal 'failed', check(result, 'X_approximate_distribution')[:status]
-    assert_equal 'failed', check(result, 'analysis_pipeline')[:status]
-    assert_equal 'warning', check(result, 'citation')[:status]
+    assert_equal 'failed', check(result, 'citation')[:status]
+    assert_empty result[:warnings]
 
     ok = validate({
       'X_approximate_distribution' => { values: ['count'] },
-      'analysis_pipeline' => { values: ['{"schema_version": "7.1.0+scfair1.0"}'] },
       'citation' => { values: ['https://doi.org/10.1038/s41586-020-2157-4'] }
     })
-    %w[X_approximate_distribution analysis_pipeline citation].each { |name| assert_equal 'passed', check(ok, name)[:status], name }
+    %w[X_approximate_distribution citation].each { |name| assert_equal 'passed', check(ok, name)[:status], name }
+  end
 
+  # schema.md citation: "This MUST be the DOI URL of the publication".
+  test 'citation must be the DOI URL itself, not text containing one' do
     cellxgene = validate({ 'citation' => { values: ['Publication: https://doi.org/10.1002/path.70067 Dataset Version: https://example.org/x.h5ad'] } })
-    assert_equal 'passed', check(cellxgene, 'citation')[:status]
+    assert_equal 'failed', check(cellxgene, 'citation')[:status]
+    assert_match(/MUST be the DOI URL of the publication/, cellxgene[:errors].first[:message])
+
+    assert_equal 'failed', check(validate({ 'citation' => { values: ['10.1038/s41586-020-2157-4'] } }), 'citation')[:status]
+    assert_equal 'passed', check(validate({ 'citation' => { values: ['http://dx.doi.org/10.1002/path.70067'] } }), 'citation')[:status]
+  end
+
+  # The content is validated under extension.analysis_json (SchemaExtensionValidator).
+  test 'analysis_pipeline content is left to extension.analysis_json' do
+    present = validate({ 'analysis_pipeline' => { values: ['{not json'] } })
+    assert_equal 'skipped', check(present, 'analysis_pipeline')[:status]
+    assert_match(/under extension\.analysis_json/, check(present, 'analysis_pipeline')[:message])
+    assert_empty present[:errors]
+
+    absent = validate({ 'title' => { values: ['T'] } })
+    assert_equal 'analysis_pipeline not present', check(absent, 'analysis_pipeline')[:message]
   end
 end

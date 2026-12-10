@@ -52,13 +52,10 @@ module Scfair
         valid_checks << { field: 'extension.atac', status: 'skipped', message: 'No ATAC extension detected' }
       end
 
-      if analysis_json_enabled?
-        valid_checks << { field: 'extension.analysis_json', status: 'passed', message: 'analysis_json metadata present' }
-      else
-        message = analysis_json_missing_message
-        warnings << { field: 'extension.analysis_json', message: message }
-        valid_checks << { field: 'extension.analysis_json', status: 'warning', message: message }
-      end
+      analysis_json_result = validate_analysis_json
+      errors.concat(analysis_json_result[:errors])
+      warnings.concat(analysis_json_result[:warnings])
+      valid_checks.concat(analysis_json_result[:valid_checks])
 
       { errors: errors, warnings: warnings, valid_checks: valid_checks }
     end
@@ -180,7 +177,37 @@ module Scfair
     end
 
     def analysis_json_enabled?
-      present?(key('uns/analysis_pipeline')) || present?(key('attrs/analysis_pipeline'))
+      analysis_json_path.present?
+    end
+
+    def analysis_json_path
+      [key('uns/analysis_pipeline'), key('attrs/analysis_pipeline')].find { |path| present?(path) }
+    end
+
+    # schema.md analysis_pipeline is OPTIONAL: an absent key is skipped, not a warning. When present, the
+    # JSON MUST follow schema_analysis_json.md (AnalysisPipelineValidator: MUST rules are errors, the
+    # SHOULD rules it checks are warnings).
+    def validate_analysis_json
+      field = Rules.analysis_json_rules[:check_field]
+      unless analysis_json_enabled?
+        return {
+          errors: [],
+          warnings: [],
+          valid_checks: [{ field: field, status: 'skipped', message: analysis_json_missing_message }]
+        }
+      end
+
+      result = AnalysisPipelineValidator.new(Array(@field_values[analysis_json_path]).first.to_s).call
+      errors = result[:errors].map { |message| { field: field, message: message } }
+      warnings = result[:warnings].map { |message| { field: field, message: message } }
+      status, message = if errors.any?
+                          ['failed', 'analysis_pipeline does not follow schema_analysis_json.md']
+                        elsif warnings.any?
+                          ['warning', 'analysis_pipeline follows schema_analysis_json.md, with recommendations not met']
+                        else
+                          ['passed', 'analysis_pipeline follows schema_analysis_json.md']
+                        end
+      { errors: errors, warnings: warnings, valid_checks: [{ field: field, status: status, message: message }] }
     end
 
     def analysis_json_missing_message
@@ -189,7 +216,7 @@ module Scfair
         'extension.analysis_json',
         code,
         format: @format,
-        default: 'analysis_json metadata not found (recommended)'
+        default: 'analysis_pipeline not present (optional)'
       )
     end
   end

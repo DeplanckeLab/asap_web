@@ -90,11 +90,8 @@ module Scfair
         remainder
       end
 
-      derived_feature_ids = relative_paths.filter_map do |path|
-        next unless path.start_with?("#{id}/derived_features/")
-
-        path.delete_prefix("#{id}/derived_features/")
-      end.uniq
+      derived_feature_ids = feature_ids_for(id, 'derived_features', relative_paths)
+      intended_feature_ids = feature_ids_for(id, 'intended_features', relative_paths)
 
       scalar_values = scalar_keys.index_with do |key|
         read_scalar("#{@root_prefix}#{id}/#{key}")
@@ -109,8 +106,36 @@ module Scfair
         derived_feature_ids: derived_feature_ids,
         derived_feature_values: derived_feature_ids.index_with do |feature_id|
           read_scalar("#{@root_prefix}#{id}/derived_features/#{feature_id}")
+        end,
+        # genetic_perturbations[id]['intended_features'][feature_id] => gene name (from the extract
+        # paths, or from a JSON-encoded genetic_perturbations root).
+        intended_feature_ids: intended_feature_ids,
+        intended_feature_values: intended_feature_ids.index_with do |feature_id|
+          values = read_scalar("#{@root_prefix}#{id}/intended_features/#{feature_id}")
+          values.presence || json_feature_values(id, 'intended_features', feature_id)
         end
       }
+    end
+
+    # Keys of the dict genetic_perturbations[id][dict_key] (one path per feature_id).
+    def feature_ids_for(id, dict_key, relative_paths)
+      prefix = "#{id}/#{dict_key}/"
+      relative_paths.filter_map do |path|
+        next unless path.start_with?(prefix)
+
+        path.delete_prefix(prefix)
+      end.uniq
+    end
+
+    def json_feature_values(id, dict_key, feature_id)
+      raw = Array(@field_values[@root_key]).first
+      return [] if raw.blank?
+
+      parsed = parse_json_hash(raw)
+      features = parsed.is_a?(Hash) && parsed[id].is_a?(Hash) ? parsed[id][dict_key] : nil
+      return [] unless features.is_a?(Hash) && features.key?(feature_id)
+
+      [features[feature_id].to_s].reject(&:blank?)
     end
 
     def json_entry_for(id)
@@ -125,7 +150,7 @@ module Scfair
 
       entry.each_with_object({}) do |(key, value), out|
         key = key.to_s
-        next if key == 'derived_features'
+        next if %w[derived_features intended_features].include?(key)
 
         out[key] = if value.is_a?(Array)
                      value.map(&:to_s)

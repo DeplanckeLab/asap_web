@@ -13,21 +13,30 @@
 #   fix_form                - compliance fix UI field groups (field_groups) and metadata
 #   ontology_*              - format, prefixes, semantics, label pairs
 #   constants               - shared lookup tables (not column enums)
-#   spatial_extension, perturb_extension - optional schema extensions
+#   spatial_extension, perturb_extension, analysis_json_rules - optional schema extensions
 #   cross_field             - rules that depend on multiple fields (CF-1 .. CF-11)
 #   organism_specific_*     - taxon-dependent ontology prefix rules (keys match clades, see
 #                             cross_field.organism_taxon_match)
 #   checks                  - compliance report categories, nested checks, defaults, semantic labels
 
-# Release metadata. schema_version is what files must declare (exact string from
-# scFAIR schema.md); source_url is the canonical schema_reference target for
-# schema.reference checks.
+# Release metadata. schema_version and source_url are the current values (scFAIR schema.md
+# "e.g. the current one"): the fix form writes them. schema.md requires "a valid schema
+# version" / "a valid schema URL", so schema.version and schema.reference accept any value
+# of published_versions / published_references and fail on anything else.
 schema:
   id: scfair_7_1_0
   label: scFAIR 7.1.0
   version: "7.1.0"
   schema_version: "7.1.0+scfair1.0"
   source_url: https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/schema.md
+  published_versions:
+    - "7.1.0+scfair1.0"
+  # Current URL, the same page under the former repository name scFAIR/scFAIR (redirects),
+  # and the /edit/ URL that schema.md required until 9 Dec 2026.
+  published_references:
+    - https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/schema.md
+    - https://github.com/scFAIR/scFAIR/blob/main/schema/7.1.0/schema.md
+    - https://github.com/scFAIR/scFAIR/edit/main/schema/7.1.0/schema.md
 
 # Delimiter for multi-valued metadata strings (sorted lexically per schema).
 multi_value_delimiter: &multi_value_delimiter " || "
@@ -231,6 +240,7 @@ presence_field_metadata:
       summary: Species ontology term (NCBITaxon:tax_id) identifying the dataset organism.
       extra_checks:
       - Must use NCBITaxon:tax_id format for the dataset species
+      - Must be NCBITaxon:33208 (Metazoa) or NCBITaxon:33090 (Viridiplantae), or a descendant of either (ASAP NCBI taxonomy)
       - Validated for ontology format and semantic constraints when values are present
     organism:
       summary: Human-readable organism name label paired with organism_ontology_term_id.
@@ -238,27 +248,29 @@ presence_field_metadata:
       - Human-readable organism label paired with organism_ontology_term_id
       - Label must match the organism name for the declared NCBITaxon term
     schema_version:
-      summary: Schema version identifier; must be "7.1.0+scfair1.0" per scFAIR schema.
+      summary: Schema version identifier; must be a published scFAIR schema version (current "7.1.0+scfair1.0").
       extra_checks:
-      - Must equal the required scFAIR schema_version identifier for this release
-      - Warns when the value does not match exactly
+      - Must be a published scFAIR schema version (schema.published_versions)
+      - Fails on an unknown or malformed value
     schema_reference:
-      summary: Canonical URL of the scFAIR schema this file claims to follow.
+      summary: URL of the scFAIR schema this file claims to follow; must be a published scFAIR schema URL.
       extra_checks:
-      - Must match the canonical schema URL for this validator release
-      - Warns when the URL does not match exactly
+      - Must be a published scFAIR schema URL (schema.published_references; the current one is schema.source_url)
+      - Fails on an unknown or malformed URL
     ensembl_release:
-      summary: Ensembl release number used for gene annotation (positive integer).
+      summary: Ensembl release used for gene annotation (positive integer), or the genebuild date "YYYY_MM" for a species only on the new Ensembl platform.
       extra_checks:
-      - Must be a positive integer Ensembl release number
+      - Must be a positive integer Ensembl release number (ftp.ensembl.org, or the Ensembl Plants / Metazoa division)
+      - 'Or a genebuild date "YYYY_MM" (e.g. "2023_03") for a species only on the new Ensembl platform'
     ensembl_database:
       summary: Optional Ensembl database source used for gene annotation (Ensembl, EnsemblMetazoa, EnsemblPlants, or EnsemblCOVID-19); no longer required by scFAIR.
       extra_checks:
       - Optional; when present must be one of the Ensembl database enum values
     ensembl_assembly:
-      summary: Genome assembly name for the Ensembl annotation (e.g. GRCh38.p14).
+      summary: Ensembl assembly name of the annotation (e.g. GRCh38.p14), or the GCA/GCF assembly accession for a species only on the new Ensembl platform.
       extra_checks:
       - Must be a non-empty assembly name string
+      - 'Must be a GCA_/GCF_ accession with its version (e.g. GCA_000001405.29) when ensembl_release is a genebuild date "YYYY_MM"'
   var:
     feature_is_filtered:
       summary: Per-gene filter flag indicating whether the feature was filtered out of the matrix.
@@ -354,10 +366,10 @@ field_constraints:
   uns:
     ensembl_release:
       - label: Requirement
-        value: 'Positive integer (e.g. 115)'
+        value: 'Positive integer (e.g. 115), or "YYYY_MM" genebuild date for a species only on the new Ensembl platform (e.g. 2023_03)'
     ensembl_assembly:
       - label: Requirement
-        value: 'Non-empty assembly name string (e.g. GRCh38.p14)'
+        value: 'Ensembl assembly name (e.g. GRCh38.p14); GCA_/GCF_ accession with version when ensembl_release is "YYYY_MM" (e.g. GCA_000001405.29)'
     organism:
       - label: Requirement
         value: 'Label must match the canonical organism name for the NCBITaxon term'
@@ -489,10 +501,10 @@ uns_optional_rules:
   approximate_distribution_values: [count, normal]
   analysis_pipeline_key: analysis_pipeline
   citation_key: citation
-  # "Publication DOI url": descriptive in the schema, so a value without any DOI URL is a
-  # warning. Matched anywhere in the text: CELLxGENE writes "Publication: <DOI url> Dataset
-  # Version: <url>".
-  citation_pattern: 'https?://(dx\.)?doi\.org/10\.\S+'
+  # schema.md citation: "This MUST be the DOI URL of the publication", so the whole value must
+  # be one DOI URL (an error otherwise; CELLxGENE's "Publication: <DOI url> Dataset Version:
+  # <url>" text fails). The http:// and dx.doi.org forms resolve to the same DOI and pass.
+  citation_pattern: '\Ahttps?://(dx\.)?doi\.org/10\.\S+\z'
   hex_color_pattern: '\A#[0-9a-fA-F]{6}\z'
 
 # Ontology term string format (PREFIX:ID vs Cellosaurus CVCL_*).
@@ -564,6 +576,10 @@ ontology_fields:
     prefixes: [NCBITaxon]
     special_values: []
     format_example: NCBITaxon:9606
+    # schema.md: "this MUST be NCBITaxon:33208 for Metazoa or NCBITaxon:33090 for Viridiplantae,
+    # or a descendant of either" (the clade terms themselves included). Checked against the
+    # ASAP NCBI taxonomy table (ncbi_taxonomy_nodes) by UnsOrganismCladeValidator.
+    allowed_clades: [NCBITaxon:33208, NCBITaxon:33090]
 
 # Shared reference data for validators (not keyed as "column X allowed values").
 # visium_assay_terms / slide_seq_assay: spatial assay detection (SpatialAssayHelper).
@@ -651,10 +667,8 @@ perturb_extension:
     - genetic_perturbation_id
     - genetic_perturbation_strategy
   uns_root_key: genetic_perturbations
-  allowed_organisms:
-    - NCBITaxon:7955
-    - NCBITaxon:9606
-    - NCBITaxon:10090
+  # No organism list: schema_perturb.md "MAY be any organism allowed by the core
+  # organism_ontology_term_id (Metazoa or Viridiplantae)", checked by the core organism rule.
   strategy_values:
     - control
     - CRISPR activation screen
@@ -673,7 +687,69 @@ perturb_extension:
     optional:
       - derived_genomic_regions
       - derived_features
+      # RECOMMENDED for role "targeting" (schema_perturb.md): feature_id => gene name of the declared
+      # Ensembl annotation, checked against ASAP reference genes when available.
+      - intended_features
   id_delimiter: *multi_value_delimiter
+
+# analysis_json schema (schema_analysis_json.md): the JSON string in uns/analysis_pipeline (Loom
+# /attrs/analysis_pipeline), validated under extension.analysis_json by AnalysisPipelineValidator. Field
+# names and JSON types are in that class; the controlled vocabularies are here. MUST rules are errors;
+# the SHOULD rules checked (a Docker image or conda environment for a step whose command is not null,
+# unique step_label values) are warnings. schema_version must be one of schema.published_versions.
+analysis_json_rules:
+  check_field: extension.analysis_json
+  # step_category: "MUST be one of the following values, or "Other" if no term applies".
+  step_categories:
+    - Alignment
+    - Quantification
+    - Parsing
+    - Report Generation
+    - Quality Control
+    - Ambient RNA Removal
+    - Doublet Detection
+    - Cell Filtering
+    - Gene Filtering
+    - Normalization
+    - Scaling
+    - Imputation
+    - Cell Cycle Scoring
+    - Feature Selection
+    - Dimensionality Reduction
+    - Dimensionality Evaluation
+    - Embedding
+    - Neighborhood Graph
+    - Clustering
+    - Marker Gene Detection
+    - Cell Type Annotation
+    - Subsetting
+    - Batch Correction
+    - Integration
+    - Differential Expression
+    - Pseudobulk Analysis
+    - Compositional Analysis
+    - Gene Set Enrichment
+    - Perturbation Modeling
+    - Trajectory Analysis
+    - RNA Velocity
+    - Lineage Tracing
+    - Cell Communication
+    - Gene Regulatory Network
+    - Copy Number Variation
+    - Deconvolution
+    - Immune Receptor Profiling
+    - Clonotype Analysis
+    - Peak Calling
+    - Motif Analysis
+    - Cell Segmentation
+    - Spatially Variable Genes
+    - Spatial Neighborhood Analysis
+    - Spatial Domain Detection
+    - Spatial Deconvolution
+    - Visualization
+    - Other
+  docker_repo_values: [dockerhub, ghcr, quay, custom]
+  io_type_values: [file, metadata_key, url]
 
 # Per-field ontology semantic constraints (roots, forbidden branches, allowed_exact).
 # Drives ontology.semantics.* checks; complements ontology_fields prefixes/format.
@@ -787,7 +863,7 @@ fix_form:
       layer: uns
       term_field: schema_version
       label: Schema Version
-      description: Schema version identifier declared in dataset metadata (must be 7.1.0+scfair1.0)
+      description: Schema version identifier declared in dataset metadata (current 7.1.0+scfair1.0; any published scFAIR version is accepted)
       display_order: 3
       field_kind: auto_fill
       auto_fill: schema_version
@@ -795,7 +871,7 @@ fix_form:
       layer: uns
       term_field: schema_reference
       label: Schema Reference
-      description: Canonical URL of the scFAIR schema this file claims to follow
+      description: URL of the scFAIR schema this file claims to follow (writes the current URL; any published scFAIR schema URL is accepted)
       display_order: 4
       field_kind: auto_fill
       auto_fill: schema_reference
@@ -1496,19 +1572,18 @@ checks:
       missing: Missing %{path} metadata (required by schema)
   schema.version:
     label: Schema version identifier
-    summary: The file schema_version must match the required scFAIR identifier.
+    summary: The file schema_version must be a published scFAIR schema version.
     rollup:
     - Reads schema_version from uns/attrs
-    - Compares against the required identifier for this validator release
-    - Warns when the value does not match exactly (e.g. 7.1.0+scfair1.0)
+    - Accepts any published scFAIR schema version (schema.published_versions; current 7.1.0+scfair1.0)
+    - Fails on an unknown or malformed value
   schema.reference:
     label: Schema reference URL
-    summary: The file schema_reference should match the canonical URL of the reference
-      schema.
+    summary: The file schema_reference must be a published scFAIR schema URL.
     rollup:
     - Reads schema_reference from uns (H5AD) or /attrs (Loom)
-    - Compares against the canonical schema URL for this validator release
-    - Warns when the URL does not match exactly
+    - Accepts any published scFAIR schema URL (schema.published_references; current schema.source_url)
+    - Fails on an unknown or malformed URL
   uns.ensembl_assembly:
     label: Ensembl assembly metadata
   uns.ensembl:
@@ -1624,6 +1699,8 @@ checks:
     rollup:
     - ensembl_release must be supported by at least one ASAP assembly for the organism
     - ensembl_assembly must match a known assembly for the organism and release
+    - Skipped for a species only on the new Ensembl platform (ensembl_release "YYYY_MM",
+      ensembl_assembly a GCA/GCF accession), which ASAP reference assemblies do not cover
     checks:
       release:
         title: ensembl_release vs organism
@@ -1662,7 +1739,8 @@ checks:
       category, and use a single color model (CSS4 names or #rrggbb)'
     - default_embedding must be an obsm key (H5AD)
     - X_approximate_distribution must be "count" or "normal"
-    - analysis_pipeline must be valid JSON; citation should be a DOI URL
+    - citation must be the DOI URL of the publication (e.g. https://doi.org/10.xxxx/xxxxx)
+    - analysis_pipeline content is validated under extension.analysis_json
   cross-field.constraints:
     label: Cross-field schema constraints
     summary: Metadata fields must satisfy cross-field consistency rules.
@@ -1759,6 +1837,8 @@ checks:
     - Label must match ontology ID for special placeholder pairs
     - organism_ontology_term_id and organism label must match the ASAP organisms table
       (NCBITaxon tax_id and name)
+    - organism_ontology_term_id must be NCBITaxon:33208 (Metazoa) or NCBITaxon:33090 (Viridiplantae),
+      or a descendant (ASAP NCBI taxonomy; skipped when the taxon is not in it)
     semantic_labels:
       titles:
         allowed_terms: Allowed / known terms
@@ -1805,6 +1885,13 @@ checks:
     - Detects perturbation datasets from uns/genetic_perturbations or obs genetic_perturbation_id
     - Requires genetic_perturbation_strategy when genetic_perturbation_id is present
     - Validates perturbation extension structure per schema_perturb.md
+    - Any organism allowed by the core organism_ontology_term_id rule (no perturb-specific list)
+    - 'Strategy "control" exactly when needed: a control strategy references only role "control"
+      perturbations, and an observation whose perturbations all have role "control" has strategy "control"'
+    - 'derived_genomic_regions: unique SEQUENCE_ID:START-END(STRAND) regions, START >= 1, END > START,
+      no leading zeros'
+    - 'intended_features (optional): feature_id => gene name; no version on ENS gene_ids; gene and
+      gene_name checked against ASAP reference genes at an integer ensembl_release when available'
   metadata.other:
     label: Other checks
   loom.structure:
@@ -1823,7 +1910,7 @@ checks:
     summary: Optional numeric col_attrs used as embeddings (e.g. spatial coordinates).
     rollup:
     - /col_attrs/spatial coordinate embedding when present
-    - Embedding arrays are 2D; X_* embeddings need at least two columns (other obsm keys: m >= 1)
+    - Embedding arrays are 2D with at least two columns (m >= 2 for every obsm key, X_* included)
     - Row counts match n_cells where applicable
     - No infinity or NaN values in embeddings
   loom.matrix_encoding:
@@ -1859,7 +1946,7 @@ checks:
     summary: Optional embedding matrices in obsm/varm/obsp/varp.
     rollup:
     - obsm/varm/obsp/varp embedding arrays are readable
-    - Embeddings are 2D; X_* keys need at least two columns (other obsm keys: m >= 1)
+    - Embeddings are 2D with at least two columns (m >= 2 for every obsm key, X_* included)
     - Row counts match n_obs where applicable
     - No all-NaN or infinite values in embeddings
   h5ad.matrix_encoding:
@@ -1880,15 +1967,22 @@ checks:
     - Skips the fragment-file warning when ATAC/multiome is mixed with other assays
   extension.analysis_json:
     label: analysis_json extension checks
-    summary: analysis_json extension metadata.
+    summary: uns analysis_pipeline (OPTIONAL) must be a JSON document following schema_analysis_json.md.
     messages:
-      missing_file_check: 'analysis_json metadata not found (recommended)'
+      missing_file_check: 'analysis_pipeline not present (optional)'
       missing_project:
         h5ad: 'ASAP will save/update the performed analysis in uns/analysis_pipeline before project validation and at download time.'
         loom: 'ASAP will save/update the performed analysis in /attrs/analysis_pipeline before project validation and at download time.'
     rollup:
-    - Looks for analysis_pipeline metadata (analysis_json schema extension)
-    - Warns when analysis pipeline metadata is absent
+    - Skipped when analysis_pipeline is absent (the key is OPTIONAL)
+    - 'Valid JSON object (no BOM) with schema_version (a published scFAIR version), pipeline_name,
+      pipeline_version and steps'
+    - Each step has step_label, step_category (from analysis_json_rules.step_categories, or "Other"),
+      method and command, with the JSON types of schema_analysis_json.md
+    - docker_repo, inputs/outputs type values, valid URLs, ISO 8601 dates, no custom key starting with "__"
+    - Steps in chronological order of execution_timestamp
+    - 'Warnings (SHOULD): a Docker image or conda environment for steps whose command is not null;
+      unique step_label values'
     - ASAP writes /attrs/analysis_pipeline (Loom) or uns/analysis_pipeline (H5AD) before project validation and at download time
   extension.spatial.structure:
     summary: uns/spatial dictionary layout (is_single, library identifiers, scalefactors).
@@ -1946,11 +2040,11 @@ checks:
   extension.perturb.obs.id:
     summary: obs genetic_perturbation_id values and references to uns genetic_perturbations.
   extension.perturb.strategy:
-    summary: obs genetic_perturbation_strategy enum values.
+    summary: obs genetic_perturbation_strategy enum values, "no perturbations" exactly for "na" ids,
+      and "control" for observations whose perturbations all have role "control".
   extension.perturb.uns:
-    summary: uns genetic_perturbations dictionary structure and curator-required fields.
-  extension.perturb.organism:
-    summary: Organism restriction for perturbation datasets.
+    summary: uns genetic_perturbations dictionary structure, curator-required fields, region format
+      and intended_features.
   metadata.other.reserved_prefix:
     label: Reserved name prefix
     summary: Metadata field names must not start with "__".

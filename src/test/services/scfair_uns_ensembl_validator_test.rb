@@ -62,6 +62,50 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     assert_equal 'failed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.release' }[:status]
   end
 
+  test 'accepts a genebuild date with an assembly accession (new Ensembl platform)' do
+    result = Scfair::UnsEnsemblValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['2023_03'],
+        'uns/ensembl_assembly' => ['GCA_000001405.29']
+      },
+      format: 'h5ad'
+    ).call
+
+    assert_empty result[:errors]
+    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.release' }[:status]
+    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.assembly' }[:status]
+
+    gcf = Scfair::UnsEnsemblValidator.new(
+      field_values: { '/attrs/ensembl_release' => ['2024_11'], '/attrs/ensembl_assembly' => ['GCF_000001635.27'] },
+      format: 'loom'
+    ).call
+    assert_empty gcf[:errors]
+  end
+
+  test 'rejects a malformed genebuild date' do
+    %w[2023_13 2023_3 23_03 2023-03].each do |release|
+      result = Scfair::UnsEnsemblValidator.new(
+        field_values: { 'uns/ensembl_release' => [release], 'uns/ensembl_assembly' => ['GCA_000001405.29'] },
+        format: 'h5ad'
+      ).call
+
+      assert_equal 'failed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.release' }[:status], release
+    end
+  end
+
+  test 'requires an assembly accession with its version when ensembl_release is a genebuild date' do
+    %w[GRCh38.p14 GCA_000001405 GCA_1405.29].each do |assembly|
+      result = Scfair::UnsEnsemblValidator.new(
+        field_values: { 'uns/ensembl_release' => ['2023_03'], 'uns/ensembl_assembly' => [assembly] },
+        format: 'h5ad'
+      ).call
+
+      check = result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.assembly' }
+      assert_equal 'failed', check[:status], assembly
+      assert_match(/GCA or GCF assembly accession with its version/, check[:message])
+    end
+  end
+
   test 'fails when ensembl_database is not allowed' do
     result = Scfair::UnsEnsemblValidator.new(
       field_values: {

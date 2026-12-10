@@ -82,6 +82,21 @@ class ScfairPerturbExtensionValidatorTest < TestBaseWithoutFixtures
                  messages(validate(values), 'extension.perturb.obs.id').join)
   end
 
+  # schema_perturb.md: "If every perturbation referenced ... has the role "control", then the value MUST be
+  # "control"."
+  test 'requires control strategy when every referenced perturbation is a control (without tuples)' do
+    values = with_entry(perturb_field_values(format: 'h5ad'), 'guide_c', role: 'control').merge(
+      'obs/genetic_perturbation_id' => %w[guide_a guide_c],
+      'obs/genetic_perturbation_strategy' => ['CRISPR knockout screen']
+    )
+
+    assert_match(/must be "control" for observations whose perturbations all have role "control", but no observation has it/,
+                 messages(validate(values), 'extension.perturb.strategy').join)
+
+    mixed = values.merge('obs/genetic_perturbation_id' => ['guide_a || guide_c'])
+    assert_empty messages(validate(mixed), 'extension.perturb.strategy')
+  end
+
   test 'skips region format when only the array marker is known' do
     values = perturb_field_values(format: 'h5ad').merge(
       "#{UNS}/guide_a/derived_genomic_regions" => ['__array__']
@@ -98,5 +113,99 @@ class ScfairPerturbExtensionValidatorTest < TestBaseWithoutFixtures
     region_errors = messages(validate(values), 'extension.perturb.uns').select { |m| m.include?('invalid region format') }
     assert_equal 1, region_errors.size
     assert_includes region_errors.first, 'bad-region'
+  end
+
+  # schema_perturb.md: "START and END MUST be unsigned integers without leading zeros. START MUST be >= 1
+  # and END MUST be > START."
+  test 'checks region coordinates, leading zeros and uniqueness' do
+    regions = ['1:12345-12364(+)', 'MT:1-20(-)', '1:0-19(+)', '1:012-30(+)', '1:100-100(+)', '1:200-150(-)',
+               'chr 1:5-24(+)', '1:12345-12364(+)']
+    values = perturb_field_values(format: 'h5ad').merge("#{UNS}/guide_a/derived_genomic_regions" => regions)
+
+    errors = messages(validate(values), 'extension.perturb.uns')
+
+    assert_equal ['1:0-19(+)', '1:012-30(+)', 'chr 1:5-24(+)'],
+                 errors.select { |m| m.include?('invalid region format') }.map { |m| m[/format: (\S+( \S+)?) \(expected/, 1] }
+    assert_includes errors, 'genetic_perturbations[guide_a]/derived_genomic_regions: END must be greater than START in 1:100-100(+)'
+    assert_includes errors, 'genetic_perturbations[guide_a]/derived_genomic_regions: END must be greater than START in 1:200-150(-)'
+    assert_includes errors, 'genetic_perturbations[guide_a]/derived_genomic_regions must hold unique regions (repeated: 1:12345-12364(+))'
+    refute errors.any? { |m| m.include?('MT:1-20(-)') }
+  end
+
+  # intended_features: optional dict feature_id => gene_name (or feature_id) of the declared annotation.
+  RemoteOrganismStub = Struct.new(:id)
+  IntendedLookupStub = Struct.new(:genes, keyword_init: true) do
+    def remote_organism_for_tax_id(_tax_id)
+      RemoteOrganismStub.new(7)
+    end
+
+    def gene_statuses_at_release(organism_id:, release:, ensembl_ids:)
+      ensembl_ids.index_with { |id| genes.key?(id) ? genes[id][:status] : :not_found }
+    end
+
+    def preload_release_gene_names(**); end
+
+    def normalize_ensembl_id(value)
+      value.to_s.sub(/\.\d+\z/, '')
+    end
+
+    def expected_feature_name(feature_reference:, index_id:, biotype:, release:)
+      genes.dig(index_id, :name) || index_id
+    end
+  end
+
+  def validate_with_lookup(field_values, genes)
+    Scfair::PerturbExtensionValidator.new(
+      field_values: field_values,
+      format: 'h5ad',
+      lookup: IntendedLookupStub.new(genes: genes)
+    ).call
+  end
+
+  test 'accepts intended_features matching the declared annotation' do
+    values = perturb_field_values(format: 'h5ad').merge(
+      'uns/ensembl_release' => ['115'],
+      "#{UNS}/guide_a/intended_features/ENSG00000141510" => ['TP53'],
+      "#{UNS}/guide_a/intended_features/ENSG00000290825" => ['ENSG00000290825']
+    )
+    genes = {
+      'ENSG00000141510' => { status: :ok, name: 'TP53' },
+      'ENSG00000290825' => { status: :ok, name: nil }
+    }
+
+    result = validate_with_lookup(values, genes)
+
+    assert_empty result[:errors]
+  end
+
+  test 'checks intended_features keys and gene names' do
+    values = perturb_field_values(format: 'h5ad').merge(
+      'uns/ensembl_release' => ['115'],
+      "#{UNS}/guide_a/intended_features/ENSG00000141510.18" => ['TP53'],
+      "#{UNS}/guide_a/intended_features/ENSG00000012048" => ['brca1'],
+      "#{UNS}/guide_a/intended_features/ENSG00000999999" => ['NOPE'],
+      "#{UNS}/guide_a/intended_features/ENSG00000111111" => ['OLD1']
+    )
+    genes = {
+      'ENSG00000012048' => { status: :ok, name: 'BRCA1' },
+      'ENSG00000111111' => { status: :deprecated, name: 'OLD1' }
+    }
+
+    errors = messages(validate_with_lookup(values, genes), 'extension.perturb.uns')
+
+    assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000141510.18]: the version must be removed from Ensembl gene_id ENSG00000141510.18'
+    assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000012048] must be the gene_name "BRCA1" (found "brca1")'
+    assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000999999]: ENSG00000999999 is not a gene of NCBITaxon:9606 in ASAP reference genes'
+    assert_includes errors, 'genetic_perturbations[guide_a]/intended_features[ENSG00000111111]: ENSG00000111111 is not in Ensembl release 115'
+  end
+
+  test 'intended_features is an allowed entry key and must be a dict' do
+    values = perturb_field_values(format: 'h5ad').merge("#{UNS}/guide_a/intended_features/FBgn0003996" => ['w'])
+    refute messages(validate(values), 'extension.perturb.uns').any? { |m| m.include?('unexpected key') }
+
+    scalar = perturb_field_values(format: 'h5ad').merge("#{UNS}/guide_a/intended_features" => ['TP53'])
+    errors = messages(validate(scalar), 'extension.perturb.uns')
+    assert_includes errors, 'genetic_perturbations[guide_a]/intended_features must be a dict of feature_id => gene name'
+    refute errors.any? { |m| m.include?('unexpected key') }
   end
 end

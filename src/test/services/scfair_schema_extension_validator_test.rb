@@ -47,44 +47,71 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
 
     result = Scfair::SchemaExtensionValidator.new(field_values: field_values, format: 'h5ad').call
 
-    assert_equal 2, result[:warnings].size
+    assert_equal 1, result[:warnings].size
     assert result[:warnings].any? { |entry| entry[:field] == 'extension.atac' }
-    assert result[:warnings].any? { |entry| entry[:field] == 'extension.analysis_json' }
-    assert_equal 2, result[:valid_checks].count { |entry| entry[:status] == 'warning' }
+    assert_equal 1, result[:valid_checks].count { |entry| entry[:status] == 'warning' }
   end
 
-  test 'uses file-check warning when analysis_json is absent outside project compliance' do
+  def analysis_json_check(result)
+    result[:valid_checks].find { |entry| entry[:field] == 'extension.analysis_json' }
+  end
+
+  # analysis_pipeline is OPTIONAL (schema.md): an absent key is skipped, never a warning.
+  test 'skips analysis_json without a warning when analysis_pipeline is absent outside project compliance' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0030059'] },
       format: 'h5ad'
     ).call
 
-    warning = result[:warnings].find { |entry| entry[:field] == 'extension.analysis_json' }
-    assert_equal 'analysis_json metadata not found (recommended)', warning[:message]
+    refute result[:warnings].any? { |entry| entry[:field] == 'extension.analysis_json' }
+    assert_equal 'skipped', analysis_json_check(result)[:status]
+    assert_equal 'analysis_pipeline not present (optional)', analysis_json_check(result)[:message]
   end
 
-  test 'uses project compliance warning when analysis_json is absent for loom project validation' do
+  test 'skips analysis_json with the project message when analysis_pipeline is absent for loom project validation' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0030059'] },
       format: 'loom',
       project_compliance: true
     ).call
 
-    warning = result[:warnings].find { |entry| entry[:field] == 'extension.analysis_json' }
+    refute result[:warnings].any? { |entry| entry[:field] == 'extension.analysis_json' }
+    assert_equal 'skipped', analysis_json_check(result)[:status]
     assert_equal 'ASAP will save/update the performed analysis in /attrs/analysis_pipeline before project validation and at download time.',
-                 warning[:message]
+                 analysis_json_check(result)[:message]
   end
 
-  test 'uses project compliance warning when analysis_json is absent for h5ad project validation' do
+  test 'skips analysis_json with the project message when analysis_pipeline is absent for h5ad project validation' do
     result = Scfair::SchemaExtensionValidator.new(
       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0030059'] },
       format: 'h5ad',
       project_compliance: true
     ).call
 
-    warning = result[:warnings].find { |entry| entry[:field] == 'extension.analysis_json' }
+    refute result[:warnings].any? { |entry| entry[:field] == 'extension.analysis_json' }
     assert_equal 'ASAP will save/update the performed analysis in uns/analysis_pipeline before project validation and at download time.',
-                 warning[:message]
+                 analysis_json_check(result)[:message]
+  end
+
+  test 'validates a present analysis_pipeline against schema_analysis_json.md' do
+    example = File.read(Rails.root.join('test/fixtures/files/scfair/analysis_pipeline_example.json'))
+    ok = Scfair::SchemaExtensionValidator.new(field_values: { 'uns/analysis_pipeline' => [example] }, format: 'h5ad').call
+
+    assert_equal 'passed', analysis_json_check(ok)[:status]
+    refute ok[:errors].any? { |entry| entry[:field] == 'extension.analysis_json' }
+
+    doc = JSON.parse(example)
+    doc['steps'][0]['step_category'] = 'Mapping'
+    bad = Scfair::SchemaExtensionValidator.new(
+      field_values: { '/attrs/analysis_pipeline' => [JSON.generate(doc)] },
+      format: 'loom'
+    ).call
+
+    assert_equal 'failed', analysis_json_check(bad)[:status]
+    assert_includes bad[:errors], { field: 'extension.analysis_json', message: 'steps[0].step_category "Mapping" is not an allowed category (or "Other")' }
+
+    not_object = Scfair::SchemaExtensionValidator.new(field_values: { 'uns/analysis_pipeline' => ['"a string"'] }, format: 'h5ad').call
+    assert_includes not_object[:errors], { field: 'extension.analysis_json', message: 'analysis_pipeline MUST be a JSON object (found string)' }
   end
 
   test 'skips spatial extension when no spatial metadata or assay is present' do
@@ -157,6 +184,17 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
 
     perturb = result[:valid_checks].find { |entry| entry[:field] == 'extension.perturb' }
     assert_equal 'skipped', perturb[:status]
+  end
+
+  test 'accepts a perturbation dataset of any organism (no perturb-specific organism list)' do
+    result = Scfair::SchemaExtensionValidator.new(
+      field_values: perturb_field_values(format: 'h5ad', organism: 'NCBITaxon:7227'),
+      format: 'h5ad'
+    ).call
+
+    assert_empty result[:errors]
+    refute result[:valid_checks].any? { |entry| entry[:field] == 'extension.perturb.organism' }
+    refute Scfair::Rules.perturb_extension_rules.key?(:allowed_organisms)
   end
 
   test 'passes valid perturb extension metadata' do

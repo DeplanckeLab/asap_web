@@ -1,0 +1,468 @@
+{
+  "schema_version": "7.1.0+scfair1.0",
+  "pipeline_name": "ASAP Analysis Pipeline",
+  "pipeline_version": "5.0.0",
+  "pipeline_description": "Standard scRNA-seq preprocessing and clustering pipeline for 10x Chromium data, including parsing, QC, normalization, PCA, neighborhood graph, UMAP, Leiden clustering, and manual cell type annotation.",
+  "pipeline_url": "https://github.com/my-lab/asap-pipeline",
+  "creation_date": "2024-01-16T09:00:00Z",
+  "steps": [
+    {
+      "step_label": "Parsing",
+      "step_description": "Parses 10x CellRanger output into an AnnData object with raw counts.",
+      "step_category": "Parsing",
+      "method": "Parsing.java",
+      "command": "java -jar /opt/asap/Parsing.jar --input /data/raw/ --output /data/parsed.h5ad --genome hg38 --threads 4",
+      "software_version": "v5",
+      "programming_language": "Java",
+      "programming_language_version": "11",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "--genome",
+          "value": "hg38",
+          "type": "string",
+          "description": "Reference genome assembly used for alignment."
+        },
+        {
+          "name": "--threads",
+          "value": 4,
+          "type": "integer",
+          "description": "Number of CPU threads for parallel processing."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "CellRanger output directory",
+          "type": "file",
+          "format": "mtx",
+          "location": "/data/raw/",
+          "description": "10x Genomics CellRanger output directory containing barcodes.tsv.gz, features.tsv.gz, and matrix.mtx.gz.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "Parsed AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/parsed.h5ad",
+          "description": "AnnData object with raw counts in X and cell barcodes/gene names as obs/var index.",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 4,
+        "memory_gb": 16.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:35:00Z",
+      "execution_duration_seconds": 45.2,
+      "random_seed": null
+    },
+    {
+      "step_label": "Quality Control",
+      "step_description": "Computes QC metrics and filters low-quality cells (too few genes, too many mitochondrial reads) and lowly detected genes.",
+      "step_category": "Quality Control",
+      "method": "scanpy.pp.filter_cells / scanpy.pp.filter_genes",
+      "command": "python qc.py --input /data/parsed.h5ad --output /data/filtered.h5ad --min-genes 200 --max-pct-mito 20 --min-cells 3",
+      "software_version": "1.10.1",
+      "programming_language": "Python",
+      "programming_language_version": "3.11.5",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "min_genes",
+          "value": 200,
+          "type": "integer",
+          "description": "Minimum number of genes a cell must express to be retained."
+        },
+        {
+          "name": "max_pct_mito",
+          "value": 20.0,
+          "type": "float",
+          "description": "Maximum percentage of mitochondrial gene expression allowed per cell."
+        },
+        {
+          "name": "min_cells",
+          "value": 3,
+          "type": "integer",
+          "description": "Minimum number of cells a gene must be detected in to be retained."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "Parsed AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/parsed.h5ad",
+          "description": "Raw AnnData object from the Parsing step.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "QC-filtered AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/filtered.h5ad",
+          "description": "AnnData object after cell and gene filtering, with QC metrics stored in obs.",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 2,
+        "memory_gb": 8.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:36:00Z",
+      "execution_duration_seconds": 12.1,
+      "random_seed": null
+    },
+    {
+      "step_label": "Normalization",
+      "step_description": "Normalizes counts to 10,000 reads per cell (CP10K) and log-transforms.",
+      "step_category": "Normalization",
+      "method": "scanpy.pp.normalize_total / scanpy.pp.log1p",
+      "command": "python normalize.py --input /data/filtered.h5ad --output /data/normalized.h5ad --target-sum 10000",
+      "software_version": "1.10.1",
+      "programming_language": "Python",
+      "programming_language_version": "3.11.5",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "target_sum",
+          "value": 10000,
+          "type": "integer",
+          "description": "Total count to normalize each cell to before log-transformation."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "Filtered AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/filtered.h5ad",
+          "description": "QC-filtered AnnData from the Quality Control step.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "Normalized AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/normalized.h5ad",
+          "description": "AnnData with log1p-normalized counts in X; raw counts preserved in raw.X.",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 2,
+        "memory_gb": 8.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:36:30Z",
+      "execution_duration_seconds": 8.4,
+      "random_seed": null
+    },
+    {
+      "step_label": "PCA",
+      "step_description": "Computes the first 50 principal components of the log-normalized expression matrix and writes the analysis AnnData object.",
+      "step_category": "Dimensionality Reduction",
+      "method": "scanpy.pp.pca",
+      "command": "python pca.py --input /data/normalized.h5ad --output /data/analysis.h5ad --n-comps 50 --random-state 42",
+      "software_version": "1.10.1",
+      "programming_language": "Python",
+      "programming_language_version": "3.11.5",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "n_comps",
+          "value": 50,
+          "type": "integer",
+          "description": "Number of principal components to compute."
+        },
+        {
+          "name": "random_state",
+          "value": 42,
+          "type": "integer",
+          "description": "Random seed of the PCA solver."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "Normalized AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/normalized.h5ad",
+          "description": "Log-normalized AnnData from the Normalization step.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "Analysis AnnData object",
+          "type": "file",
+          "format": "h5ad",
+          "location": "/data/analysis.h5ad",
+          "description": "AnnData object to which this step and the following steps write their results.",
+          "checksum": null
+        },
+        {
+          "label": "PCA coordinates",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsm['X_pca']",
+          "description": "Coordinates of the cells on the first 50 principal components (n_cells × 50).",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 4,
+        "memory_gb": 16.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:37:00Z",
+      "execution_duration_seconds": 35.0,
+      "random_seed": 42
+    },
+    {
+      "step_label": "Neighborhood Graph",
+      "step_description": "Builds the k-nearest neighbor graph of the cells in PCA space, used by the UMAP and Leiden clustering steps.",
+      "step_category": "Neighborhood Graph",
+      "method": "scanpy.pp.neighbors",
+      "command": "python neighbors.py --input /data/analysis.h5ad --n-neighbors 15 --n-pcs 50 --random-state 42",
+      "software_version": "1.10.1",
+      "programming_language": "Python",
+      "programming_language_version": "3.11.5",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "n_neighbors",
+          "value": 15,
+          "type": "integer",
+          "description": "Number of nearest neighbors used to build the neighborhood graph."
+        },
+        {
+          "name": "n_pcs",
+          "value": 50,
+          "type": "integer",
+          "description": "Number of principal components used to compute the distances between cells."
+        },
+        {
+          "name": "random_state",
+          "value": 42,
+          "type": "integer",
+          "description": "Random seed of the approximate nearest neighbor search."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "PCA coordinates",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsm['X_pca']",
+          "description": "Principal components computed by the PCA step.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "Neighborhood graph connectivities",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsp['connectivities']",
+          "description": "Weighted k-nearest neighbor graph (n_cells × n_cells) stored in the AnnData object.",
+          "checksum": null
+        },
+        {
+          "label": "Neighborhood graph distances",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsp['distances']",
+          "description": "Distances between each cell and its k nearest neighbors (n_cells × n_cells).",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 4,
+        "memory_gb": 16.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:38:00Z",
+      "execution_duration_seconds": 20.3,
+      "random_seed": 42
+    },
+    {
+      "step_label": "UMAP",
+      "step_description": "Computes UMAP embedding for 2D visualization using the neighborhood graph built by the Neighborhood Graph step.",
+      "step_category": "Embedding",
+      "method": "scanpy.tl.umap",
+      "command": "python umap.py --input /data/analysis.h5ad --min-dist 0.5 --random-state 42",
+      "software_version": "1.10.1",
+      "programming_language": "Python",
+      "programming_language_version": "3.11.5",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "min_dist",
+          "value": 0.5,
+          "type": "float",
+          "description": "Minimum distance between points in the low-dimensional embedding."
+        },
+        {
+          "name": "random_state",
+          "value": 42,
+          "type": "integer",
+          "description": "Random seed for reproducibility of the stochastic UMAP algorithm."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "Neighborhood graph connectivities",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsp['connectivities']",
+          "description": "k-nearest neighbor graph computed by the Neighborhood Graph step.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "UMAP 2D coordinates",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsm['X_umap']",
+          "description": "2D UMAP embedding coordinates (n_cells × 2) stored in the AnnData object.",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 4,
+        "memory_gb": 32.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:39:00Z",
+      "execution_duration_seconds": 180.4,
+      "random_seed": 42
+    },
+    {
+      "step_label": "Leiden Clustering",
+      "step_description": "Partitions the cells into clusters with the Leiden algorithm on the neighborhood graph.",
+      "step_category": "Clustering",
+      "method": "scanpy.tl.leiden",
+      "command": "python cluster.py --input /data/analysis.h5ad --resolution 1.0 --random-state 42",
+      "software_version": "1.10.1",
+      "programming_language": "Python",
+      "programming_language_version": "3.11.5",
+      "docker_repo": "dockerhub",
+      "docker_image_url": "https://hub.docker.com/layers/fabdavid/asap_run/v5",
+      "docker_image_name": "fabdavid/asap_run:v5",
+      "docker_image_digest": "sha256:a7c4d1f2e3b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1",
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": [
+        {
+          "name": "resolution",
+          "value": 1.0,
+          "type": "float",
+          "description": "Resolution parameter: higher values give more, smaller clusters."
+        },
+        {
+          "name": "random_state",
+          "value": 42,
+          "type": "integer",
+          "description": "Random seed of the Leiden optimization."
+        }
+      ],
+      "inputs": [
+        {
+          "label": "Neighborhood graph connectivities",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obsp['connectivities']",
+          "description": "k-nearest neighbor graph computed by the Neighborhood Graph step.",
+          "checksum": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "Leiden cluster labels",
+          "type": "metadata_key",
+          "format": null,
+          "location": "obs['leiden']",
+          "description": "Cluster assignment of each cell, stored as a categorical column of obs.",
+          "checksum": null
+        }
+      ],
+      "resources": {
+        "cpu": 1,
+        "memory_gb": 8.0,
+        "gpu": 0,
+        "gpu_model": null
+      },
+      "execution_timestamp": "2024-01-15T10:43:00Z",
+      "execution_duration_seconds": 25.7,
+      "random_seed": 42
+    },
+    {
+      "step_label": "Manual Cell Type Annotation",
+      "step_description": "Manual cell type annotation performed by a domain expert based on canonical marker genes. Not computationally reproducible.",
+      "step_category": "Cell Type Annotation",
+      "method": "Manual curation",
+      "command": null,
+      "software_version": null,
+      "programming_language": null,
+      "programming_language_version": null,
+      "docker_repo": null,
+      "docker_image_url": null,
+      "docker_image_name": null,
+      "docker_image_digest": null,
+      "conda_env_url": null,
+      "conda_env_file": null,
+      "parameters": null,
+      "inputs": null,
+      "outputs": null,
+      "resources": null,
+      "execution_timestamp": null,
+      "execution_duration_seconds": null,
+      "random_seed": null
+    }
+  ]
+}

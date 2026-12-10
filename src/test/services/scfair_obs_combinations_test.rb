@@ -258,5 +258,7 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
 
     bad = validate.call([['guide_c', 'CRISPR knockout screen', 'genetic', 5], ['guide_a', 'control', 'genetic', 3]])
     assert(bad.any? { |m| m.include?('genetic_perturbations[guide_a]/role must be control') }, bad.inspect)
+    # schema_perturb.md: a cell whose perturbations all have role "control" MUST have strategy "control".
+    assert(bad.any? { |m| m.include?('must be "control" for observations whose perturbations all have role "control" (found: guide_c ("CRISPR knockout screen"))') }, bad.inspect)
   end
 end

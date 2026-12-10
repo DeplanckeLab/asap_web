@@ -2,6 +2,9 @@
 
 module Scfair
   # Cross-field checks between uns Ensembl metadata and organism reference assemblies.
+  # ASAP reference assemblies carry numbered Ensembl releases and Ensembl assembly names, so both checks
+  # are skipped for a species only on the new Ensembl platform (ensembl_release a genebuild date
+  # "YYYY_MM", ensembl_assembly a GCA/GCF accession; their format is checked by UnsEnsemblValidator).
   class UnsEnsemblCrossFieldValidator
     CHECK_PREFIX = 'cross-field.uns_ensembl'
 
@@ -18,6 +21,14 @@ module Scfair
       organism_term = first_uns_value('organism_ontology_term_id')
       release = parse_ensembl_release
       assembly = first_uns_value('ensembl_assembly')
+
+      if UnsEnsemblValidator.genebuild_date?(first_uns_value('ensembl_release'))
+        message = 'ensembl_release is a genebuild date (new Ensembl platform); ASAP reference assemblies ' \
+                  'only carry numbered Ensembl releases and assembly names'
+        record_skip(valid_checks, "#{CHECK_PREFIX}.release", message)
+        record_skip(valid_checks, "#{CHECK_PREFIX}.assembly", message)
+        return { errors: errors, valid_checks: valid_checks }
+      end
 
       validate_release_organism(errors, valid_checks, organism_term, release)
       validate_assembly_organism_release(errors, valid_checks, organism_term, release, assembly)

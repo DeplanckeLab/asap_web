@@ -35,21 +35,36 @@ class ScfairExtractEmbeddingsValidatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', passed[:status]
   end
 
-  test 'allows one-column non-X_obsm arrays per general obsm rule' do
+  # schema.md obsm: "The value for each str key MUST be a numpy.ndarray of shape (n_obs, m) ... and m >= 2".
+  test 'rejects one-column obsm arrays whatever the key' do
     result = Scfair::ExtractEmbeddingsValidator.new(
       extract: {
         'file_inventory' => { 'matrix' => { 'n_obs' => 7348 } },
         'obsm' => {
           'X_umap' => { 'shape' => [7348, 2], 'has_inf' => false },
-          'cluster_memberships' => { 'shape' => [7348, 1], 'has_inf' => false }
+          'cluster_memberships' => { 'shape' => [7348, 1], 'has_inf' => false },
+          'spatial' => { 'shape' => [7348, 1], 'has_inf' => false }
         }
       },
       format: 'h5ad'
     ).call
 
+    assert_equal [
+      { field: 'obsm/cluster_memberships', message: 'obsm array must be 2D with at least 2 columns' },
+      { field: 'obsm/spatial', message: 'obsm array must be 2D with at least 2 columns' }
+    ], result[:errors]
+  end
+
+  test 'accepts two-column non-X_ obsm arrays' do
+    result = Scfair::ExtractEmbeddingsValidator.new(
+      extract: {
+        'file_inventory' => { 'matrix' => { 'n_obs' => 10 } },
+        'obsm' => { 'cluster_memberships' => { 'shape' => [10, 2], 'has_inf' => false } }
+      },
+      format: 'h5ad'
+    ).call
+
     assert_empty result[:errors]
-    passed = result[:valid_checks].find { |entry| entry[:field] == 'obsm' }
-    assert_equal 'passed', passed[:status]
   end
 
   test 'still requires at least two columns for X_ embeddings' do

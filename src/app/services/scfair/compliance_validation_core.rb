@@ -97,6 +97,7 @@ module Scfair
       tick('labels', 'Checking organism label pairs', 93, format: format)
       uns_ensembl_cross_field_check = uns_ensembl_cross_field_evaluation(field_values, format)
       organism_label_check = organism_label_pair_evaluation(field_values, format)
+      organism_clade_check = UnsOrganismCladeValidator.new(field_values: field_values, format: format).call
 
       errors = (
         base_result.errors +
@@ -108,13 +109,15 @@ module Scfair
         metadata_general[:errors] +
         uns_optional[:errors] +
         schema_version_check[:errors] +
+        schema_reference_check[:errors] +
         uns_ensembl_check[:errors] +
         experimental_condition_check[:errors] +
         var_metadata_check[:errors] +
         var_index_check[:errors] +
         var_cross_field_check[:errors] +
         uns_ensembl_cross_field_check[:errors] +
-        organism_label_check[:errors]
+        organism_label_check[:errors] +
+        organism_clade_check[:errors]
       ).uniq
       warnings = (
         base_result.warnings +
@@ -144,7 +147,8 @@ module Scfair
         var_index_check[:valid_checks] +
         var_cross_field_check[:valid_checks] +
         uns_ensembl_cross_field_check[:valid_checks] +
-        organism_label_check[:valid_checks]
+        organism_label_check[:valid_checks] +
+        organism_clade_check[:valid_checks]
       )
       valid_checks = reconcile_schema_version_checks(valid_checks, errors, warnings, format)
 

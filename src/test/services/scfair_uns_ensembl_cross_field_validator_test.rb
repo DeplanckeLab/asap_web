@@ -68,4 +68,29 @@ class ScfairUnsEnsemblCrossFieldValidatorTest < TestBaseWithoutFixtures
 
     assert result[:errors].any? { |entry| entry[:field] == 'cross-field.uns_ensembl.assembly' }
   end
+
+  # schema.md: a species only on the new Ensembl platform declares a genebuild date and an assembly
+  # accession, which ASAP reference assemblies (numbered releases, Ensembl names) cannot match.
+  test 'skips both checks for a genebuild date and an assembly accession' do
+    lookup = LookupStub.new(
+      remote_available: true,
+      assemblies: [AssemblyStub.new(name: 'GRCh38.p14', first_ensembl_release: 110, latest_ensembl_release: 115)]
+    )
+    result = Scfair::UnsEnsemblCrossFieldValidator.new(
+      field_values: {
+        'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+        'uns/ensembl_release' => ['2023_03'],
+        'uns/ensembl_assembly' => ['GCA_000001405.29']
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    assert_empty result[:errors]
+    %w[release assembly].each do |name|
+      check = result[:valid_checks].find { |entry| entry[:field] == "cross-field.uns_ensembl.#{name}" }
+      assert_equal 'skipped', check[:status]
+      assert_match(/genebuild date/, check[:message])
+    end
+  end
 end

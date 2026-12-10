@@ -5,14 +5,23 @@ module Scfair
     ID_FORBIDDEN_CHARS = /[\s\/",]/.freeze
     PROTOSPACER_SEQUENCE = /\A[ACGT]+\z/.freeze
     PAM_VALUE = /\A3' [ABCDGHKMNRSTVWY]+\z/.freeze
-    DERIVED_REGION = /\A[^:]+:\d+-\d+\([+-]\)\z/.freeze
+    # schema_perturb.md derived_genomic_regions: "SEQUENCE_ID:START-END(STRAND)", START and END unsigned
+    # integers without leading zeros, START >= 1 and END > START (1-based, fully closed). SEQUENCE_ID is a
+    # FASTA sequence name (no ':' and no whitespace); ASAP has no per-assembly sequence list to check it against.
+    DERIVED_REGION = /\A[^:\s]+:([1-9]\d*)-([1-9]\d*)\([+-]\)\z/.freeze
+    # schema_perturb.md intended_features keys: "Version numbers MUST be removed from the gene_id if it is
+    # prefixed with "ENS"".
+    VERSIONED_ENSEMBL_ID = /\AENS[A-Z0-9]*\d+\.\d+\z/.freeze
     NA_VALUE = 'na'
     GENETIC_TYPE = 'genetic'
+    CONTROL_VALUE = 'control'
+    INTENDED_FEATURES_KEY = 'intended_features'
     EXAMPLE_LIMIT = 3
 
-    def initialize(field_values:, format:)
+    def initialize(field_values:, format:, lookup: nil)
       @field_values = field_values || {}
       @format = format.to_s
+      @lookup = lookup
       @rules = Rules.perturb_extension_rules
       @parser = PerturbStructureParser.new(field_values: @field_values, format: @format)
       @structure = @parser.parse
@@ -34,7 +43,6 @@ module Scfair
       valid_checks = []
 
       validate_presence(errors, valid_checks)
-      validate_organism(errors)
       validate_genetic_perturbation_id(errors, valid_checks)
       validate_genetic_perturbation_strategy(errors, valid_checks)
       validate_uns_structure(errors, valid_checks)
@@ -96,18 +104,6 @@ module Scfair
         field: 'extension.perturb.presence',
         status: presence_failed ? 'failed' : 'passed',
         message: presence_failed ? 'Perturbation presence checks failed' : 'Perturbation presence checks passed'
-      }
-    end
-
-    def validate_organism(errors)
-      organism = Array(@field_values[PerturbAssayHelper.organism_key(@format)]).first.to_s.strip
-      return if organism.blank?
-
-      return if @rules[:allowed_organisms].include?(organism)
-
-      errors << {
-        field: 'extension.perturb.organism',
-        message: "organism_ontology_term_id must be one of #{@rules[:allowed_organisms].join(', ')} for perturbation datasets (found #{organism})"
       }
     end
 
@@ -230,6 +226,7 @@ module Scfair
 
       no_perturbations = @rules[:strategy_no_perturbations]
       rows = perturbation_rows('genetic_perturbation_strategy')
+      strategy_issues += all_control_strategy_issues(errors, rows, id_values, strategy_values)
       if rows
         strategy_issues += per_cell_no_perturbation_issues(errors, rows, no_perturbations)
         valid_checks << strategy_check(strategy_issues)
@@ -255,6 +252,46 @@ module Scfair
       end
 
       valid_checks << strategy_check(strategy_issues)
+    end
+
+    # schema_perturb.md genetic_perturbation_strategy: "If every perturbation referenced in the corresponding
+    # value of obs['genetic_perturbation_id'] has the role "control" ..., then the value MUST be "control"."
+    # Per cell from the extract tuples; without them, a dataset-level consequence: an id value whose
+    # perturbations are all controls requires some observation with strategy "control". Returns the number
+    # of errors added.
+    def all_control_strategy_issues(errors, rows, id_values, strategy_values)
+      if rows
+        offending = rows.select do |row|
+          all_control_perturbations?(row['genetic_perturbation_id']) && row['genetic_perturbation_strategy'] != CONTROL_VALUE
+        end
+        return 0 if offending.empty?
+
+        found = offending.map { |row| "#{row['genetic_perturbation_id']} (#{row['genetic_perturbation_strategy'].inspect})" }
+                         .uniq.first(EXAMPLE_LIMIT).join(', ')
+        errors << {
+          field: 'extension.perturb.strategy',
+          message: "genetic_perturbation_strategy must be \"#{CONTROL_VALUE}\" for observations whose perturbations all have " \
+                   "role \"#{CONTROL_VALUE}\" (found: #{found})"
+        }
+        return 1
+      end
+
+      all_control_ids = id_values.uniq.select { |value| all_control_perturbations?(value) }
+      return 0 if all_control_ids.empty? || strategy_values.include?(CONTROL_VALUE)
+
+      errors << {
+        field: 'extension.perturb.strategy',
+        message: "genetic_perturbation_strategy must be \"#{CONTROL_VALUE}\" for observations whose perturbations all have " \
+                 "role \"#{CONTROL_VALUE}\", but no observation has it (control-only ids: #{all_control_ids.first(EXAMPLE_LIMIT).join(', ')})"
+      }
+      1
+    end
+
+    def all_control_perturbations?(value)
+      return false if value.blank? || value == NA_VALUE
+
+      ids = split_ids(value)
+      ids.any? && ids.all? { |id| entry_scalar(id, 'role').first.to_s == CONTROL_VALUE }
     end
 
     def strategy_check(issue_count)
@@ -366,6 +403,7 @@ module Scfair
 
         validate_entry_values(errors, id, entry)
       end
+      validate_intended_features(errors)
 
       structure_issues = errors.length - before
       valid_checks << {
@@ -415,13 +453,30 @@ module Scfair
       return if regions.empty?
 
       regions.each do |region|
-        next if region.match?(DERIVED_REGION)
+        match = region.match(DERIVED_REGION)
+        unless match
+          errors << {
+            field: 'extension.perturb.uns',
+            message: "genetic_perturbations[#{id}]/derived_genomic_regions contains invalid region format: #{region} " \
+                     '(expected SEQUENCE_ID:START-END(STRAND), START and END without leading zeros, START >= 1)'
+          }
+          next
+        end
+        next if match[2].to_i > match[1].to_i
 
         errors << {
           field: 'extension.perturb.uns',
-          message: "genetic_perturbations[#{id}]/derived_genomic_regions contains invalid region format: #{region}"
+          message: "genetic_perturbations[#{id}]/derived_genomic_regions: END must be greater than START in #{region}"
         }
       end
+
+      duplicates = regions.tally.select { |_region, count| count > 1 }.keys
+      return if duplicates.empty?
+
+      errors << {
+        field: 'extension.perturb.uns',
+        message: "genetic_perturbations[#{id}]/derived_genomic_regions must hold unique regions (repeated: #{duplicates.first(EXAMPLE_LIMIT).join(', ')})"
+      }
     end
 
     def validate_derived_features(errors, id, entry)
@@ -444,6 +499,72 @@ module Scfair
           message: "genetic_perturbations[#{id}]/derived_features contains blank feature_id key"
         }
       end
+    end
+
+    # schema_perturb.md intended_features: an OPTIONAL dict feature_id => gene name, where feature_id is
+    # the gene_id of the declared Ensembl annotation (version removed for "ENS" identifiers) and the value is
+    # its gene_name, or the feature_id when the gene has none. The annotation lookup needs ASAP reference
+    # genes for the organism and an integer ensembl_release; otherwise only the format is checked.
+    def validate_intended_features(errors)
+      features = []
+      @structure[:perturbation_ids].each do |id|
+        entry = @structure[:entries][id]
+        if entry[:scalar_keys].include?(INTENDED_FEATURES_KEY)
+          errors << {
+            field: 'extension.perturb.uns',
+            message: "genetic_perturbations[#{id}]/#{INTENDED_FEATURES_KEY} must be a dict of feature_id => gene name"
+          }
+        end
+
+        Array(entry[:intended_feature_ids]).each do |feature_id|
+          value = Array(entry.dig(:intended_feature_values, feature_id)).first.to_s.strip
+          label = "genetic_perturbations[#{id}]/#{INTENDED_FEATURES_KEY}[#{feature_id}]"
+          if feature_id.match?(VERSIONED_ENSEMBL_ID)
+            errors << { field: 'extension.perturb.uns', message: "#{label}: the version must be removed from Ensembl gene_id #{feature_id}" }
+          elsif value.blank?
+            errors << { field: 'extension.perturb.uns', message: "#{label} must be the gene_name of #{feature_id}, or #{feature_id} itself" }
+          else
+            features << [label, feature_id, value]
+          end
+        end
+      end
+
+      validate_intended_features_against_annotation(errors, features) if features.any?
+    end
+
+    def validate_intended_features_against_annotation(errors, features)
+      organism = Array(@field_values[PerturbAssayHelper.organism_key(@format)]).first.to_s.strip
+      tax_id = organism[/\ANCBITaxon:(\d+)\z/, 1]
+      release_raw = Array(@field_values[Rules.field_path(@format, :uns, 'ensembl_release')]).first.to_s.strip
+      return if tax_id.nil? || !release_raw.match?(/\A\d+\z/) || release_raw.to_i <= 0
+
+      release = release_raw.to_i
+      lookup = @lookup || EnsemblReferenceLookup.new
+      remote_organism = lookup.remote_organism_for_tax_id(tax_id.to_i)
+      return unless remote_organism
+
+      gene_ids = features.map { |_label, feature_id, _value| feature_id }.uniq
+      statuses = lookup.gene_statuses_at_release(organism_id: remote_organism.id, release: release, ensembl_ids: gene_ids)
+      return if statuses.values.include?(:unavailable)
+
+      lookup.preload_release_gene_names(feature_reference: organism, release: release, ensembl_ids: gene_ids)
+      issues = []
+      features.each do |label, feature_id, value|
+        case statuses[lookup.normalize_ensembl_id(feature_id)] || :not_found
+        when :not_found
+          issues << "#{label}: #{feature_id} is not a gene of #{organism} in ASAP reference genes"
+        when :too_new, :deprecated
+          issues << "#{label}: #{feature_id} is not in Ensembl release #{release}"
+        else
+          expected = lookup.expected_feature_name(feature_reference: organism, index_id: feature_id, biotype: 'gene', release: release)
+          next if expected.blank? || value == expected
+
+          issues << "#{label} must be the gene_name #{expected.inspect} (found #{value.inspect})"
+        end
+      end
+
+      issues.first(EXAMPLE_LIMIT).each { |message| errors << { field: 'extension.perturb.uns', message: message } }
+      append_more(errors, 'extension.perturb.uns', issues.size, 'intended feature')
     end
 
     def valid_perturbation_id?(id)

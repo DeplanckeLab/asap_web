@@ -79,18 +79,20 @@ module DoubletV8StdMethods
       "min_nber_items" => 0,
       "default" => nil
     },
-    "variable_features_dataset" => {
-      "label" => "Variable features metadata",
-      "description" => "Optional HVG metadata passed to --features (defaults to internal variable gene selection).",
+    # Doublets form only between cells captured together, so the tools are run on each sample (capture lane)
+    # separately. The scripts require it from 100,000 cells (doublet.scoring.v8.R / .py LARGE_DATASET_MIN_CELLS) and
+    # stop with an error naming this field when it is missing; the form cannot make a field required above a size.
+    "sample_meta" => {
+      "label" => "Sample (capture lane)",
+      "description" => "Cell metadata naming the sample or 10x lane of each cell: doublets are scored in each sample " \
+                       "separately. Optional below 100,000 cells, required from 100,000 cells.",
       "widget" => "input_data",
-      "valid_types" => [["dataset"], ["row_mdata"], ["discrete_mdata", "numeric_mdata"]],
-      "dataset_field" => "output_dataset",
+      "valid_types" => [["dataset"], ["mdata", "col_mdata"], ["discrete_mdata"]],
+      "source_steps" => %w[parsing import_metadata cell_filtering],
       "constraints" => { "in_loom" => ["input_matrix"] },
-      "requires" => ["input_matrix"],
-      "source_steps" => %w[import_metadata hvg],
       "req_data_structure" => "array",
-      "min_nber_items" => 0,
       "max_nber_items" => 1,
+      "min_nber_items" => 0,
       "default" => nil
     }
   }.freeze
@@ -149,7 +151,7 @@ module DoubletV8StdMethods
   SCRUBLET_ATTRS_JSON = {
     "expected_doublet_rate" => {
       "label" => "Expected doublet rate",
-      "description" => "Expected doublet rate passed to scrublet (expected_doublet_rate).",
+      "description" => "Expected doublet rate passed to scrublet (expected_doublet_rate). Leave empty to use the 10x auto-formula.",
       "widget" => "textfield",
       "type" => "float",
       "default" => "",
@@ -296,7 +298,7 @@ module DoubletV8StdMethods
     end
 
     def attr_layout_json_for(backend)
-      input_attrs = %w[input_matrix variable_features_dataset]
+      input_attrs = %w[input_matrix sample_meta]
       input_attrs << "clustering_meta" if backend == :doublet_finder
 
       param_attrs = case backend
@@ -336,8 +338,8 @@ module DoubletV8StdMethods
         { "opt" => "-f", "param_key" => "input_matrix_filename" },
         { "opt" => "--input_meta", "param_key" => "input_matrix_dataset" },
         {
-          "opt" => "--features",
-          "param_key" => "variable_features_dataset",
+          "opt" => "--sample_meta",
+          "param_key" => "sample_meta_dataset",
           "omit_when_null" => true
         },
         {
@@ -377,7 +379,8 @@ module DoubletV8StdMethods
           "program" => "python doublet.scoring.v8.py",
           "opts" => base_opts + [
             { "opt" => "--method", "value" => "scrublet" },
-            { "opt" => "--expected_doublet_rate", "param_key" => "expected_doublet_rate", "omit_when_null" => true },
+            # doublet.scoring.v8.py takes --doublet_rate (scrublet's expected_doublet_rate)
+            { "opt" => "--doublet_rate", "param_key" => "expected_doublet_rate", "omit_when_null" => true },
             { "opt" => "--random_state", "param_key" => "random_state" }
           ],
           "predict_params" => %w[nber_cols nber_rows std_method_name]

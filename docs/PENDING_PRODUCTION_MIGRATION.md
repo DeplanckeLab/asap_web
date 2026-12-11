@@ -197,23 +197,69 @@ together with their terms.
 
 ---
 
-## Step 13 -- Build asap_run v8.12 (on dev, first)
+## Step 13 -- Rebuild asap_run v8.11 (on dev, first)
 
-asap_run v8.12 installs zarr-python 3 outside site-packages, in `/opt/zarr3`
-(`ASAP_ZARR_PATH`). The scFAIR extractor (`lib/scfair/scfair_loom_h5ad_extract_parser.py`)
-needs it to read AnnData-Zarr stores (`.zarr.zip` uploads and file checks), and
-preparsing/parsing of `.zarr.zip` uploads need v8.12 or later.
+asap_run v8.11 is rebuilt from the updated `Dockerfile.v8.11` (asap_run commits of
+11 December 2026). The image now holds:
+
+- zarr-python 3 outside site-packages, in `/opt/zarr3` (`ASAP_ZARR_PATH`). The scFAIR
+  extractor (`lib/scfair/scfair_loom_h5ad_extract_parser.py`) needs it to read
+  AnnData-Zarr stores (`.zarr.zip` uploads and file checks), and so do
+  preparsing/parsing of `.zarr.zip` uploads.
+- openTSNE 1.0.4, for t-SNE from 100,000 cells.
+- The scripts that run the v8 single-cell methods on up to about 1 million cells
+  (tested on 1,074,610 cells x 30,000 genes).
 
 From the repository root, on the dev server:
 
 ```bash
-./build_asap_run.sh 8.12
+./build_asap_run.sh 8.11
 ```
 
-It builds `fabdavid/asap_run:v8.12` from `Dockerfile.v8.12` in `ASAP_RUN_DIR`
+It builds `fabdavid/asap_run:v8.11` from `Dockerfile.v8.11` in `ASAP_RUN_DIR`
 (default `/srv/asap_run_new`), pushes that tag, registers the DockerBuild in the
 development database and pins dev to it. It never touches production nor the
-`:v8` / `:latest` tags. Test on dev, then promote it with step 15.
+`:v8` / `:latest` tags. The tag already exists: the script asks before overwriting
+it and before replacing its DockerBuild row (`FORCE=1` skips both questions). Dev and
+production share the Docker daemon, so if production already runs `v8.11`, it uses
+the rebuilt image as soon as the build ends, before any test on dev.
+
+The doublet and H5AD export scripts are mounted from the `ASAP_RUN_DIR` checkout over
+the image's copies (`Basic.asap_run_script_overlay_mount_args`): they change as soon
+as that checkout is pulled.
+
+Then, still on dev, refresh the method definitions and open the methods that now
+scale to datasets of 100,000 cells or more:
+
+```bash
+docker-compose exec website bin/rake reference_data:hvg_v8_std_methods
+docker-compose exec website bin/rake reference_data:clustering_v8_std_methods
+docker-compose exec website bin/rake reference_data:tsne_umap_v8_std_methods
+docker-compose exec website bin/rake reference_data:seurat_tsne_umap_v8_std_methods
+docker-compose exec website bin/rake reference_data:doublet_v8_std_methods
+docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
+```
+
+- `hvg`: the Seurat vst options Loess span and Clip max now reach Seurat (Clip max
+  defaults to `auto`, Seurat's own default); dispersion no longer shows the cutoffs,
+  which it ignores, and mvp no longer shows the number of bins.
+- `clustering`: the Seurat methods no longer offer the Pearson metric, which Annoy
+  does not have.
+- `tsne_umap` / `seurat_tsne_umap`: t-SNE allows at most 3 dimensions, and 2 from
+  100,000 cells (FFT t-SNE).
+- `doublet`: new optional field "Sample (capture lane)" (`--sample_meta`), required by
+  the scripts from 100,000 cells; the "Variable features metadata" field is gone (no
+  script ever accepted `--features`); scrublet's expected doublet rate is now passed
+  as `--doublet_rate`, the option the script reads.
+- `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
+  timings in `lib/large_dataset_ok_v8_flags.rb`). DESeq2, CCA/RPCA integration, the
+  R-based gene filtering methods and module scores stay closed above 100,000 cells.
+  The task prints `missing:` for a step or method it does not find: check that list.
+
+Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier
+runs (more genes at FDR < 0.05); fold-changes and averages are unchanged.
+
+Test on dev, then promote it with step 15.
 
 ---
 
@@ -240,9 +286,9 @@ Migrations from 20261205120000 on:
 
 ---
 
-## Step 15 -- Promote asap_run v8.12 and the reference data to production
+## Step 15 -- Promote asap_run v8.11 and the reference data to production
 
-Once v8.12 is tested on dev, from the production instance:
+Once v8.11 is tested on dev, from the production instance:
 
 ```bash
 docker-compose exec -e RAILS_ENV=production -e DEV_POSTGRES_DB=asap2_development website \
@@ -258,8 +304,8 @@ It copies Step, StdMethod, Version, DockerImage, DockerBuild, NewsItem,
 CellOntology, OntologyTermType, UploadType, ProjectType, ComplianceSchema,
 Status, ToolType and Tool from development, then runs
 `external_catalog:sync_from_dev` (skip with `SKIP_EXTERNAL_CATALOG=1`).
-`DockerImage.runtime_tag` carries dev's v8.12 pin, and the production compose
-`asap_run` is rebuilt from `Dockerfile.v8.12` when the pin changes (skip with
+`DockerImage.runtime_tag` carries dev's v8.11 pin, and the production compose
+`asap_run` is rebuilt from `Dockerfile.v8.11` when the pin changes (skip with
 `SKIP_COMPOSE=1`). CellOntology rows are matched by id and production-only rows
 are deleted with their terms, so the ontologies created by migration
 20261205120000 end up with dev's ids; step 16 loads their terms.

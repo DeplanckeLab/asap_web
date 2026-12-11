@@ -2747,7 +2747,8 @@ class ProjectsController < ApplicationController
       input_score_meta: ctx[:input_score_meta],
       output_call_meta: ctx[:output_call_meta],
       method: method_name,
-      output_dir: ctx[:filter_output_dir]
+      output_dir: ctx[:filter_output_dir],
+      sample_meta: ctx[:sample_meta]
     }
     if method_name == "threshold"
       filter_params[:threshold] = params.dig(:filter, :threshold)
@@ -9794,7 +9795,7 @@ class ProjectsController < ApplicationController
 
     raw_cols = biggest_annot.nber_cols.to_i
     unless Basic.method_allowed_for_large_dataset?(std_method, raw_cols)
-      msg = Basic.large_dataset_block_message(raw_cols)
+      msg = Basic.large_dataset_block_message(raw_cols, std_method.label.presence || std_method.name)
       render json: empty_payload.merge(
         error: msg,
         prevent_submit: true,
@@ -18136,13 +18137,18 @@ class ProjectsController < ApplicationController
       # Large selected input matrices: only steps/methods with large_dataset_ok may run.
       form_nber_cols = analysis_selected_matrix_nber_cols
       if Basic.large_dataset?(form_nber_cols)
+        blocked_any = false
         @std_methods.each do |std_method|
           next if Basic.method_allowed_for_large_dataset?(std_method, form_nber_cols)
 
           @h_unavailable_methods[std_method.id] = true
+          blocked_any = true
         end
-        @large_dataset_method_notice = Basic.large_dataset_block_message(form_nber_cols)
-        @de_large_dataset_method_notice = @large_dataset_method_notice if @step.name.to_s == 'de'
+        # Shown only when the size greys out at least one method of this step.
+        if blocked_any
+          @large_dataset_method_notice = Basic.large_dataset_block_message(form_nber_cols)
+          @de_large_dataset_method_notice = @large_dataset_method_notice if @step.name.to_s == 'de'
+        end
       end
       
       # Create a new Req object for the form

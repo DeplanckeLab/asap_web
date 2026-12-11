@@ -90,15 +90,39 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     assert_match(/370115/, msg)
     assert_match(/selected input/i, msg)
     assert_match(/cell filtering/i, msg)
-    assert_match(/Approximate t-test/i, msg)
-    assert_match(/UMAP \[Seurat\]/, msg)
+    assert_match(/\ASome methods of this step/, msg)
   end
 
-  test 'Seurat UMAP and t_test_approx are the methods flagged large_dataset_ok' do
-    assert_equal [
-      { step_name: 'de', method_name: 't_test_approx' },
-      { step_name: 'umap', method_name: 'seurat' }
-    ], LargeDatasetOkV8Flags::STD_METHOD_SPECS
+  test 'large_dataset_block_message names the blocked method when given' do
+    ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
+    msg = Basic.large_dataset_block_message(370_115, 'DESeq2')
+    assert_match(/\ADESeq2 is not available/, msg)
+    assert_match(/370115/, msg)
+  end
+
+  test 'large_dataset_ok flags cover the methods tested at 1M cells and leave DESeq2, CCA and RPCA out' do
+    specs = LargeDatasetOkV8Flags::STD_METHOD_SPECS
+    [
+      %w[de t_test_approx], %w[de wilcoxon], %w[umap seurat], %w[tsne scanpy], %w[normalization seurat_sct],
+      %w[clustering seurat_leiden], %w[pca_sc seurat], %w[doublet_calling scrublet], %w[integration harmony]
+    ].each do |step_name, method_name|
+      assert_includes specs, { step_name: step_name, method_name: method_name }
+    end
+    names = specs.map { |s| s[:method_name] }
+    %w[deseq2 cca rpca].each { |m| assert_not_includes names, m }
+    assert_equal specs.uniq.size, specs.size
+  end
+
+  test 'large_dataset_ok command specs match ScaleData and FilterRows commands only' do
+    scaling, filtering = LargeDatasetOkV8Flags::COMMAND_SPECS
+    assert LargeDatasetOkV8Flags.send(:command_matches?, { 'program' => 'Rscript --vanilla scaling.v8.R' }, scaling)
+    assert LargeDatasetOkV8Flags.send(:command_matches?, { 'program' => 'python3 scaling.v8.py' }, scaling)
+    assert_not LargeDatasetOkV8Flags.send(:command_matches?, { 'program' => 'Rscript scaling.bulk.v8.R' }, scaling)
+    rows = { 'program' => 'python3 /srv/filter.v8.py', 'opts' => [{ 'opt' => '-T', 'value' => 'FilterRows' }] }
+    cols = { 'program' => 'python3 /srv/filter.v8.py', 'opts' => [{ 'opt' => '-T', 'value' => 'FilterCols' }] }
+    assert LargeDatasetOkV8Flags.send(:command_matches?, rows, filtering)
+    assert_not LargeDatasetOkV8Flags.send(:command_matches?, cols, filtering)
+    assert_not LargeDatasetOkV8Flags.send(:command_matches?, { 'program' => 'Rscript filtering.R' }, filtering)
   end
 
   test 'large_dataset_analysis_notice refers to current uploaded dataset' do

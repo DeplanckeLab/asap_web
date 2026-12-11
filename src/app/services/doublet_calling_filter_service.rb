@@ -10,8 +10,10 @@ class DoubletCallingFilterService
 
   class FilterError < StandardError; end
 
+  # sample_meta: the sample column the scores were computed with (scoring output.json parameters.sample_loom_path);
+  # top_pct, valley and auto are then applied in each sample.
   def self.run!(loom_path:, input_score_meta:, output_call_meta:, method:, output_dir: nil,
-                threshold: nil, n_doublets: nil, doublet_rate: nil)
+                threshold: nil, n_doublets: nil, doublet_rate: nil, sample_meta: nil)
     loom_path = loom_path.to_s
     raise FilterError, "LOOM file not found: #{loom_path}" unless File.file?(loom_path)
 
@@ -27,6 +29,7 @@ class DoubletCallingFilterService
     cmd += ["--threshold", threshold.to_s] if threshold.present? && threshold.to_s.strip != ""
     cmd += ["--n_doublets", n_doublets.to_s] if n_doublets.present? && n_doublets.to_s.strip != ""
     cmd += ["--doublet_rate", doublet_rate.to_s] if doublet_rate.present? && doublet_rate.to_s.strip != ""
+    cmd += ["--sample_meta", sample_meta.to_s] if sample_meta.present?
 
     stdout, stderr, status = Open3.capture3(*cmd)
     parsed = parse_stdout_json(stdout)
@@ -134,8 +137,11 @@ class DoubletCallingFilterService
     raise FilterError, "Could not resolve doublet score metadata path" if score_meta.blank?
     raise FilterError, "Could not resolve doublet call metadata path" if call_meta.blank?
 
+    h_params = h_res["parameters"].is_a?(Hash) ? h_res["parameters"] : {}
+
     {
       loom_path: loom_path,
+      sample_meta: h_params["sample_loom_path"].presence,
       loom_rel: loom_rel.to_s,
       input_score_meta: score_meta,
       output_call_meta: call_meta,

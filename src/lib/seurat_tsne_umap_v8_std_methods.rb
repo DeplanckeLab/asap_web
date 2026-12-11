@@ -34,6 +34,15 @@ module SeuratTsneUmapV8StdMethods
     }
   }.freeze
 
+  # t-SNE: Barnes-Hut (scikit-learn, Rtsne) supports at most 3 dimensions, and the FFT t-SNE asap_run uses from
+  # 100,000 cells (tsne.v8.py / tsne.v8.R TSNE_FFT_MIN_CELLS) at most 2. #input_matrix.nber_cols is the cell count.
+  TSNE_N_COMPONENTS_ATTR = {
+    "n_components" => N_COMPONENTS_ATTR["n_components"].merge(
+      "max_val" => 3,
+      "max_val_expression" => "3-min(1,floor(#input_matrix.nber_cols|max/100000))"
+    )
+  }.freeze
+
   SEED_USE_ATTR = {
     "seed_use" => {
       "label" => "Random seed",
@@ -55,7 +64,7 @@ module SeuratTsneUmapV8StdMethods
       link: '[<a href="https://satijalab.org/seurat/reference/runtsne">Reference</a>]',
       program: "Rscript --vanilla tsne.v8.R",
       output_meta: "/col_attrs/_tsne_\#{run_num}_\#{std_method_name}_\#{n_components}D",
-      attrs: NBER_PCS_ATTR.merge(N_COMPONENTS_ATTR).merge(SEED_USE_ATTR).merge(
+      attrs: NBER_PCS_ATTR.merge(TSNE_N_COMPONENTS_ATTR).merge(SEED_USE_ATTR).merge(
         "perplexity" => {
           "label" => "Perplexity",
           "description" => "t-SNE perplexity (RunTSNE).",

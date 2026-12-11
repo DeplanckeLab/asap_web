@@ -62,8 +62,7 @@ module ClusteringV8StdMethods
       "list" => [
         %w[Cosine cosine],
         %w[Euclidean euclidean],
-        %w[Manhattan manhattan],
-        %w[Pearson pearson]
+        %w[Manhattan manhattan]
       ]
     },
     "resolution" => {

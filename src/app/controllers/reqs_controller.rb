@@ -100,7 +100,7 @@ class ReqsController < ApplicationController
       nber_cols = Basic.input_matrix_nber_cols_from_attrs_or_payload(h_attr_values)
       nber_cols = @project.nber_cols.to_i if nber_cols <= 0
       unless Basic.method_allowed_for_large_dataset?(@std_method, nber_cols)
-        msg = Basic.large_dataset_block_message(nber_cols)
+        msg = Basic.large_dataset_block_message(nber_cols, @std_method.label.presence || @std_method.name)
         respond_to do |format|
           format.html { redirect_to project_path(@project.key), alert: msg }
           format.json { render json: { error: msg }, status: :unprocessable_entity }

@@ -7651,12 +7651,13 @@ module Basic
       std_method_step(std_method)&.name.to_s == 'de'
     end
 
-    def large_dataset_block_message(nber_cols)
+    # method_label: the blocked method (run submission); nil for the step form, where some methods are greyed out.
+    def large_dataset_block_message(nber_cols, method_label = nil)
       n = large_dataset_min_cells
-      "ASAP cannot currently support full analysis of datasets with #{n} or more cells " \
-        "(selected input has #{nber_cols.to_i} cells), except visualization and scalable methods " \
-        "such as UMAP [Seurat] and Approximate t-test. Please upload a dataset with fewer cells, or reduce the " \
-        "number of cells with a proper selection at the cell filtering step."
+      what = method_label.present? ? "#{method_label} is" : "Some methods of this step are"
+      "#{what} not available for datasets of #{n} cells or more (the selected input has #{nber_cols.to_i} cells): " \
+        "not tested at this size, or needing too much memory. Choose another method, or reduce the number of " \
+        "cells with a selection at the cell filtering step."
     end
 
     def de_large_dataset_method_block_message(nber_cols)
@@ -7666,10 +7667,10 @@ module Basic
     # Analysis-view banner (no form input selected yet).
     def large_dataset_analysis_notice(nber_cols)
       n = large_dataset_min_cells
-      "ASAP cannot currently support full analysis of datasets with #{n} or more cells " \
-        "(the current uploaded dataset has #{nber_cols.to_i} cells), except visualization and " \
-        "scalable methods such as UMAP [Seurat] and Approximate t-test. Please upload a dataset with fewer cells, " \
-        "or reduce the number of cells with a proper selection at the cell filtering step."
+      "The current uploaded dataset has #{nber_cols.to_i} cells. From #{n} cells, ASAP offers only the methods " \
+        "tested at this size (up to about 1 million cells): DESeq2, CCA and RPCA integration, and a few others are " \
+        "unavailable, and doublet detection needs the cell metadata naming the sample of each cell. To use the other " \
+        "methods, reduce the number of cells with a selection at the cell filtering step."
     end
 
     # Cell count used when filtering form dataset pickers (matrices / cell metadata).

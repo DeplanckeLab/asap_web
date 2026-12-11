@@ -76,10 +76,8 @@ namespace :cla do
                    chosen && Basic.cell_ontology_taxon_distance(chosen, project_tax_id)
                  end
 
-      all_matches = CellOntologyTerm.original.with_active_cell_ontology
-        .where("cell_ontology_terms.identifier IN (?) OR cell_ontology_terms.name IN (?)", [cat], [cat])
-        .includes(:cell_ontology)
-        .order(:id)
+      # The candidates h_cell_ontology_terms_by_cat_label chose from (non-cell ontologies such as ChEBI excluded).
+      all_matches = Basic.cell_ontology_terms_matching_cat_labels([cat])
         .to_a
         .select { |term| Basic.cell_ontology_term_applicable_to_tax_id?(term, project_tax_id) }
 

@@ -8,6 +8,9 @@ module Basic
   ASAP_AUTO_CLA_SOURCE_ID = 3
   # Manual annotations submitted from the visualization annotation popup.
   MANUAL_CLA_SOURCE_ID = 1
+  # Ontologies loaded in ASAP whose terms are not cell annotations: a metadata category is never matched to their
+  # names or IDs (h_cell_ontology_terms_by_cat_label), so a category "glucose" does not become CHEBI:17234.
+  CAT_LABEL_EXCLUDED_ONTOLOGY_TAGS = %w[CHEBI].freeze
   # v2: Gene index comes from the stable_id column, or from an Accession / gene name held by a single loom row;
   # v1 files (first row per Accession) are rebuilt.
   DE_OUTPUT_TXT_LAYOUT_IDENTITY = 'gene_identity_from_matrix_v2'
@@ -5904,18 +5907,26 @@ module Basic
       pool.sort_by(&:id)
     end
 
+    # Original terms whose identifier or name equals one of labels (metadata category labels), in active
+    # ontologies, outside CAT_LABEL_EXCLUDED_ONTOLOGY_TAGS; ordered by id.
+    def cell_ontology_terms_matching_cat_labels(labels)
+      ::CellOntologyTerm.original.with_active_cell_ontology
+        .where("cell_ontology_terms.identifier IN (?) OR cell_ontology_terms.name IN (?)", labels, labels)
+        .where("cell_ontologies.tag IS NULL OR cell_ontologies.tag NOT IN (?)", CAT_LABEL_EXCLUDED_ONTOLOGY_TAGS)
+        .includes(:cell_ontology)
+        .order(:id)
+    end
+
     # Map metadata category labels to original Cell Ontology terms (one query per distinct label set).
     # Prefer identifier match over name; lowest id wins when several rows share the same identifier or name.
-    # Skips obsolete terms and terms in obsolete ontologies (see CellOntologyTerm.with_active_cell_ontology).
+    # Skips obsolete terms, terms in obsolete ontologies (see CellOntologyTerm.with_active_cell_ontology) and
+    # terms of non-cell ontologies (CAT_LABEL_EXCLUDED_ONTOLOGY_TAGS).
     # When organism_tax_id is present: filter by applicability, then exact taxon > closest clade > universal ontology.
     def h_cell_ontology_terms_by_cat_label(labels, organism_tax_id = nil)
       labels = labels.map(&:to_s).uniq.reject(&:empty?)
       return {} if labels.empty?
 
-      terms = ::CellOntologyTerm.original.with_active_cell_ontology
-        .where("cell_ontology_terms.identifier IN (?) OR cell_ontology_terms.name IN (?)", labels, labels)
-        .includes(:cell_ontology)
-        .order(:id)
+      terms = cell_ontology_terms_matching_cat_labels(labels)
       if organism_tax_id.present?
         terms = terms.select { |term| cell_ontology_term_applicable_to_tax_id?(term, organism_tax_id) }
         terms = pick_terms_by_taxonomy_priority(terms, organism_tax_id)

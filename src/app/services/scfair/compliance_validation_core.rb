@@ -6,7 +6,7 @@ module Scfair
     include ComplianceReportEnrichment
 
     def self.call(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil,
-                  gene_policy: nil)
+                  gene_policy: nil, fragments_path: nil)
       new(
         file_path: file_path,
         schema_id: schema_id,
@@ -14,14 +14,16 @@ module Scfair
         progress_cb: progress_cb,
         project_compliance: project_compliance,
         remote_db: remote_db,
-        gene_policy: gene_policy
+        gene_policy: gene_policy,
+        fragments_path: fragments_path
       ).call
     end
 
     # gene_policy (Scfair::GenePolicy): set for a project loom whose genes the scFAIR H5AD export reduces to one row
     # per Ensembl ID; the loom's repeated and unknown gene IDs then pass, with a note.
+    # fragments_path: the ATAC fragments file given to a standalone file check (a project reads its own).
     def initialize(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil,
-                   gene_policy: nil)
+                   gene_policy: nil, fragments_path: nil)
       @file_path = file_path
       @schema_id = schema_id
       @logger = logger
@@ -29,6 +31,7 @@ module Scfair
       @project_compliance = project_compliance
       @remote_db = remote_db.presence
       @gene_policy = gene_policy.presence
+      @fragments_path = fragments_path.presence
     end
 
     def validate
@@ -71,13 +74,16 @@ module Scfair
       cross_field = CrossFieldConstraintEvaluator.new(field_values: field_values, format: format).call
       obs_label_pairs = ObsLabelPairConstraintEvaluator.new(field_values: field_values, format: format).call
       organism_specific = OrganismSpecificConstraintEvaluator.new(field_values: field_values, format: format).call
+      # Reading a fragments file of several GB takes minutes (about 1.3 million rows per second).
+      tick('fragments', 'Checking the fragments file', 80, format: format) if @fragments_path && !@project_compliance
       extensions = SchemaExtensionValidator.new(
         field_values: field_values,
         format: format,
         project_compliance: @project_compliance,
         fragment_assets_dir: fragment_assets_dir_for_validation,
         dataset_path: @file_path,
-        lookup: ensembl_lookup
+        lookup: ensembl_lookup,
+        fragments_path: @project_compliance ? nil : @fragments_path
       ).call
       metadata_general = MetadataGeneralValidator.new(field_values: field_values, format: format).call
       uns_optional = UnsOptionalKeysValidator.new(field_values: field_values, format: format).call

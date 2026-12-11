@@ -4,8 +4,10 @@ module Scfair
   class SchemaExtensionValidator
     # dataset_path: the validated file, whose obs index the fragments barcodes must cover; lookup: the Ensembl
     # reference lookup (sequence lists); fragments_runner: Scfair::FragmentsCheckRunner (stubbed in tests).
+    # fragments_path: the fragments file given to a single-file check (optional there; a project reads its own
+    # from fragment_assets_dir).
     def initialize(field_values:, format:, project_compliance: false, fragment_assets_dir: nil, dataset_path: nil,
-                   lookup: nil, fragments_runner: nil)
+                   lookup: nil, fragments_runner: nil, fragments_path: nil)
       @field_values = field_values || {}
       @format = format
       @project_compliance = project_compliance
@@ -13,6 +15,7 @@ module Scfair
       @dataset_path = dataset_path
       @lookup = lookup
       @fragments_runner = fragments_runner
+      @fragments_path = fragments_path.to_s.presence
       @resolver = OntologyLineageResolver.new
     end
 
@@ -60,6 +63,10 @@ module Scfair
       result = { errors: [], warnings: [], valid_checks: [] }
       unless atac_enabled?
         result[:valid_checks] << { field: 'extension.atac', status: 'skipped', message: 'No ATAC extension detected' }
+        if standalone_fragments_given?
+          result[:valid_checks] << { field: 'extension.atac.fragments', status: 'skipped',
+                                     message: Rules.atac_message(:fragments_not_atac_file_check) }
+        end
         return result
       end
 
@@ -117,9 +124,9 @@ module Scfair
       end
     end
 
-    # The fragments file is REQUIRED: an error when a project has none. A single-file check cannot receive
-    # it, so there its absence is a warning. Its content is checked (FragmentsFileValidator); its tabix index
-    # SHOULD be submitted (a warning).
+    # The fragments file is REQUIRED: an error when a project has none. A single-file check takes it as an
+    # optional input; without it, its absence is a warning. Its content is checked (FragmentsFileValidator); its
+    # tabix index SHOULD be submitted (a warning in a project; a single-file check takes no index).
     def validate_atac_fragments(result)
       field = 'extension.atac.fragments'
       unless fragments_file_present?
@@ -133,8 +140,19 @@ module Scfair
         return
       end
 
+      unless @project_compliance
+        result[:valid_checks] << { field: field, status: 'passed', message: Rules.atac_message(:fragments_passed_file_check) }
+        validate_atac_fragments_content(result, @fragments_path)
+        result[:valid_checks] << { field: 'extension.atac.tabix', status: 'skipped',
+                                   message: Rules.atac_message(:tabix_not_checked_file_check) }
+        return
+      end
+
       result[:valid_checks] << { field: field, status: 'passed', message: Rules.atac_message(:fragments_passed) }
-      validate_atac_fragments_content(result)
+      validate_atac_fragments_content(
+        result,
+        File.join(@fragment_assets_dir.to_s, DnaAccessibilityFinalizeService.default_filename_for('dna_accessibility'))
+      )
       return if fragment_asset_present?('dna_accessibility_tbi')
 
       message = Rules.atac_message(:tabix_missing)
@@ -142,9 +160,9 @@ module Scfair
       result[:valid_checks] << { field: 'extension.atac.tabix', status: 'warning', message: message }
     end
 
-    def validate_atac_fragments_content(result)
+    def validate_atac_fragments_content(result, fragments_path)
       content = FragmentsFileValidator.new(
-        fragments_path: File.join(@fragment_assets_dir.to_s, DnaAccessibilityFinalizeService.default_filename_for('dna_accessibility')),
+        fragments_path: fragments_path,
         dataset_path: @dataset_path,
         field_values: @field_values,
         format: @format,
@@ -162,10 +180,17 @@ module Scfair
     end
 
     def fragments_file_present?
+      return standalone_fragments_given? unless @project_compliance
+
       fragment_asset_present?('dna_accessibility')
     end
 
-    # Fragments files are uploaded to a project; a single-file check has none.
+    # A single-file check given a fragments file (its content check reports a file it cannot read).
+    def standalone_fragments_given?
+      !@project_compliance && @fragments_path.present?
+    end
+
+    # Fragments files uploaded to a project.
     def fragment_asset_present?(upload_type_name)
       return false unless @project_compliance
 

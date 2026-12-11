@@ -2,7 +2,8 @@
 
 module Scfair
   # schema_atac.md "scATAC-seq Asset: Fragments File": checks the content of the fragments file uploaded to a project
-  # (dna_accessibility.tsv.bgz) from the summary FragmentsCheckRunner returns (lib/scfair/scfair_fragments_check.py
+  # (dna_accessibility.tsv.bgz), or given to a standalone file check (ComplianceFragmentsInput), from the summary
+  # FragmentsCheckRunner returns (lib/scfair/scfair_fragments_check.py
   # streams the file once in the asap_run container; Python because it also reads the dataset's obs index with h5py):
   # - extension.atac.fragments.format: bgzip-compressed (BGZF blocks, so that tabix can index it), five header-less
   #   tab-separated columns, the rows of each chromosome contiguous (chromosomes in any order) and sorted by start,

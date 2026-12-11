@@ -5,6 +5,9 @@ class IsolatedComplianceValidationJob < ApplicationJob
 
   def perform(task_id, file_path, schema_id, original_filename, fu_id: nil)
     meta = metadata_from_fu(fu_id, original_filename)
+    # The optional ATAC fragments file given with the dataset (ComplianceFragmentsInput), linked by task_id.
+    fragments_fu = ComplianceFragmentsInput.for_task(task_id, exclude_fu_id: fu_id)
+    fragments = ComplianceFragmentsInput.describe(fragments_fu)
     recorded = false
 
     started_payload = {
@@ -17,7 +20,8 @@ class IsolatedComplianceValidationJob < ApplicationJob
     write_status(task_id, started_payload)
     broadcast(task_id, started_payload)
 
-    service = ScfairComplianceService.new(file_path: file_path, schema_id: schema_id, logger: Rails.logger) do |evt|
+    service = ScfairComplianceService.new(file_path: file_path, schema_id: schema_id, logger: Rails.logger,
+                                          fragments_path: fragments_fu&.file_path&.to_s) do |evt|
       payload = {
         status: 'progress',
         task_id: task_id,
@@ -42,7 +46,8 @@ class IsolatedComplianceValidationJob < ApplicationJob
       source_url: meta[:source_url],
       fu_id: fu_id,
       admin_run: meta[:admin_run],
-      creator_ip: meta[:creator_ip]
+      creator_ip: meta[:creator_ip],
+      fragments: fragments
     )
     recorded = true
 
@@ -52,7 +57,8 @@ class IsolatedComplianceValidationJob < ApplicationJob
       progress: 100,
       message: result[:valid] ? 'Validation completed successfully' : 'Validation completed with issues',
       result: result,
-      fu_id: fu_id
+      fu_id: fu_id,
+      fragments: fragments
     }.compact
     write_status(task_id, completed_payload)
     broadcast(task_id, completed_payload)
@@ -67,7 +73,7 @@ class IsolatedComplianceValidationJob < ApplicationJob
     write_status(task_id, failed_payload)
     broadcast(task_id, failed_payload)
     mark_fu_failed(fu_id, e.message)
-    record_failure_safely(task_id, e, schema_id, original_filename, fu_id) unless recorded
+    record_failure_safely(task_id, e, schema_id, original_filename, fu_id, fragments) unless recorded
     Rails.logger.error("[IsolatedComplianceValidationJob] #{e.class}: #{e.message}")
     Rails.logger.error(e.backtrace.join("\n")) if e.backtrace
   ensure
@@ -79,6 +85,8 @@ class IsolatedComplianceValidationJob < ApplicationJob
     else
       cleanup_remote_download_fu!(fu_id, file_path)
     end
+    # A downloaded fragments file goes with its dataset; an uploaded one is kept, as the uploaded dataset is.
+    ComplianceFragmentsInput.cleanup_remote!(task_id)
   end
 
   private
@@ -127,7 +135,7 @@ class IsolatedComplianceValidationJob < ApplicationJob
   end
 
   # Persistence of the failure row must not raise out of the rescue handler.
-  def record_failure_safely(task_id, error, schema_id, original_filename, fu_id)
+  def record_failure_safely(task_id, error, schema_id, original_filename, fu_id, fragments = nil)
     fu = fu_id.present? ? Fu.find_by(id: fu_id) : nil
     StandaloneComplianceCheckRecorder.record_failed!(
       task_id: task_id,
@@ -138,7 +146,8 @@ class IsolatedComplianceValidationJob < ApplicationJob
       source_url: fu&.url.presence,
       fu_id: fu_id,
       admin_run: fu ? ActiveModel::Type::Boolean.new.cast(fu.admin_run) : false,
-      creator_ip: fu&.creator_ip
+      creator_ip: fu&.creator_ip,
+      fragments: fragments
     )
   rescue StandardError => record_error
     Rails.logger.error(

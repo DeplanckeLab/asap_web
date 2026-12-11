@@ -190,6 +190,82 @@ class ScfairSchemaExtensionValidatorTest < TestBaseWithoutFixtures
     end
   end
 
+  # A single-file check takes the fragments file as an optional input (fragments_path) and then runs the same
+  # content checks as project validation; it takes no tabix index.
+  def atac_file_check_validator(runner, fragments_path:, field_values: nil,
+                                list: AsapData::EnsemblGenomeSequences::List.new(fasta: 'H.fa.gz', lengths: { '1' => 10_000 }))
+    Scfair::SchemaExtensionValidator.new(
+      field_values: field_values || { 'obs/assay_ontology_term_id' => ['EFO:0010891'],
+                                      'uns/organism_ontology_term_id' => ['NCBITaxon:9606'], 'uns/ensembl_release' => ['115'] },
+      format: 'h5ad',
+      dataset_path: '/data/fus/7/input_file.h5ad',
+      lookup: SequencesLookupStub.new(list),
+      fragments_runner: runner,
+      fragments_path: fragments_path
+    )
+  end
+
+  test 'a file check given a fragments file checks it against the dataset as project validation does' do
+    calls = []
+    ok = atac_file_check_validator(FragmentsRunnerStub.new(fragments_summary, calls),
+                                   fragments_path: '/data/fus/8/input_file.tsv.bgz').call
+
+    assert_equal [['/data/fus/8/input_file.tsv.bgz', '/data/fus/7/input_file.h5ad']], calls
+    assert_equal 'passed', atac_check(ok, 'extension.atac.fragments')[:status]
+    assert_equal %w[passed passed passed],
+                 %w[format chromosomes barcodes].map { |c| atac_check(ok, "extension.atac.fragments.#{c}")[:status] }
+    assert_equal 'skipped', atac_check(ok, 'extension.atac.tabix')[:status]
+    assert_empty ok[:warnings].map { |entry| entry[:field] }.grep(/\Aextension\.atac/)
+    assert_equal 'passed', atac_check(ok, 'extension.atac')[:status]
+
+    bad = atac_file_check_validator(FragmentsRunnerStub.new(fragments_summary(chromosome: 'chr1', missing_obs: 1), []),
+                                    fragments_path: '/data/fus/8/input_file.tsv.bgz').call
+    assert_equal %w[extension.atac.fragments.barcodes extension.atac.fragments.chromosomes],
+                 bad[:errors].map { |entry| entry[:field] }.sort
+    assert_equal 'failed', atac_check(bad, 'extension.atac')[:status]
+  end
+
+  test 'a file check without a fragments file keeps its warning and runs no fragments check' do
+    calls = []
+    result = atac_file_check_validator(FragmentsRunnerStub.new(fragments_summary, calls), fragments_path: nil).call
+
+    assert_empty calls
+    warning = result[:warnings].find { |entry| entry[:field] == 'extension.atac.fragments' }
+    assert_match(/\AExactly one fragments file MUST be submitted with the dataset/, warning[:message])
+    assert_equal 'warning', atac_check(result, 'extension.atac.fragments')[:status]
+    assert_nil atac_check(result, 'extension.atac.fragments.format')
+    assert_nil atac_check(result, 'extension.atac.tabix')
+    refute result[:errors].any? { |entry| entry[:field].start_with?('extension.atac') }
+  end
+
+  test 'a fragments file given with a dataset outside the atac schema is not checked' do
+    calls = []
+    result = atac_file_check_validator(FragmentsRunnerStub.new(fragments_summary, calls),
+                                       fragments_path: '/data/fus/8/input_file.tsv.bgz',
+                                       field_values: { 'obs/assay_ontology_term_id' => ['EFO:0009899'] }).call
+
+    assert_empty calls
+    assert_equal 'skipped', atac_check(result, 'extension.atac')[:status]
+    fragments = atac_check(result, 'extension.atac.fragments')
+    assert_equal 'skipped', fragments[:status]
+    assert_match(/not checked/, fragments[:message])
+    refute result[:warnings].any? { |entry| entry[:field].start_with?('extension.atac') }
+  end
+
+  test 'project validation ignores a fragments_path and reads the project fragments file' do
+    Dir.mktmpdir('scfair_atac_') do |dir|
+      File.write(File.join(dir, 'dna_accessibility.tsv.bgz'), 'x')
+      calls = []
+      Scfair::SchemaExtensionValidator.new(
+        field_values: { '/col_attrs/assay_ontology_term_id' => ['EFO:0010891'] },
+        format: 'loom', project_compliance: true, fragment_assets_dir: dir,
+        dataset_path: File.join(dir, 'output.loom'), lookup: SequencesLookupStub.new(nil),
+        fragments_runner: FragmentsRunnerStub.new(fragments_summary, calls), fragments_path: '/elsewhere.tsv.bgz'
+      ).call
+      assert_equal [[File.join(dir, 'dna_accessibility.tsv.bgz'), File.join(dir, 'output.loom')]], calls
+    end
+  end
+
   test 'a multiome file check warns about the fragments file, and not about the absent analysis_pipeline' do
     field_values = {
       'obs/assay_ontology_term_id' => ['EFO:0030059']

@@ -4,6 +4,9 @@ class StandaloneComplianceCheck < ApplicationRecord
   STATUSES = %w[completed failed].freeze
   ORIGIN_FILTERS = %w[user admin all].freeze
   DEFAULT_ORIGIN_FILTER = 'user'
+  # result_json key of the optional ATAC fragments file checked with the dataset: { 'url', 'filename' }
+  # (StandaloneComplianceCheckRecorder); absent when the check had none.
+  FRAGMENTS_INPUT_KEY = 'fragments_input'
 
   belongs_to :user, optional: true
   belongs_to :fu, optional: true, class_name: 'Fu'
@@ -18,6 +21,15 @@ class StandaloneComplianceCheck < ApplicationRecord
   scope :admin_runs, -> { where(admin_run: true) }
   scope :user_runs, -> { where(admin_run: false) }
   scope :missing_metadata, -> { where(status: 'completed', metadata_json: nil) }
+  # Checks run with this fragments file URL; with a blank URL, checks run without a fragments file.
+  scope :with_fragments_url, lambda { |url|
+    url = url.to_s.strip.presence
+    if url
+      where("result_json -> '#{FRAGMENTS_INPUT_KEY}' ->> 'url' = ?", url)
+    else
+      where("result_json -> '#{FRAGMENTS_INPUT_KEY}' IS NULL")
+    end
+  }
   # Checks whose source_url matches an external catalog candidate for the portal.
   scope :for_portal_source, lambda { |source|
     key = portal_source_filter(source)
@@ -64,16 +76,31 @@ class StandaloneComplianceCheck < ApplicationRecord
     result
   end
 
-  # Latest check matching exact source_url and/or filename (both ANDed when given).
-  def self.latest_matching(source_url: nil, filename: nil)
+  # Latest check matching exact source_url and/or filename (both ANDed when given), run with the same
+  # fragments file URL: a check with a fragments file is not the result of a request without one, and
+  # the reverse.
+  def self.latest_matching(source_url: nil, filename: nil, fragments_url: nil)
     url = source_url.to_s.strip.presence
     name = filename.to_s.strip.presence
     return none if url.blank? && name.blank?
 
-    scope = recent
+    scope = recent.with_fragments_url(fragments_url)
     scope = scope.where(source_url: url) if url
     scope = scope.where(filename: name) if name
     scope
+  end
+
+  def fragments_input
+    value = result_json.is_a?(Hash) ? result_json[FRAGMENTS_INPUT_KEY] : nil
+    value.is_a?(Hash) ? value : nil
+  end
+
+  def fragments_url
+    fragments_input&.dig('url').presence
+  end
+
+  def fragments_filename
+    fragments_input&.dig('filename').presence
   end
 
   # Completed before facet metadata was recorded: only a re-validation can fill it

@@ -926,9 +926,13 @@ atac_extension:
     is_primary_data_failed: 'is_primary_data values MUST be all True for scATAC-seq datasets (found: %{values})'
     is_primary_data_passed: 'is_primary_data is True for every observation'
     fragments_missing_project: 'Exactly one fragments file MUST be submitted with the dataset: upload the fragments file (dna_accessibility.tsv.bgz)'
-    fragments_missing_file_check: 'Exactly one fragments file MUST be submitted with the dataset; a single-file check cannot receive it, so submit it with the dataset (project upload of the fragments file)'
+    fragments_missing_file_check: 'Exactly one fragments file MUST be submitted with the dataset; none was given to this check (add it in the optional "Fragments file (ATAC datasets)" field, or as fragments_url in the API, to have it checked)'
     fragments_passed: 'Fragments file provided (dna_accessibility.tsv.bgz)'
     tabix_missing: 'A tabix index (.tbi) of the fragments file SHOULD be submitted alongside it (dna_accessibility.tsv.bgz.tbi)'
+    # Single-file check given the optional fragments file (upload or fragments_url).
+    fragments_passed_file_check: 'Fragments file given with the dataset (exactly one fragments file MUST be submitted with it)'
+    tabix_not_checked_file_check: 'Not checked: a single-file check takes no tabix index; a tabix index (.tbi) of the fragments file SHOULD be submitted alongside it, and repositories MAY regenerate it'
+    fragments_not_atac_file_check: 'Fragments file given but not checked: no assay_ontology_term_id is sc/snATAC-seq (EFO:0920117) or a descendant, so the atac schema does not apply'
     # Fragments file content (project validation; Scfair::FragmentsFileValidator over lib/scfair/scfair_fragments_check.py).
     fragments_not_checked: 'Fragments file content not verified: the fragments check could not run (%{reason})'
     fragments_unreadable_skip: 'Not checked: the fragments file could not be read as bgzip (see extension.atac.fragments.format)'
@@ -2593,8 +2597,8 @@ checks:
     - Detects scATAC-seq assays (EFO:0920117 sc/snATAC-seq or a descendant, e.g. EFO:0010891 scATAC-seq, EFO:0920119 sciATAC-seq, 10x multiome) via ontology lineage
     - 'Assays all paired (also descendants of EFO:0008913) or all unpaired; scATAC-seq mixed with other assays fails'
     - is_primary_data must be True for every observation
-    - 'Exactly one fragments file is required (an error in project validation; a warning in a single-file check, which cannot receive it); a missing tabix index is a warning'
-    - 'Project validation checks the fragments file content: bgzip, five header-less columns, the rows of each chromosome contiguous and sorted by start, chromosome names and lengths of the declared assembly, barcodes covering the obs index'
+    - 'Exactly one fragments file is required (an error in project validation; in a single-file check, which takes it as an optional input, a warning when none is given); a missing tabix index is a warning'
+    - 'The fragments file content is checked in project validation, and in a single-file check given one: bgzip, five header-less columns, the rows of each chromosome contiguous and sorted by start, chromosome names and lengths of the declared assembly, barcodes covering the obs index'
     - 'ATAC features of an unpaired assay (var, raw.var) are checked under var.required and var.cross_field.atac'
     checks:
       assays:
@@ -2612,8 +2616,8 @@ checks:
         summary: Exactly one fragments file must be submitted with the dataset (paired or unpaired, .h5ad or .h5mu).
         checks_performed:
         - 'Project validation: the uploaded fragments file (dna_accessibility.tsv.bgz) must be present'
-        - A single-file check cannot receive the fragments file and reports it as a warning
-        - Its content is checked in project validation (fragments.format, fragments.chromosomes, fragments.barcodes)
+        - 'Single-file check: the fragments file is an optional input (a second upload or URL, fragments_url in the API), for ATAC datasets only; a warning when none is given, not checked when the dataset has no scATAC-seq assay'
+        - Its content is checked in project validation, and in a single-file check given one (fragments.format, fragments.chromosomes, fragments.barcodes)
       fragments.format:
         title: ATAC fragments file format
         summary: 'The fragments file is a bgzip-compressed TSV that tabix can index, with five header-less columns.'
@@ -2641,6 +2645,9 @@ checks:
       tabix:
         title: ATAC fragments tabix index
         summary: A tabix index (.tbi) of the fragments file should be submitted alongside it (warning).
+        checks_performed:
+        - 'Project validation: a warning when the project has no dna_accessibility.tsv.bgz.tbi'
+        - 'Single-file check: not checked (it takes no tabix index)'
   extension.analysis_json:
     label: analysis_json extension checks
     summary: uns analysis_pipeline (OPTIONAL) must be a JSON document following schema_analysis_json.md.

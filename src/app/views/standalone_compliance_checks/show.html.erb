@@ -37,6 +37,16 @@
           <%= link_to check.source_url, check.source_url, target: '_blank', rel: 'noopener noreferrer', class: 'text-sky-700 hover:underline dark:text-sky-300' %>
         </p>
       <% end %>
+      <% if check.fragments_input.present? %>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400 break-all">
+          Fragments file:
+          <% if check.fragments_url.present? %>
+            <%= link_to check.fragments_url, check.fragments_url, target: '_blank', rel: 'noopener noreferrer', class: 'text-sky-700 hover:underline dark:text-sky-300' %>
+          <% else %>
+            <%= check.fragments_filename %> (uploaded)
+          <% end %>
+        </p>
+      <% end %>
     </div>
   </div>
 

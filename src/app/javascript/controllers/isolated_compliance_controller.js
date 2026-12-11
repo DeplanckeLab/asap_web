@@ -11,6 +11,11 @@ class IsolatedComplianceController extends Controller {
     "fileInput",
     "urlWrap",
     "urlInput",
+    "fragmentsUploadWrap",
+    "fragmentsFileInput",
+    "fragmentsClearButton",
+    "fragmentsUrlWrap",
+    "fragmentsUrlInput",
     "fileInfo",
     "statusText",
     "runButton",
@@ -52,6 +57,10 @@ class IsolatedComplianceController extends Controller {
     this.statusPollInterval = null
     this.file = null
     this.urlValue = ""
+    // Optional ATAC fragments file, in the same mode as the dataset (upload or URL).
+    this.fragmentsFile = null
+    this.fragmentsUrlValue = ""
+    this.fragmentsFuId = null
     this.taskId = null
     this.fuId = null
     this.currentProgress = 0
@@ -102,6 +111,8 @@ class IsolatedComplianceController extends Controller {
     const uploadMode = this.sourceUploadTarget.checked
     this.dropzoneTarget.classList.toggle("hidden", !uploadMode)
     this.urlWrapTarget.classList.toggle("hidden", uploadMode)
+    if (this.hasFragmentsUploadWrapTarget) this.fragmentsUploadWrapTarget.classList.toggle("hidden", !uploadMode)
+    if (this.hasFragmentsUrlWrapTarget) this.fragmentsUrlWrapTarget.classList.toggle("hidden", uploadMode)
     this.renderSourceInfo()
     this.runButtonTarget.disabled = !this.canRun()
     this.setStatusMessage(uploadMode ? "Waiting for file selection" : "Enter a download URL")
@@ -117,6 +128,50 @@ class IsolatedComplianceController extends Controller {
     if (!this.sourceUrlTarget.checked) return
 
     this.setStatusMessage(this.urlValue ? "Ready to run validation" : "Enter a download URL")
+  }
+
+  openFragmentsPicker() {
+    if (!this.sourceUploadTarget.checked || !this.hasFragmentsFileInputTarget) return
+    this.fragmentsFileInputTarget.click()
+  }
+
+  fragmentsFileSelected(event) {
+    const file = event.target.files && event.target.files[0]
+    if (!file) return
+    if (!this.allowedFragmentsExtension(file.name)) {
+      this.clearFragmentsFile()
+      this.setStatusMessage(`Error: ${this.fragmentsExtensionError()}`)
+      return
+    }
+    this.fragmentsFile = file
+    this.fragmentsFuId = null
+    if (this.hasFragmentsClearButtonTarget) this.fragmentsClearButtonTarget.classList.remove("hidden")
+    this.renderSourceInfo()
+    this.runButtonTarget.disabled = !this.canRun()
+    if (this.canRun()) this.setStatusMessage("Ready to run validation")
+  }
+
+  clearFragmentsFile() {
+    this.fragmentsFile = null
+    this.fragmentsFuId = null
+    if (this.hasFragmentsFileInputTarget) this.fragmentsFileInputTarget.value = ""
+    if (this.hasFragmentsClearButtonTarget) this.fragmentsClearButtonTarget.classList.add("hidden")
+    this.renderSourceInfo()
+    this.runButtonTarget.disabled = !this.canRun()
+  }
+
+  fragmentsUrlChanged(event) {
+    this.fragmentsUrlValue = (event.target.value || "").trim()
+    this.renderSourceInfo()
+  }
+
+  // Same extension as the project fragments asset (DnaAccessibilityFinalizeService).
+  allowedFragmentsExtension(filename) {
+    return (filename || "").trim().toLowerCase().endsWith(".tsv.bgz")
+  }
+
+  fragmentsExtensionError() {
+    return "The fragments file must be a bgzip-compressed .tsv.bgz file (schema_atac.md)"
   }
 
   setFile(file) {
@@ -148,6 +203,7 @@ class IsolatedComplianceController extends Controller {
           <div class="bg-blue-50 rounded-md p-3 text-sm text-blue-900">
             <strong>${this.escape(this.file.name)}</strong><br/>
             ${(this.file.size / (1024 * 1024)).toFixed(2)} MB
+            ${this.fragmentsInfoHtml()}
           </div>
         `
         return
@@ -164,6 +220,7 @@ class IsolatedComplianceController extends Controller {
         <div class="bg-blue-50 rounded-md p-3 text-sm text-blue-900">
           <strong>Server URL source</strong><br/>
           ${this.escape(this.urlValue)}
+          ${this.fragmentsInfoHtml()}
         </div>
       `
       return
@@ -171,6 +228,16 @@ class IsolatedComplianceController extends Controller {
 
     this.fileInfoTarget.classList.add("hidden")
     this.fileInfoTarget.innerHTML = ""
+  }
+
+  fragmentsInfoHtml() {
+    if (this.sourceUploadTarget.checked) {
+      if (!this.fragmentsFile) return ""
+      return `<div class="mt-2"><strong>Fragments file:</strong> ${this.escape(this.fragmentsFile.name)}
+        (${this.formatBytes(this.fragmentsFile.size)})</div>`
+    }
+    if (!this.fragmentsUrlValue) return ""
+    return `<div class="mt-2"><strong>Fragments file URL:</strong> ${this.escape(this.fragmentsUrlValue)}</div>`
   }
 
   canRun() {
@@ -348,6 +415,11 @@ class IsolatedComplianceController extends Controller {
     this.showTransferProgress(transferLabel)
 
     try {
+      if (this.sourceUploadTarget.checked && this.fragmentsFile) {
+        this.showTransferProgress("Uploading fragments file...")
+        this.fragmentsFuId = await this.uploadFragmentsWithProgress()
+        this.showTransferProgress(transferLabel)
+      }
       const payload = this.sourceUploadTarget.checked
         ? await this.uploadWithProgress()
         : await this.queueFromUrl()
@@ -408,9 +480,50 @@ class IsolatedComplianceController extends Controller {
     throw new Error("Upload finished without validation task id")
   }
 
-  async checkUploadStatus(filename) {
+  // The fragments file goes first (often several GB, same chunked upload); the dataset upload then names it
+  // (fragments_fu_id) and its last chunk queues the check of both. Returns the fragments upload id.
+  async uploadFragmentsWithProgress() {
+    const file = this.fragmentsFile
+    const chunkSize = this.chunkSizeValue
+    const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize))
+    let fuId = null
+    let startChunkIndex = 0
+
+    // Reuse or resume only the same file: uploads are found by stored name (input_file.tsv.bgz), not by content.
+    const resumeInfo = await this.checkUploadStatus(file.name, { fuId: this.fragmentsFuId })
+    if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id &&
+        resumeInfo.filename === file.name && Number(resumeInfo.total_size) === file.size) {
+      if (resumeInfo.complete && Number(resumeInfo.size) === file.size) {
+        this.updateTransferProgress(100, `${this.formatBytes(file.size)} (already uploaded)`)
+        return resumeInfo.fu_id
+      }
+      fuId = resumeInfo.fu_id
+      startChunkIndex = Math.min(Math.floor((resumeInfo.size || 0) / chunkSize), totalChunks - 1)
+    }
+
+    for (let chunkIndex = startChunkIndex; chunkIndex < totalChunks; chunkIndex += 1) {
+      const start = chunkIndex * chunkSize
+      const end = Math.min(start + chunkSize, file.size)
+      const result = await this.uploadChunk(file.slice(start, end), chunkIndex, totalChunks, file.size, {
+        file,
+        fuId,
+        extra: { compliance_input: "fragments" }
+      })
+      if (result.fu_id) fuId = result.fu_id
+
+      const uploadedSize = result.uploaded_size || end
+      const pct = Math.round((uploadedSize / file.size) * 100)
+      this.updateTransferProgress(pct, `${this.formatBytes(uploadedSize)} / ${this.formatBytes(file.size)}`)
+
+      if (result.complete && result.fu_id) return result.fu_id
+    }
+
+    throw new Error("Fragments file upload did not complete")
+  }
+
+  async checkUploadStatus(filename, { fuId = this.fuId } = {}) {
     const params = new URLSearchParams({ filename })
-    if (this.fuId) params.append("fu_id", this.fuId)
+    if (fuId) params.append("fu_id", fuId)
     if (this.hasUploadTypeNameValue) {
       params.append("upload_type_name", this.uploadTypeNameValue)
     }
@@ -428,19 +541,25 @@ class IsolatedComplianceController extends Controller {
     return response.json()
   }
 
-  async uploadChunk(chunk, chunkIndex, totalChunks, fileSize) {
+  // Without options: a chunk of the dataset, naming the uploaded fragments file when there is one.
+  async uploadChunk(chunk, chunkIndex, totalChunks, fileSize, { file = this.file, fuId = this.fuId, extra = null } = {}) {
     const token = document.querySelector("[name='csrf-token']")?.content
     const form = new FormData()
     form.append("chunk", chunk)
     form.append("chunk_index", chunkIndex)
     form.append("total_chunks", totalChunks)
     form.append("file_size", fileSize)
-    form.append("filename", this.file.name)
+    form.append("filename", file.name)
     form.append("schema_id", this.schemaSelectTarget.value)
     if (this.hasUploadTypeNameValue) {
       form.append("upload_type_name", this.uploadTypeNameValue)
     }
-    if (this.fuId) form.append("fu_id", this.fuId)
+    if (fuId) form.append("fu_id", fuId)
+    if (extra) {
+      Object.entries(extra).forEach(([key, value]) => form.append(key, value))
+    } else if (this.fragmentsFile && this.fragmentsFuId) {
+      form.append("fragments_fu_id", this.fragmentsFuId)
+    }
 
     const response = await fetch("/fus/upload_chunk", {
       method: "POST",
@@ -476,6 +595,7 @@ class IsolatedComplianceController extends Controller {
     form.append("source", "url")
     form.append("data_url", this.urlValue)
     form.append("schema_id", this.schemaSelectTarget.value)
+    if (this.fragmentsUrlValue) form.append("fragments_url", this.fragmentsUrlValue)
 
     const response = await fetch("/compliance/file-check", {
       method: "POST",
@@ -552,7 +672,8 @@ class IsolatedComplianceController extends Controller {
     if (!data) return
     if (data.fu_id) this.fuId = data.fu_id
     if (data.status === "downloading") {
-      this.showTransferProgress("Downloading file...")
+      // "Downloading fragments file..." after the dataset when a fragments file URL was given.
+      this.showTransferProgress(data.message || "Downloading file...")
       this.updateTransferProgress(
         data.transfer_progress,
         this.transferProgressDetailText(data)

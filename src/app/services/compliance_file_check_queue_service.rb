@@ -94,8 +94,9 @@ class ComplianceFileCheckQueueService
       raise UnsupportedFormatError, unsupported_format_error_message
     end
 
-    def call(fu:, schema_id: 'scfair_7_1_0')
-      new(fu: fu, schema_id: schema_id).call
+    # fragments_fu: the uploaded ATAC fragments file to check with the dataset (ComplianceFragmentsInput), or nil.
+    def call(fu:, schema_id: 'scfair_7_1_0', fragments_fu: nil)
+      new(fu: fu, schema_id: schema_id, fragments_fu: fragments_fu).call
     end
 
     def resolve_container_path(path)
@@ -111,9 +112,10 @@ class ComplianceFileCheckQueueService
     private :resolve_container_path
   end
 
-  def initialize(fu:, schema_id:)
+  def initialize(fu:, schema_id:, fragments_fu: nil)
     @fu = fu
     @schema_id = schema_id.to_s.presence || 'scfair_7_1_0'
+    @fragments_fu = fragments_fu
   end
 
   def call
@@ -124,6 +126,7 @@ class ComplianceFileCheckQueueService
 
     task_id = SecureRandom.uuid
     original_filename = @fu.name.presence || File.basename(path)
+    ComplianceFragmentsInput.attach_upload!(@fragments_fu, task_id: task_id) if @fragments_fu
     initial = {
       status: 'queued',
       task_id: task_id,
@@ -148,7 +151,8 @@ class ComplianceFileCheckQueueService
       task_id: task_id,
       status: 'queued',
       filename: original_filename,
-      schema_id: @schema_id
-    }
+      schema_id: @schema_id,
+      fragments_filename: ComplianceFragmentsInput.describe(@fragments_fu)&.dig(:filename)
+    }.compact
   end
 end

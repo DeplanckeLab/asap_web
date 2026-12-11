@@ -198,6 +198,11 @@ Standalone file check (`/compliance/file-check`) uses a two-step pipeline:
 
 Example extracts live under `tmp/` (see the spec file for ATAC and Visium examples).
 
+An ATAC dataset can come with its fragments file (optional; a second upload, or `fragments_url` in URL mode and in
+`GET /api/compliance/checks`). `ComplianceFragmentsInput` holds it as a second `Fu` with the dataset's
+`compliance_task_id`, and the validation runs the project fragments checks on it (`Scfair::FragmentsFileValidator`).
+A stored check is reused only for the same `source_url` and `fragments_url`.
+
 ---
 
 ## Testing

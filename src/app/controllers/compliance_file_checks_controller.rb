@@ -17,12 +17,14 @@ class ComplianceFileChecksController < ApplicationController
     render json: Scfair::RulesYamlDocument.call(schema_id: params[:schema_id])
   end
 
-  # GET /compliance/checks?source_url=... and/or ?filename=...
-  # GET /api/compliance/checks?source_url=...[&recheck=1][&include=metadata]
+  # GET /compliance/checks?source_url=... and/or ?filename=...[&fragments_url=...]
+  # GET /api/compliance/checks?source_url=...[&fragments_url=...][&recheck=1][&include=metadata]
   # API: URL-only lookup. Returns stored results when present; with recheck=1 or when
   # no results exist yet, queues download+validation and returns 202 until complete.
   # include=metadata adds the facet block (metadata_json); a completed check recorded
   # before facet metadata existed is re-validated (202) so the block can be filled.
+  # fragments_url: the optional ATAC fragments file checked with the dataset. A stored or running check
+  # matches only with the same fragments file URL, and a check without one only a request without one.
   def lookup
     if api_compliance_lookup?
       api_lookup
@@ -44,7 +46,7 @@ class ComplianceFileChecksController < ApplicationController
     url = params[:data_url].to_s.strip
     raise ArgumentError, 'No URL provided' if url.blank?
 
-    payload = enqueue_url_validation!(url: url, schema_id: schema_id)
+    payload = enqueue_url_validation!(url: url, schema_id: schema_id, fragments_url: fragments_url_param)
     render json: payload
   rescue URI::InvalidURIError
     render json: { error: 'Invalid URL' }, status: :unprocessable_entity
@@ -82,7 +84,8 @@ class ComplianceFileChecksController < ApplicationController
 
     check = StandaloneComplianceCheck.latest_matching(
       source_url: source_url,
-      filename: filename
+      filename: filename,
+      fragments_url: fragments_url_param
     ).first
 
     unless check
@@ -100,23 +103,24 @@ class ComplianceFileChecksController < ApplicationController
       return
     end
 
+    fragments_url = fragments_url_param
     recheck = ActiveModel::Type::Boolean.new.cast(params[:recheck])
     unless recheck
-      check = StandaloneComplianceCheck.latest_matching(source_url: source_url).first
+      check = StandaloneComplianceCheck.latest_matching(source_url: source_url, fragments_url: fragments_url).first
       if check && !(include_metadata? && check.needs_metadata_refresh?)
         render_check_lookup_payload(check)
         return
       end
 
-      in_progress = find_in_progress_compliance_fu(source_url)
+      in_progress = find_in_progress_compliance_fu(source_url, fragments_url)
       if in_progress
-        render_api_validation_accepted(in_progress)
+        render_api_validation_accepted(in_progress, fragments_url: fragments_url)
         return
       end
     end
 
     schema_id = params[:schema_id].presence || Scfair::Rules::DEFAULT_SCHEMA_ID
-    payload = enqueue_url_validation!(url: source_url, schema_id: schema_id)
+    payload = enqueue_url_validation!(url: source_url, schema_id: schema_id, fragments_url: fragments_url)
     render json: api_validation_accepted_payload(payload.merge(source_url: source_url)),
            status: :accepted
   rescue URI::InvalidURIError
@@ -135,6 +139,8 @@ class ComplianceFileChecksController < ApplicationController
       task_id: check.task_id,
       filename: check.filename,
       source_url: check.source_url,
+      fragments_filename: check.fragments_filename,
+      fragments_url: check.fragments_url,
       schema_id: check.schema_id,
       format: check.format,
       passed: check.passed,
@@ -157,10 +163,14 @@ class ComplianceFileChecksController < ApplicationController
   end
 
   # The stored result_json leaves out the per-value cell counts (kept in metadata_json); put them
-  # back as result.facet_metadata so the output JSON matches the project result JSON.
+  # back as result.facet_metadata so the output JSON matches the project result JSON. The fragments
+  # file input is given at the top level (fragments_url, fragments_filename).
   def result_with_facet_metadata(check)
     result = check.result_json
-    return result if check.metadata_json.blank? || !result.is_a?(Hash)
+    return result unless result.is_a?(Hash)
+
+    result = result.except(StandaloneComplianceCheck::FRAGMENTS_INPUT_KEY)
+    return result if check.metadata_json.blank?
 
     result.merge('facet_metadata' => check.metadata_json)
   end
@@ -170,7 +180,8 @@ class ComplianceFileChecksController < ApplicationController
     params[:include].to_s.split(',').map { |v| v.strip.downcase }.include?('metadata')
   end
 
-  def find_in_progress_compliance_fu(source_url)
+  # A running check of source_url with the same fragments file URL (none when fragments_url is blank).
+  def find_in_progress_compliance_fu(source_url, fragments_url = nil)
     upload_type_id = UploadType.id_for('compliance_file_check')
     return nil if upload_type_id.blank?
 
@@ -178,10 +189,17 @@ class ComplianceFileChecksController < ApplicationController
       .where(status: IN_PROGRESS_FU_STATUSES)
       .where.not(compliance_task_id: [nil, ''])
       .order(id: :desc)
-      .first
+      .detect do |fu|
+        ComplianceFragmentsInput.url_for_task(fu.compliance_task_id, exclude_fu_id: fu.id) == fragments_url.presence
+      end
   end
 
-  def render_api_validation_accepted(fu)
+  # Optional ATAC fragments file URL (create: fragments_url form field; lookup: query parameter).
+  def fragments_url_param
+    params[:fragments_url].to_s.strip.presence
+  end
+
+  def render_api_validation_accepted(fu, fragments_url: nil)
     task_id = fu.compliance_task_id
     status_payload = IsolatedComplianceStatusStore.read(task_id).presence || {
       status: fu.status,
@@ -194,7 +212,8 @@ class ComplianceFileChecksController < ApplicationController
         status: status_payload[:status] || status_payload['status'] || fu.status,
         schema_id: fu.compliance_schema_id,
         fu_id: fu.id,
-        source_url: fu.url
+        source_url: fu.url,
+        fragments_url: fragments_url
       )
     ), status: :accepted
   end
@@ -207,37 +226,46 @@ class ComplianceFileChecksController < ApplicationController
       schema_id: payload[:schema_id] || payload['schema_id'],
       fu_id: payload[:fu_id] || payload['fu_id'],
       source_url: payload[:source_url] || payload['source_url'],
+      fragments_url: payload[:fragments_url] || payload['fragments_url'],
       status_url: "/compliance/file-check/#{task_id}/status",
       message: 'Validation in progress; poll status_url or this endpoint until results are available'
     }.compact
   end
 
-  def enqueue_url_validation!(url:, schema_id:)
+  # fragments_url: the optional ATAC fragments file, downloaded after the dataset by the same job, with the same
+  # URL guard, size limit and cleanup; it counts as a second download for the rate limit.
+  def enqueue_url_validation!(url:, schema_id:, fragments_url: nil)
     uri = URI.parse(url)
     raise ArgumentError, 'Only HTTP/HTTPS URLs are supported' unless uri.is_a?(URI::HTTP)
 
+    fragments_uri = parse_fragments_url!(fragments_url) if fragments_url.present?
     check_outbound_url!(url)
+    check_outbound_url!(fragments_uri.to_s, label: 'Fragments file URL') if fragments_uri
     upload_type_id = UploadType.id_for('compliance_file_check')
     raise ArgumentError, 'compliance_file_check upload type is missing' if upload_type_id.blank?
 
-    enforce_download_limits!(upload_type_id)
+    enforce_download_limits!(upload_type_id, downloads: fragments_uri ? 2 : 1)
     task_id = SecureRandom.uuid
     original_filename = File.basename(uri.path).presence || 'remote_file'
 
-    fu = Fu.create!(
-      upload_file_name: 'pending.download',
-      upload_file_size: 0,
-      name: original_filename,
-      status: 'downloading',
-      upload_type: upload_type_id,
-      user_id: current_user&.id,
-      project_key: current_user ? nil : session[:sandbox],
-      url: uri.to_s,
-      compliance_schema_id: schema_id,
-      compliance_task_id: task_id,
-      admin_run: admin?,
-      creator_ip: request_creator_ip
-    )
+    fu = Fu.transaction do
+      dataset_fu = Fu.create!(
+        upload_file_name: 'pending.download',
+        upload_file_size: 0,
+        name: original_filename,
+        status: 'downloading',
+        upload_type: upload_type_id,
+        user_id: current_user&.id,
+        project_key: current_user ? nil : session[:sandbox],
+        url: uri.to_s,
+        compliance_schema_id: schema_id,
+        compliance_task_id: task_id,
+        admin_run: admin?,
+        creator_ip: request_creator_ip
+      )
+      ComplianceFragmentsInput.create_for_url!(task_id: task_id, url: fragments_uri.to_s, dataset_fu: dataset_fu) if fragments_uri
+      dataset_fu
+    end
 
     initial = {
       status: 'downloading',
@@ -254,21 +282,32 @@ class ComplianceFileChecksController < ApplicationController
       task_id: task_id,
       status: 'downloading',
       schema_id: schema_id,
-      fu_id: fu.id
-    }
+      fu_id: fu.id,
+      fragments_url: fragments_uri&.to_s
+    }.compact
+  end
+
+  def parse_fragments_url!(fragments_url)
+    uri = URI.parse(fragments_url.to_s.strip)
+    raise ArgumentError, 'Fragments file URL: only HTTP/HTTPS URLs are supported' unless uri.is_a?(URI::HTTP)
+
+    uri
+  rescue URI::InvalidURIError
+    raise ArgumentError, 'Invalid fragments file URL'
   end
 
   # Refuses URLs the server must not fetch (SSRF). The download job checks again, on every redirect.
-  def check_outbound_url!(url)
+  def check_outbound_url!(url, label: nil)
     return if LocalAsapGetFileCopyService.local_get_file_url?(url)
 
     OutboundUrlGuard.check!(url)
   rescue OutboundUrlGuard::Blocked => e
-    raise ArgumentError, e.message
+    raise ArgumentError, [label, e.message].compact.join(': ')
   end
 
   # Guests are counted per client address, signed-in users per account; admins are not limited.
-  def enforce_download_limits!(upload_type_id)
+  # downloads: URLs this check fetches (2 with a fragments file).
+  def enforce_download_limits!(upload_type_id, downloads: 1)
     return if admin?
 
     scope = Fu.where(upload_type: upload_type_id)
@@ -281,7 +320,7 @@ class ComplianceFileChecksController < ApplicationController
       scope = ip ? scope.where(user_id: nil, creator_ip: ip) : scope.where(user_id: nil, project_key: session[:sandbox])
     end
     OutboundDownloadRateLimit.check_inflight!(scope)
-    OutboundDownloadRateLimit.hit!(key)
+    downloads.times { OutboundDownloadRateLimit.hit!(key) }
   end
 
   def render_rate_limited(error)

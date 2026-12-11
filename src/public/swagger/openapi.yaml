@@ -254,6 +254,20 @@ paths:
 
         Add `download=1` on a completed lookup to receive the JSON as a file attachment.
 
+        For an ATAC dataset (an `assay_ontology_term_id` that is sc/snATAC-seq `EFO:0920117` or a
+        descendant, e.g. scATAC-seq or 10x multiome), add `fragments_url`, the URL of its fragments
+        file. It is optional: schema_atac.md requires exactly one fragments file with the dataset, and
+        the check reads it only when given (bgzip format and columns, chromosome names and lengths,
+        barcodes against the dataset obs index, as in project validation). Without it, an ATAC dataset
+        gets a warning that the fragments file was not given. A stored or running check is reused only
+        for the same `source_url` and the same `fragments_url` (or for a request without one when it ran
+        without one).
+
+        ```bash
+        curl -H 'Accept: application/json' \
+          '__ASAP_API_BASE__/compliance/checks?source_url=https%3A%2F%2Fexample.com%2Fatac.h5ad&fragments_url=https%3A%2F%2Fexample.com%2Ffragments.tsv.bgz'
+        ```
+
         Add `include=metadata` to also receive `metadata`: for each facet (cell_type, tissue,
         assay, disease, sex, development_stage, self_reported_ethnicity, organism) every
         label + ontology ID pair with its cell count, plus `n_obs`. Values are not capped.
@@ -276,6 +290,19 @@ paths:
             type: string
             format: uri
             example: https://example.com/dataset.h5ad
+        - name: fragments_url
+          in: query
+          required: false
+          description: |
+            Optional. URL of the fragments file of an ATAC dataset (assays sc/snATAC-seq `EFO:0920117` or a
+            descendant; schema_atac.md: exactly one fragments file, bgzip-compressed `.tsv.bgz`). Downloaded
+            after the dataset, with the same URL checks and size limit, and checked only when given. A stored
+            result is returned only when it was run with this same fragments file URL; without this
+            parameter, only a result run without a fragments file.
+          schema:
+            type: string
+            format: uri
+            example: https://example.com/fragments.tsv.bgz
         - name: recheck
           in: query
           required: false
@@ -387,6 +414,11 @@ components:
           format: uri
           description: Source URL being validated.
           example: https://example.com/dataset.h5ad
+        fragments_url:
+          type: string
+          format: uri
+          description: URL of the ATAC fragments file checked with the dataset; absent when none was given.
+          example: https://example.com/fragments.tsv.bgz
         status_url:
           type: string
           description: Relative URL to poll for download/validation progress.
@@ -398,7 +430,8 @@ components:
       title: Standalone scFAIR compliance check lookup
       type: object
       description: |
-        Latest standalone (non-project) scFAIR check matching exact `source_url`.
+        Latest standalone (non-project) scFAIR check matching exact `source_url` and `fragments_url`
+        (a check run without a fragments file when `fragments_url` is not given).
         `result` is the stored compliance report JSON (field_values and checks_catalog are omitted).
       properties:
         id:
@@ -418,6 +451,17 @@ components:
           format: uri
           description: Exact source URL of the checked file when the check was URL-based.
           example: https://example.com/dataset.h5ad
+        fragments_url:
+          type: string
+          format: uri
+          nullable: true
+          description: URL of the ATAC fragments file checked with the dataset; null when none was given (or it was uploaded).
+          example: https://example.com/fragments.tsv.bgz
+        fragments_filename:
+          type: string
+          nullable: true
+          description: Name of the ATAC fragments file checked with the dataset; null when none was given.
+          example: fragments.tsv.bgz
         schema_id:
           type: string
           description: Compliance schema identifier used for the check.

@@ -1,0 +1,159 @@
+# frozen_string_literal: true
+
+require_relative '../services/test_base_without_fixtures'
+require_relative '../services/compliance_fragments_test_helpers'
+require 'minitest/mock'
+
+# The optional ATAC fragments file in the standalone check jobs: the URL job downloads it after the dataset and
+# both go to validation; the validation job runs the fragments checks on it, records it, and cleans it up as it
+# does the dataset (a download is deleted, an upload kept).
+class IsolatedComplianceFragmentsJobsTest < TestBaseWithoutFixtures
+  include ComplianceFragmentsTestHelpers
+
+  def url_check_fus(fragments_url: 'https://example.com/run1/atac_fragments.tsv.bgz')
+    task_id = SecureRandom.uuid
+    dataset_fu = Fu.create!(
+      upload_file_name: 'pending.download',
+      upload_file_size: 0,
+      name: 'atac.h5ad',
+      status: 'downloading',
+      upload_type: @upload_type_id,
+      user_id: nil,
+      project_key: 'sandbox1',
+      url: 'https://example.com/run1/atac.h5ad',
+      compliance_schema_id: 'scfair_7_1_0',
+      compliance_task_id: task_id,
+      admin_run: false,
+      creator_ip: '198.51.100.9'
+    )
+    fragments_fu = ComplianceFragmentsInput.create_for_url!(task_id: task_id, url: fragments_url, dataset_fu: dataset_fu)
+    [task_id, dataset_fu, fragments_fu]
+  end
+
+  # Job whose downloads write content per URL (no network); statuses and download messages are collected.
+  def url_job(contents, statuses, downloads = [])
+    job = IsolatedComplianceUrlDownloadJob.new
+    job.define_singleton_method(:download_remote_file!) do |_task_id, url, dest_path: nil, message: nil|
+      downloads << [url, message]
+      content = contents.fetch(url)
+      raise content if content.is_a?(Exception)
+
+      File.binwrite(dest_path, content)
+      dest_path
+    end
+    job.define_singleton_method(:write_and_broadcast) { |_task_id, payload| statuses << payload }
+    job
+  end
+
+  test 'the URL job downloads the fragments file after the dataset and validates both' do
+    task_id, dataset_fu, fragments_fu = url_check_fus
+    statuses = []
+    downloads = []
+    job = url_job({ dataset_fu.url => 'h5ad-bytes', fragments_fu.url => 'fragments-bytes' }, statuses, downloads)
+    seen_fragments = []
+    calls = []
+    service = lambda do |**kwargs|
+      seen_fragments << File.binread(kwargs[:fragments_path]) if kwargs[:fragments_path]
+      recording_compliance_service(calls).call(**kwargs)
+    end
+
+    ComplianceFileCheckQueueService.stub(:validate_downloaded_file!, 'h5ad') do
+      ScfairComplianceService.stub(:new, service) do
+        IsolatedComplianceStatusStore.stub(:write, true) do
+          ActionCable.server.stub(:broadcast, true) do
+            job.perform(dataset_fu.id)
+          end
+        end
+      end
+    end
+
+    assert_equal ['fragments-bytes'], seen_fragments
+    assert calls.first[:fragments_path].end_with?("/#{fragments_fu.id}/#{ComplianceFragmentsInput::INPUT_FILENAME}")
+    assert_equal [[dataset_fu.url, 'Downloading file...'], [fragments_fu.url, 'Downloading fragments file...']], downloads
+
+    check = StandaloneComplianceCheck.find_by(task_id: task_id)
+    assert_equal 'completed', check.status
+    assert_equal 'https://example.com/run1/atac_fragments.tsv.bgz', check.fragments_url
+    assert_equal 'atac_fragments.tsv.bgz', check.fragments_filename
+    assert_nil Fu.find_by(id: dataset_fu.id), 'The downloaded dataset is deleted after validation'
+    assert_nil Fu.find_by(id: fragments_fu.id), 'The downloaded fragments file is deleted with it'
+    refute File.exist?(fragments_fu.global_upload_dir.to_s)
+  end
+
+  test 'a fragments download failure fails the check and cleans up both downloads' do
+    task_id, dataset_fu, fragments_fu = url_check_fus
+    statuses = []
+    job = url_job({ dataset_fu.url => 'h5ad-bytes', fragments_fu.url => ArgumentError.new('Remote file is too large') },
+                  statuses)
+    temp_dir = File.join(ENV['UPLOAD_DATA_DIR'], 'isolated_compliance_uploads')
+
+    ComplianceFileCheckQueueService.stub(:validate_downloaded_file!, 'h5ad') do
+      ScfairComplianceService.stub(:new, ->(**_kwargs) { flunk 'validation must not run' }) do
+        job.perform(dataset_fu.id)
+      end
+    end
+
+    failed = statuses.last
+    assert_equal 'failed', failed[:status]
+    assert_equal 'Fragments file: Remote file is too large', failed[:message]
+    check = StandaloneComplianceCheck.find_by(task_id: task_id)
+    assert_equal 'failed', check.status
+    assert_equal fragments_fu.url, check.fragments_url
+    assert_nil Fu.find_by(id: dataset_fu.id)
+    assert_nil Fu.find_by(id: fragments_fu.id)
+    assert_empty Dir.glob(File.join(temp_dir, "#{task_id}*"))
+  end
+
+  test 'the validation job checks an uploaded fragments file and keeps it' do
+    task_id = SecureRandom.uuid
+    dataset_fu = Fu.create!(name: 'atac.h5ad', upload_file_name: 'input_file.h5ad', upload_file_size: 3,
+                            status: 'validating', upload_type: @upload_type_id, compliance_task_id: task_id)
+    fragments_fu = Fu.create!(name: 'my_fragments.tsv.bgz', upload_file_name: ComplianceFragmentsInput::INPUT_FILENAME,
+                              upload_file_size: 3, status: 'uploaded', upload_type: @upload_type_id,
+                              compliance_task_id: task_id)
+    [dataset_fu, fragments_fu].each do |fu|
+      FileUtils.mkdir_p(fu.upload_dir)
+      File.write(fu.file_path, 'abc')
+    end
+    calls = []
+
+    ScfairComplianceService.stub(:new, recording_compliance_service(calls)) do
+      IsolatedComplianceStatusStore.stub(:write, true) do
+        ActionCable.server.stub(:broadcast, true) do
+          IsolatedComplianceValidationJob.perform_now(task_id, dataset_fu.file_path.to_s, 'scfair_7_1_0', 'atac.h5ad',
+                                                      fu_id: dataset_fu.id)
+        end
+      end
+    end
+
+    assert_equal fragments_fu.file_path.to_s, calls.first[:fragments_path]
+    check = StandaloneComplianceCheck.find_by(task_id: task_id)
+    assert_equal 'my_fragments.tsv.bgz', check.fragments_filename
+    assert_nil check.fragments_url
+    assert Fu.find_by(id: fragments_fu.id)
+    assert File.exist?(fragments_fu.file_path)
+  end
+
+  test 'the validation job without a fragments file passes none' do
+    task_id = SecureRandom.uuid
+    dataset_fu = Fu.create!(name: 'rna.h5ad', upload_file_name: 'input_file.h5ad', upload_file_size: 3,
+                            status: 'validating', upload_type: @upload_type_id, compliance_task_id: task_id)
+    FileUtils.mkdir_p(dataset_fu.upload_dir)
+    File.write(dataset_fu.file_path, 'abc')
+    calls = []
+
+    ScfairComplianceService.stub(:new, recording_compliance_service(calls)) do
+      IsolatedComplianceStatusStore.stub(:write, true) do
+        ActionCable.server.stub(:broadcast, true) do
+          IsolatedComplianceValidationJob.perform_now(task_id, dataset_fu.file_path.to_s, 'scfair_7_1_0', 'rna.h5ad',
+                                                      fu_id: dataset_fu.id)
+        end
+      end
+    end
+
+    assert_nil calls.first[:fragments_path]
+    check = StandaloneComplianceCheck.find_by(task_id: task_id)
+    assert_nil check.fragments_input
+    assert_equal [check.id], StandaloneComplianceCheck.where(id: check.id).with_fragments_url(nil).pluck(:id)
+  end
+end

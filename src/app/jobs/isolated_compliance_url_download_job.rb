@@ -4,6 +4,8 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
   queue_as :default
 
   PROGRESS_MIN_INTERVAL = 0.5
+  DOWNLOAD_MESSAGE = 'Downloading file...'
+  FRAGMENTS_DOWNLOAD_MESSAGE = 'Downloading fragments file...'
 
   def perform(fu_id)
     fu = Fu.find_by(id: fu_id)
@@ -19,6 +21,10 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
 
     tmp_path = obtain_file!(task_id, fu)
     detected_format = ComplianceFileCheckQueueService.validate_downloaded_file!(tmp_path)
+    # The optional ATAC fragments file comes next, while the dataset Fu is still "downloading": a restart
+    # (InterruptedJobRecovery) then runs this whole job again rather than validating without it.
+    fragments_fu = ComplianceFragmentsInput.for_task(task_id, exclude_fu_id: fu.id)
+    obtain_fragments_file!(task_id, fragments_fu) if fragments_fu&.url.present?
     final_path = rename_downloaded_file!(tmp_path, task_id, detected_format)
     finalize_downloaded_fu!(fu, final_path, detected_format)
 
@@ -79,8 +85,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
 
   # Prefer a local disk copy for ASAP get_file URLs (public projects in batch),
   # otherwise HTTP download. Local failures on get_file URLs are not retried via HTTP.
-  def obtain_file!(task_id, fu)
-    path = File.join(temp_dir, "#{task_id}.download")
+  def obtain_file!(task_id, fu, path: File.join(temp_dir, "#{task_id}.download"), message: DOWNLOAD_MESSAGE)
     begin
       result = LocalAsapGetFileCopyService.copy_if_get_file_url!(
         fu: fu,
@@ -89,7 +94,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
       )
       if result == :copied
         size = File.size(path)
-        report_download_progress(task_id, size, size)
+        report_download_progress(task_id, size, size, message: message)
         return path
       end
     rescue StandardError => e
@@ -99,7 +104,32 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
       raise
     end
 
-    download_remote_file!(task_id, fu.url, dest_path: path)
+    download_remote_file!(task_id, fu.url, dest_path: path, message: message)
+  end
+
+  def fragments_temp_path(task_id)
+    File.join(temp_dir, "#{task_id}.fragments.download")
+  end
+
+  # Same sources, URL guard and size limit as the dataset; stored as the fragments Fu's input_file.tsv.bgz.
+  # Its content (bgzip, columns, barcodes) is checked during validation, not here.
+  def obtain_fragments_file!(task_id, fragments_fu)
+    path = begin
+      obtain_file!(task_id, fragments_fu, path: fragments_temp_path(task_id), message: FRAGMENTS_DOWNLOAD_MESSAGE)
+    rescue StandardError => e
+      raise ArgumentError, "Fragments file: #{e.message}"
+    end
+    raise ArgumentError, 'Fragments file: the downloaded file is empty' unless File.size?(path)
+
+    dir = fragments_fu.upload_dir.to_s
+    FileUtils.mkdir_p(dir)
+    FileUtils.mv(path, File.join(dir, ComplianceFragmentsInput::INPUT_FILENAME))
+    fragments_fu.update!(
+      upload_file_name: ComplianceFragmentsInput::INPUT_FILENAME,
+      upload_file_size: File.size(File.join(dir, ComplianceFragmentsInput::INPUT_FILENAME)),
+      status: ComplianceFragmentsInput::STATUS_DOWNLOADED
+    )
+    fragments_fu
   end
 
   def local_get_file_url?(url)
@@ -111,7 +141,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
 
   # Every hop is checked by OutboundUrlGuard (SSRF protection); Broad SCP download endpoints
   # 302 to a short-lived GCS signed URL, which is public and gets no Authorization header.
-  def download_remote_file!(task_id, url, dest_path: nil)
+  def download_remote_file!(task_id, url, dest_path: nil, message: DOWNLOAD_MESSAGE)
     path = dest_path.presence || File.join(temp_dir, "#{task_id}.download")
     downloaded = 0
     total = nil
@@ -123,7 +153,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
       total = nil if total <= 0
       raise ArgumentError, 'Remote file is too large' if total && total > max_size
 
-      report_download_progress(task_id, downloaded, total)
+      report_download_progress(task_id, downloaded, total, message: message)
 
       File.open(path, 'wb') do |file|
         response.read_body do |chunk|
@@ -135,12 +165,12 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
           next unless now - last_report_at >= PROGRESS_MIN_INTERVAL
 
           last_report_at = now
-          report_download_progress(task_id, downloaded, total)
+          report_download_progress(task_id, downloaded, total, message: message)
         end
       end
     end
 
-    report_download_progress(task_id, downloaded, total)
+    report_download_progress(task_id, downloaded, total, message: message)
     path
   end
 
@@ -158,7 +188,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
     final_path
   end
 
-  def report_download_progress(task_id, downloaded, total)
+  def report_download_progress(task_id, downloaded, total, message: DOWNLOAD_MESSAGE)
     transfer_progress = if total.to_i.positive?
                           ((downloaded.to_f / total) * 100).round
                         end
@@ -170,7 +200,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
       transfer_progress: transfer_progress,
       transfer_downloaded: downloaded,
       transfer_total: total,
-      message: 'Downloading file...'
+      message: message
     }.compact
 
     write_and_broadcast(task_id, payload)
@@ -197,6 +227,7 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
     write_and_broadcast(task_id, payload)
     record_download_failure(fu, message)
     cleanup_remote_download_fu!(fu)
+    ComplianceFragmentsInput.cleanup_remote!(task_id)
   end
 
   # Partial downloads (e.g. aborted at MAX_UPLOAD_SIZE) live under
@@ -207,8 +238,8 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
 
     [
       File.join(temp_dir, "#{task_id}.download"),
-      File.join(temp_dir, "#{task_id}.h5ad"),
-      File.join(temp_dir, "#{task_id}.loom")
+      fragments_temp_path(task_id),
+      *ComplianceFileCheckQueueService::FORMAT_EXTENSIONS.values.map { |ext| File.join(temp_dir, "#{task_id}#{ext}") }
     ].each { |path| FileUtils.rm_f(path) }
   rescue StandardError => e
     Rails.logger.warn(
@@ -247,7 +278,8 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
       source_url: fu.url.presence,
       fu_id: fu.id,
       admin_run: ActiveModel::Type::Boolean.new.cast(fu.admin_run),
-      creator_ip: fu.creator_ip
+      creator_ip: fu.creator_ip,
+      fragments: ComplianceFragmentsInput.describe(ComplianceFragmentsInput.for_task(fu.compliance_task_id, exclude_fu_id: fu.id))
     )
   rescue StandardError => e
     Rails.logger.error(

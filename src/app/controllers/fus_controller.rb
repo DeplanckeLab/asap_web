@@ -9,12 +9,22 @@ class FusController < ApplicationController
     fu_id = params[:fu_id]
     upload_type = resolved_upload_type
     compliance_upload = compliance_upload?(upload_type)
+    # The optional ATAC fragments file of a standalone check: uploaded first, then given to the dataset upload
+    # as fragments_fu_id (ComplianceFragmentsInput).
+    compliance_fragments = compliance_upload && ComplianceFragmentsInput.upload_param?(params[:compliance_input])
     dna_accessibility_upload = dna_accessibility_upload?(upload_type)
     
     # Clean filename
     filename.gsub!(/[()\[\]#?$]/, '')
 
-    if compliance_upload
+    if compliance_fragments
+      begin
+        ComplianceFragmentsInput.validate_upload!(filename: filename, file_size: file_size)
+      rescue ArgumentError => e
+        render json: { error: e.message }, status: :unprocessable_entity
+        return
+      end
+    elsif compliance_upload
       ComplianceFileCheckQueueService.validate_upload!(filename: filename, file_size: file_size)
     end
     if dna_accessibility_upload
@@ -209,9 +219,25 @@ class FusController < ApplicationController
       end
       
       if is_complete
+        if compliance_fragments
+          # Nothing to run yet: the dataset upload names this Fu (fragments_fu_id) when it completes.
+          render json: {
+            fu_id: fu.id,
+            chunk_index: chunk_index,
+            uploaded_size: current_size,
+            complete: true,
+            progress: 100.0,
+            status: fu.status,
+            compliance_input: ComplianceFragmentsInput::UPLOAD_PARAM_VALUE
+          }
+          return
+        end
+
         if compliance_upload?(fu.upload_type)
           schema_id = params[:schema_id].presence || 'scfair_7_1_0'
-          queue_result = ComplianceFileCheckQueueService.call(fu: fu, schema_id: schema_id)
+          queue_result = ComplianceFileCheckQueueService.call(
+            fu: fu, schema_id: schema_id, fragments_fu: compliance_fragments_fu_param
+          )
           progress = 100.0
           render json: {
             fu_id: fu.id,
@@ -221,8 +247,9 @@ class FusController < ApplicationController
             progress: progress,
             task_id: queue_result[:task_id],
             status: queue_result[:status],
-            schema_id: queue_result[:schema_id]
-          }
+            schema_id: queue_result[:schema_id],
+            fragments_filename: queue_result[:fragments_filename]
+          }.compact
           return
         end
 
@@ -920,6 +947,17 @@ class FusController < ApplicationController
 
   def compliance_upload?(upload_type_id)
     UploadType.name_for(upload_type_id) == 'compliance_file_check'
+  end
+
+  # The uploaded fragments file named by the dataset upload of a standalone check (fragments_fu_id), nil when none.
+  def compliance_fragments_fu_param
+    fragments_fu_id = params[:fragments_fu_id].presence
+    return nil if fragments_fu_id.blank?
+
+    fragments_fu = find_fu_for_current_actor(fragments_fu_id)
+    raise ArgumentError, 'Fragments file upload not found: upload it again' unless ComplianceFragmentsInput.fragments_fu?(fragments_fu)
+
+    fragments_fu
   end
 
   def dna_accessibility_upload?(upload_type_id)

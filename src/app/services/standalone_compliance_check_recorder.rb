@@ -4,12 +4,14 @@
 # Omits field_values and checks_catalog from result_json — those are large and
 # reconstructible; errors/warnings/valid_checks/summary are the durable outcome.
 # facet_metadata (label/ontology id/cell counts per facet) goes to metadata_json so
-# result_json stays small.
+# result_json stays small. fragments: the optional ATAC fragments file checked with the
+# dataset ({ url:, filename: }), stored as result_json['fragments_input'] so a cached
+# result is reused only for the same inputs (StandaloneComplianceCheck.latest_matching).
 class StandaloneComplianceCheckRecorder
   OMIT_RESULT_KEYS = %w[field_values checks_catalog facet_metadata].freeze
 
   class << self
-    def record_completed!(task_id:, result:, filename:, schema_id:, user_id: nil, source_url: nil, fu_id: nil, admin_run: false, creator_ip: nil)
+    def record_completed!(task_id:, result:, filename:, schema_id:, user_id: nil, source_url: nil, fu_id: nil, admin_run: false, creator_ip: nil, fragments: nil)
       StandaloneComplianceCheck.create!(
         task_id: task_id,
         filename: filename,
@@ -23,12 +25,12 @@ class StandaloneComplianceCheckRecorder
         passed: ActiveModel::Type::Boolean.new.cast(result.fetch(:valid) { result.fetch('valid') }),
         status: 'completed',
         checked_at: parse_checked_at(result.fetch(:validated_at) { result.fetch('validated_at') }),
-        result_json: persistable_result(result),
+        result_json: with_fragments_input(persistable_result(result), fragments),
         metadata_json: facet_metadata(result)
       )
     end
 
-    def record_failed!(task_id:, error_message:, filename: nil, schema_id: nil, user_id: nil, source_url: nil, fu_id: nil, format: nil, admin_run: false, creator_ip: nil)
+    def record_failed!(task_id:, error_message:, filename: nil, schema_id: nil, user_id: nil, source_url: nil, fu_id: nil, format: nil, admin_run: false, creator_ip: nil, fragments: nil)
       StandaloneComplianceCheck.create!(
         task_id: task_id,
         filename: filename,
@@ -42,14 +44,24 @@ class StandaloneComplianceCheckRecorder
         passed: false,
         status: 'failed',
         checked_at: Time.current,
-        result_json: {
-          'error' => error_message.to_s,
-          'valid' => false
-        }
+        result_json: with_fragments_input(
+          {
+            'error' => error_message.to_s,
+            'valid' => false
+          },
+          fragments
+        )
       )
     end
 
     private
+
+    def with_fragments_input(hash, fragments)
+      input = (fragments || {}).to_h.transform_keys(&:to_s).slice('url', 'filename').compact_blank
+      return hash if input.empty?
+
+      hash.merge(StandaloneComplianceCheck::FRAGMENTS_INPUT_KEY => input)
+    end
 
     def persistable_result(result)
       hash = result.deep_stringify_keys

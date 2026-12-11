@@ -9,6 +9,7 @@
     <h1 class="text-3xl font-bold text-gray-900">Standalone scFAIR Compliance Check</h1>
     <p class="mt-2 text-gray-600">
       Upload a single <code>.loom</code> or <code>.h5ad</code> file and run compliance checks.
+      For an ATAC dataset, you can add its fragments file.
     </p>
   </div>
 
@@ -66,6 +67,45 @@
              class="w-full border rounded p-2"
              data-isolated-compliance-target="urlInput"
              data-action="input->isolated-compliance#urlChanged">
+    </div>
+
+    <%# Optional ATAC fragments file (schema_atac.md "scATAC-seq Asset: Fragments File"), in the same mode as the dataset. %>
+    <div class="mt-4 border border-gray-200 rounded-lg p-4 bg-gray-50">
+      <div class="flex flex-wrap items-baseline gap-x-2">
+        <span class="text-sm font-medium text-gray-700">Fragments file (ATAC datasets)</span>
+        <span class="text-xs text-gray-500">optional</span>
+      </div>
+      <p class="text-xs text-gray-600 mt-1">
+        Only for datasets whose assay is sc/snATAC-seq (<code>EFO:0920117</code>) or a descendant, e.g. scATAC-seq or 10x multiome.
+        The <a href="https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/schema_atac.md#scatac-seq-asset-fragments-file" class="text-blue-600 hover:underline" target="_blank" rel="noopener">atac schema</a>
+        requires exactly one fragments file with the dataset: a bgzip-compressed <code>.tsv.bgz</code>.
+        It is checked only when given (format, chromosomes, barcodes against the dataset); without it, an ATAC dataset gets a warning.
+      </p>
+      <div class="mt-2 flex flex-wrap items-center gap-3" data-isolated-compliance-target="fragmentsUploadWrap">
+        <input type="file"
+               accept=".bgz"
+               class="hidden"
+               data-isolated-compliance-target="fragmentsFileInput"
+               data-action="change->isolated-compliance#fragmentsFileSelected">
+        <button type="button"
+                class="px-3 py-1.5 text-sm border border-gray-300 bg-white rounded-md hover:bg-gray-100"
+                data-action="click->isolated-compliance#openFragmentsPicker">
+          Select fragments file
+        </button>
+        <button type="button"
+                class="hidden px-3 py-1.5 text-sm text-gray-600 hover:underline"
+                data-isolated-compliance-target="fragmentsClearButton"
+                data-action="click->isolated-compliance#clearFragmentsFile">
+          Remove
+        </button>
+      </div>
+      <div class="hidden mt-2" data-isolated-compliance-target="fragmentsUrlWrap">
+        <input type="url"
+               placeholder="https://example.org/fragments.tsv.bgz"
+               class="w-full border rounded p-2 bg-white"
+               data-isolated-compliance-target="fragmentsUrlInput"
+               data-action="input->isolated-compliance#fragmentsUrlChanged">
+      </div>
     </div>
 
     <div class="mt-4 hidden" data-isolated-compliance-target="fileInfo"></div>

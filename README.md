@@ -191,6 +191,10 @@ Set the served OpenAPI spec server URL and examples from `HOST` (`asap.epfl.ch` 
 
 The codebase includes validators and compliance reporting for [scFAIR](https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/README.md) (H5AD and Loom). Rules are driven from YAML under `src/config/scfair/`. Services under `src/app/services/scfair/` power the compliance UI and file checks.
 
+The rules file `src/config/scfair/7.1.0/rules.yaml` is dedicated to the public domain under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), like the scFAIR schema, so that other tools (e.g.
+[scfairio](https://github.com/scFAIR/scfairio)) can bundle it; the rest of ASAP is under the GPL-3.0 (`license.txt`).
+
 Standalone file check (`/compliance/file-check`) uses a two-step pipeline:
 
 1. **Extraction** — `ScfairMinimalExtractService` runs the Python parser (`scripts/scfair_loom_h5ad_extract_parser.py`) to produce JSON matching `src/config/scfair/minimal_extract_spec.json` (extraction only, no checks).

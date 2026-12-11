@@ -1,5 +1,11 @@
 # scFAIR schema 7.1.0 compliance rules for validators.
 #
+# SPDX-License-Identifier: CC0-1.0
+# This rules file is dedicated to the public domain under CC0 1.0 Universal
+# (https://creativecommons.org/publicdomain/zero/1.0/), like the scFAIR schema it implements: it may be copied,
+# changed and reused without restriction (scfairio bundles a copy). The rest of ASAP is under the GPL-3.0
+# (license.txt).
+#
 # This file drives ASAP scFAIR validators (H5AD + Loom), the compliance report UI,
 # and check-detail popups. Ruby code loads it via Scfair::Rules (rules.rb).
 #

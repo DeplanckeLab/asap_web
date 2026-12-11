@@ -31,7 +31,7 @@ class ComplianceUnfinishedUploads
       return if admin
 
       own = user ? scope.where(user_id: user.id) : scope.where(user_id: nil, project_key: sandbox_key.to_s)
-      expire!(own, older_than: ACTOR_IDLE)
+      expire!(own, older_than: ACTOR_IDLE) if own.count >= MAX_PER_ACTOR
       if own.count >= MAX_PER_ACTOR
         raise ArgumentError, "You already have #{MAX_PER_ACTOR} unfinished file-check uploads: finish one of them " \
                              '(run the check again on the same file to resume it) or start again in an hour'

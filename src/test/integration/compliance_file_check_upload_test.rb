@@ -323,6 +323,14 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  test 'an idle unfinished upload is kept while its actor is under the limit' do
+    idle = Fu.find(start_upload!('data1.h5ad')['fu_id'])
+    make_idle!(idle, 2.hours.ago)
+    start_upload!('data2.h5ad')
+    assert_response :success
+    assert Fu.exists?(idle.id), 'Resumable until it is a day old'
+  end
+
   test 'guest sessions from one address have at most ten unfinished uploads together' do
     first = Fu.find(start_upload!('atac.h5ad')['fu_id'])
     assert first.creator_ip.present?

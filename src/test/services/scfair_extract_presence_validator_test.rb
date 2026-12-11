@@ -30,4 +30,20 @@ class ScfairExtractPresenceValidatorTest < TestBaseWithoutFixtures
 
     assert_equal %w[var/feature_length var/feature_name var/feature_reference var/feature_type], var_presence_errors(values).sort
   end
+
+  test 'enum values match exactly; a case-only difference says what was expected' do
+    values = {
+      'obs/suspension_type' => %w[Cell nucleus],
+      'obs/tissue_type' => ['tissue', 'Cell line', 'blood']
+    }
+    errors = Scfair::ExtractPresenceValidator.new(field_values: values, format: 'h5ad').call[:errors]
+    suspension = errors.find { |entry| entry[:field] == 'obs/suspension_type' }
+    tissue = errors.find { |entry| entry[:field] == 'obs/tissue_type' }
+
+    assert_equal 'invalid_value_case', suspension[:code]
+    assert_includes suspension[:message], "found 'Cell', expected 'cell'"
+    assert_equal 'invalid_value', tissue[:code]
+    assert_includes tissue[:message], "'Cell line', 'blood'"
+    assert_includes tissue[:message], 'Allowed (exact, case-sensitive): tissue, organoid, cell line, primary cell culture'
+  end
 end

@@ -43,8 +43,9 @@ class StandaloneOntologyComplianceChecker
   end
 
   def validate_enum(path, valid_values, values)
-    valid = valid_values.map(&:downcase).to_set
-    invalid = values.reject { |v| valid.include?(v.to_s.downcase) }
+    # Exact match: schema values are case-sensitive.
+    valid = valid_values.map(&:to_s).to_set
+    invalid = values.reject { |v| valid.include?(v.to_s) }
     if invalid.any?
       @errors << {
         field: path,

@@ -76,18 +76,28 @@ module Scfair
       column.is_a?(Hash) ? column : nil
     end
 
+    # Enum values match exactly (schema values are case-sensitive): a value that matches only when case is ignored
+    # fails with a hint ("found 'Cell', expected 'cell'").
     def check_enum(path, errors)
       field_name = path.to_s.split('/').last
       allowed = Rules.enum_field_values(field_name)
       return if allowed.empty?
 
-      invalid = values_for(path).reject { |v| allowed.any? { |a| a.casecmp?(v) } }
+      invalid = values_for(path).reject { |v| allowed.include?(v) }
       return if invalid.empty?
 
-      errors << {
-        field: path,
-        message: "Invalid value(s): #{invalid.first(5).join(', ')}. Allowed: #{allowed.join(', ')}"
-      }
+      hints = invalid.filter_map do |value|
+        match = allowed.find { |candidate| candidate.casecmp?(value.strip) }
+        "found '#{value}', expected '#{match}'" if match
+      end
+      values = invalid.first(5).map { |value| "'#{value}'" }.join(', ')
+      errors << if hints.size == invalid.size
+                  CheckResult.presence(field: path, format: @format, status: 'failed', code: 'invalid_value_case',
+                                       values: values, hints: hints.first(5).join('; '))
+                else
+                  CheckResult.presence(field: path, format: @format, status: 'failed', code: 'invalid_value',
+                                       values: values, allowed: allowed.join(', '))
+                end
     end
   end
 end

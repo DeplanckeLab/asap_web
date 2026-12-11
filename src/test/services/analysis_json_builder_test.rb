@@ -482,4 +482,26 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
     assert_equal ['X', "layers['norm_1']", "var['_hvg_2_vst']", "obsm['_pca_3_pca_50D']", "obsm['_umap_4_umap_2D']",
                   "obs['_clust_5_leiden']", "var['_de_6_wilcoxon']"].sort, items.map { |item| item['location'] }.uniq.sort
   end
+
+  # Older v8 parsing runs only stored "rails parse[...]": the builder rebuilds the parse.v8.py command. For an AnnData
+  # input, --sel names the HDF5 group (Basic.h5ad_v8_sel_path: "X" -> /X, a layer name -> /layers/<name>) for every
+  # AnnData parse type (Basic::ANNDATA_PARSE_FILE_TYPES: H5AD, ZARR, H5MU), as parse.rake does; other types keep the
+  # stored value. Before commit 05c01b3e only H5AD was normalised.
+  test 'reconstructed parse command normalises --sel for H5AD, ZARR and H5MU inputs' do
+    project = Struct.new(:user_id, :key, :parsing_attrs_json, :organism_id, :input_filename, keyword_init: true)
+                    .new(user_id: 1, key: 'SELTEST', parsing_attrs_json: '{}', organism_id: 35, input_filename: 'input')
+    builder = AnalysisJsonBuilder.new(project: project, loom_filepath: 'parsing/output.loom')
+    builder.define_singleton_method(:resolve_parsing_upload_location) { nil }
+    sel_for = lambda do |file_type, sel_name|
+      command = builder.send(:reconstruct_v8_parse_command, { 'file_type' => file_type, 'sel_name' => sel_name })
+      command['opts'].find { |opt| opt['opt'] == '--sel' }&.dig('value')
+    end
+
+    %w[H5AD ZARR H5MU].each do |file_type|
+      assert_equal '/layers/counts', sel_for.call(file_type, 'counts'), "--sel of a #{file_type} layer"
+      assert_equal '/X', sel_for.call(file_type, 'X'), "--sel of the #{file_type} X"
+    end
+    assert_equal '/layers/counts', sel_for.call('zarr', 'counts'), 'the file type is compared in upper case'
+    assert_equal 'counts', sel_for.call('LOOM', 'counts'), 'a Loom --sel is passed as stored'
+  end
 end

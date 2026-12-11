@@ -261,6 +261,15 @@ column_values:
   optional_obs:
     - strain_or_genetic_background_term_id
     - strain_or_genetic_background
+  # Values checked as written, before any trimming (obs.value_format): the obs multi_value_fields join their
+  # terms with exactly the delimiter " || " (no other spacing, no empty term), and a value of those columns or of
+  # the columns below has no leading or trailing whitespace. Enum columns (tissue_type, suspension_type, ...)
+  # are matched exactly by their own checks.
+  trimmed_obs:
+    - assay_ontology_term_id
+    - assay
+    - strain_or_genetic_background_term_id
+    - strain_or_genetic_background
   # Storage type of the schema columns (extract dtype), from their Type rows; .h5ad, AnnData-Zarr and .h5mu only
   # (Loom stores plain arrays). The int columns of the spatial schema (array_row, array_col, in_tissue) are
   # checked under extension.spatial.obs.
@@ -641,7 +650,8 @@ uns_optional_rules:
 # Used by ontology.format checks before database resolution.
 ontology_term_formats:
   obo:
-    pattern: '^[A-Za-z]+:\d+$'
+    # Anchored on the whole string (\A ... \z): ^ and $ in Ruby match at line breaks, so "CL:0000057\nx" passed.
+    pattern: '\A[A-Za-z]+:\d+\z'
     requirement: 'Terms must use OBO-style PREFIX:ID format (e.g. %{example})'
     example: 'CL:0000540'
     invalid_message: "Invalid ontology term format: '%{term}'. Expected OBO format (PREFIX:ID) like '%{example}'"
@@ -771,6 +781,25 @@ constants:
     - EnsemblMetazoa
     - EnsemblPlants
     - EnsemblCOVID-19
+  # ERCC spike-in identifiers allowed in the var index (schema.md var index: "an ERCC Spike-In identifier
+  # (e.g. "ERCC-00002") from cms_095047.txt"). The 92 ERCC_ID values of Thermo Fisher's
+  # https://assets.thermofisher.com/TFS-Assets/LSG/manuals/cms_095047.txt (downloaded 11 Dec 2026, Last-Modified
+  # 22 May 2024, SHA-256 f97e5cbeae2b284542370e8cd430320aa37310d0b5785dcd2fff5b33051d93ce); the same 92 IDs as
+  # CELLxGENE's genes_ercc.csv.gz (single-cell-curation, cellxgene_schema/gencode_files). Matched exactly.
+  ercc_spike_in_ids: [
+      ERCC-00002, ERCC-00003, ERCC-00004, ERCC-00009, ERCC-00012, ERCC-00013, ERCC-00014, ERCC-00016,
+      ERCC-00017, ERCC-00019, ERCC-00022, ERCC-00024, ERCC-00025, ERCC-00028, ERCC-00031, ERCC-00033,
+      ERCC-00034, ERCC-00035, ERCC-00039, ERCC-00040, ERCC-00041, ERCC-00042, ERCC-00043, ERCC-00044,
+      ERCC-00046, ERCC-00048, ERCC-00051, ERCC-00053, ERCC-00054, ERCC-00057, ERCC-00058, ERCC-00059,
+      ERCC-00060, ERCC-00061, ERCC-00062, ERCC-00067, ERCC-00069, ERCC-00071, ERCC-00073, ERCC-00074,
+      ERCC-00075, ERCC-00076, ERCC-00077, ERCC-00078, ERCC-00079, ERCC-00081, ERCC-00083, ERCC-00084,
+      ERCC-00085, ERCC-00086, ERCC-00092, ERCC-00095, ERCC-00096, ERCC-00097, ERCC-00098, ERCC-00099,
+      ERCC-00104, ERCC-00108, ERCC-00109, ERCC-00111, ERCC-00112, ERCC-00113, ERCC-00116, ERCC-00117,
+      ERCC-00120, ERCC-00123, ERCC-00126, ERCC-00130, ERCC-00131, ERCC-00134, ERCC-00136, ERCC-00137,
+      ERCC-00138, ERCC-00142, ERCC-00143, ERCC-00144, ERCC-00145, ERCC-00147, ERCC-00148, ERCC-00150,
+      ERCC-00154, ERCC-00156, ERCC-00157, ERCC-00158, ERCC-00160, ERCC-00162, ERCC-00163, ERCC-00164,
+      ERCC-00165, ERCC-00168, ERCC-00170, ERCC-00171
+  ]
   feature_reference_policy:
     spike_in_taxon: NCBITaxon:32630
     covid_taxon: NCBITaxon:2697049
@@ -2054,6 +2083,7 @@ checks:
     - obs.label_pairs
     - obs.required_presence
     - obs.missing_values
+    - obs.value_format
     - uns.required_presence
     - schema.version
     - schema.reference
@@ -2122,6 +2152,26 @@ checks:
         than the %{kept} the extract keeps; the rules that compare them on the same cell did not see %{cells} cells'
       truncated_uncounted: 'Not fully verified: the obs columns %{columns} hold more than the %{kept} distinct per-cell
         combinations the extract keeps; the rules that compare them on the same cell did not see every cell'
+  obs.value_format:
+    label: Values written exactly
+    summary: 'Multi-term values join their terms with exactly " || ", with no empty term and no space around a
+      term; ontology IDs and labels have no leading or trailing whitespace (column_values.trimmed_obs and the obs
+      multi_value_fields).'
+    rollup:
+    - Reads the distinct values of each column as stored, before any trimming
+    - 'Fails a column when a value has leading or trailing whitespace, a separator other than exactly " || "
+      (e.g. "||", " | ", "  || "), or an empty term (e.g. "CL:0000057 || ")'
+    - Extracts made before the values were kept as stored are reported as not verified
+    messages:
+      passed: '%{path}: values written exactly'
+      bad_format: '%{path}: %{count} distinct value(s) not written as the schema requires (%{issues}); e.g. %{examples}'
+      issue_spaces: leading or trailing whitespace
+      issue_delimiter: 'terms not separated by exactly "%{delimiter}"'
+      issue_empty: an empty term
+      partial: '%{path}: values written exactly in the %{count} distinct values the extract lists; not fully verified,
+        the column has more distinct values than the extract keeps'
+      not_extracted: 'Not verified: the extract of this file predates the per-column counts; values are compared
+        after trimming. Re-run the compliance check to verify them as written'
   obs.missing_values:
     label: Missing values in obs columns
     summary: 'Every observation has a value in each REQUIRED obs column, and in each conditionally REQUIRED
@@ -2250,7 +2300,8 @@ checks:
         summary: 'Feature identifiers must follow schema rules: ERCC spike-in IDs
           or Ensembl gene_id without version suffix.'
         checks_performed:
-        - 'Spike-in rows (or ERCC-prefixed IDs): ERCC-\d+ pattern (e.g. ERCC-0003)'
+        - 'Spike-in rows (or ERCC-prefixed IDs): one of the 92 ERCC IDs of cms_095047.txt (constants.ercc_spike_in_ids,
+          e.g. ERCC-00002), matched exactly'
         - 'Ensembl gene IDs: must not include a version suffix when prefixed with
           ENS'
         - Gene reference membership at ensembl_release is checked separately under

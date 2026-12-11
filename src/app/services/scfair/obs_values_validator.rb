@@ -7,11 +7,17 @@ module Scfair
   #   an OPTIONAL column is a warning.
   # - h5ad.column_types (each field's Type row): bool columns are numpy bool, categorical fields categorical with
   #   str categories; declared categories no observation uses are a warning. .h5ad, AnnData-Zarr and .h5mu only.
+  # - obs.value_format: values as stored, before any trimming: the obs multi_value_fields join their terms with
+  #   exactly the delimiter, with no empty term; their values and those of column_values.trimmed_obs have no
+  #   leading or trailing whitespace.
   # Extracts made before these counts existed are reported as not verified (a warning), never as passed.
   class ObsValuesValidator
     MISSING_CHECK_ID = 'obs.missing_values'
     TYPES_CHECK_ID = 'h5ad.column_types'
+    FORMAT_CHECK_ID = 'obs.value_format'
     EXAMPLES = 3
+    # Any run of "|" with the spaces around it: each must be exactly the delimiter.
+    SEPARATOR = /\s*\|+\s*/
 
     def initialize(field_values:, format:, extract: nil)
       @field_values = field_values || {}
@@ -24,6 +30,7 @@ module Scfair
       @warnings = []
       @valid_checks = []
       validate_missing_values
+      validate_value_format
       if @format == 'h5ad'
         validate_types
         validate_unused_categories
@@ -93,6 +100,59 @@ module Scfair
                                                               requirement: label)
         end
       end
+    end
+
+    def validate_value_format
+      columns = obs_columns
+      if columns.nil?
+        record(FORMAT_CHECK_ID, 'obs', 'warning', 'not_extracted') if format_checked_columns.any? { |name| present_schema_obs_columns.include?(name) }
+        return
+      end
+
+      delimiter = Rules.multi_value_delimiter
+      format_checked_columns.each do |name|
+        block = @extract.dig('obs', 'columns', name)
+        next unless block.is_a?(Hash) && columns.key?(name)
+
+        values = Array(block['distinct_values']).map(&:to_s).reject { |value| value.strip.empty? }
+        next if values.empty?
+
+        path = Rules.field_path(@format, :obs, name)
+        multi = Rules.multi_value_field?(name)
+        bad = values.filter_map do |value|
+          issues = value_format_issues(value, multi, delimiter)
+          [value, issues] if issues.any?
+        end
+        if bad.any?
+          issues = bad.flat_map(&:last).uniq.map do |issue|
+            Rules.check_message(FORMAT_CHECK_ID, "issue_#{issue}", format: @format, delimiter: delimiter)
+          end
+          examples = bad.first(EXAMPLES).map { |value, _| value.inspect }.join(', ')
+          record(FORMAT_CHECK_ID, path, 'failed', 'bad_format', path: path, count: bad.size, issues: issues.join(', '),
+                                                                examples: examples)
+        elsif block['truncated']
+          record(FORMAT_CHECK_ID, path, 'warning', 'partial', path: path, count: values.size)
+        else
+          record(FORMAT_CHECK_ID, path, 'passed', 'passed', path: path)
+        end
+      end
+    end
+
+    def format_checked_columns
+      multi = Rules.multi_value_fields_config[:fields].select { |_name, cfg| cfg[:layer].to_s == 'obs' }.keys
+      (multi + Rules.trimmed_obs_fields).uniq
+    end
+
+    # [:spaces, :delimiter, :empty] issues of one value as stored.
+    def value_format_issues(value, multi, delimiter)
+      issues = []
+      issues << :spaces if value != value.strip
+      return issues unless multi
+
+      text = value.strip
+      issues << :delimiter if text.scan(SEPARATOR).any? { |separator| separator != delimiter }
+      issues << :empty if text.include?('|') && text.split(SEPARATOR, -1).any?(&:empty?)
+      issues
     end
 
     def validate_types

@@ -5,7 +5,6 @@ module Scfair
   class VarIndexValidator
     CHECK_PREFIX = 'var.index'
     SPIKE_IN_BIOTYPE = 'spike-in'
-    ERCC_PATTERN = /\AERCC-\d+\z/i
     ENSEMBL_ID_PATTERN = /\AENS[A-Z]*\d+\z/
     EXAMPLE_LIMIT = 3
     # ASAP's Accession is not unique: genes not found in Ensembl all get UNKNOWN_ID, and several rows can share an
@@ -171,7 +170,10 @@ module Scfair
       return "#{id.presence || '(blank)'}: identifier must be non-empty" if id.blank?
 
       if spike_in_row?(biotype, id)
-        return "#{id}: spike-in var index must be an ERCC identifier (e.g. ERCC-0003)" unless id.match?(ERCC_PATTERN)
+        unless Rules.ercc_spike_in_id?(id)
+          return "#{id}: spike-in var index must be one of the 92 ERCC identifiers of cms_095047.txt, " \
+                 'written exactly (e.g. ERCC-00002)'
+        end
 
         return nil
       end

@@ -68,6 +68,41 @@ class ScfairObsValuesValidatorTest < TestBaseWithoutFixtures
     assert(result[:valid_checks].none? { |entry| entry[:status] == 'passed' })
   end
 
+  test 'multi-term values join their terms with exactly " || ", no empty term, no surrounding spaces' do
+    doc = extract(columns: {
+      'cell_type_ontology_term_id' => complete(['CL:0000057 || CL:0000236', 'CL:0000057||CL:0000236',
+                                                'CL:0000057  || CL:0000236', 'CL:0000057 || ', ' CL:0000057']),
+      'cell_type' => complete(['B cell || fibroblast', 'fibroblast']),
+      'assay_ontology_term_id' => complete(['EFO:0009899 ']),
+      'donor_id' => complete([' d1 '])
+    })
+    result = run_checks(doc)
+    failed = result[:errors].select { |entry| entry[:check_id] == 'obs.value_format' }
+
+    assert_equal %w[obs/assay_ontology_term_id obs/cell_type_ontology_term_id], failed.map { |entry| entry[:field] }.sort
+    cell_type = failed.find { |entry| entry[:field] == 'obs/cell_type_ontology_term_id' }[:message]
+    assert_includes cell_type, '4 distinct value(s)'
+    assert_includes cell_type, 'terms not separated by exactly " || "'
+    assert_includes cell_type, 'an empty term'
+    assert_includes cell_type, 'leading or trailing whitespace'
+    assert(result[:valid_checks].any? { |c| c[:check_id] == 'obs.value_format' && c[:field] == 'obs/cell_type' && c[:status] == 'passed' })
+    # donor_id is free text: not in the checked columns.
+    assert(result[:valid_checks].none? { |c| c[:check_id] == 'obs.value_format' && c[:field] == 'obs/donor_id' })
+  end
+
+  test 'value format is not verified on a truncated value list or an old extract' do
+    column = complete(['CL:0000057']).merge('truncated' => true)
+    result = run_checks(extract(columns: { 'cell_type_ontology_term_id' => column }))
+    warning = result[:warnings].find { |entry| entry[:check_id] == 'obs.value_format' }
+    assert_equal 'obs/cell_type_ontology_term_id', warning[:field]
+    assert_includes warning[:message], 'not fully verified'
+
+    old = extract(columns: { 'cell_type_ontology_term_id' => { 'distinct_values' => ['CL:0000057'] } })
+    result = run_checks(old)
+    assert(result[:warnings].any? { |entry| entry[:check_id] == 'obs.value_format' && entry[:message].start_with?('Not verified') })
+    assert(result[:errors].none? { |entry| entry[:check_id] == 'obs.value_format' })
+  end
+
   test 'bool columns must be numpy bool: a nullable-boolean is a type error, not a missing column' do
     doc = extract(
       columns: { 'is_primary_data' => complete(%w[True], dtype: 'nullable-boolean') },

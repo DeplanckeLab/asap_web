@@ -250,6 +250,12 @@ module Scfair
       nil
     end
 
+    # obs columns whose values must have no leading or trailing whitespace besides the multi_value_fields
+    # (column_values.trimmed_obs).
+    def trimmed_obs_fields
+      Array(data.dig(:column_values, :trimmed_obs)).map(&:to_s).freeze
+    end
+
     # Storage types of the schema columns: { 'bool' => { label:, dtypes: [...], obs: [...], var: [...] }, ... }.
     def column_types
       (data.dig(:column_values, :types) || {}).each_with_object({}) do |(type, cfg), out|
@@ -411,6 +417,15 @@ module Scfair
 
     def ensembl_database_values
       Array(data.dig(:constants, :ensembl_database_values)).map(&:to_s).freeze
+    end
+
+    # The 92 ERCC spike-in identifiers of cms_095047.txt (constants.ercc_spike_in_ids).
+    def ercc_spike_in_ids
+      @ercc_spike_in_ids ||= Array(data.dig(:constants, :ercc_spike_in_ids)).map(&:to_s).to_set.freeze
+    end
+
+    def ercc_spike_in_id?(id)
+      ercc_spike_in_ids.include?(id.to_s)
     end
 
     def feature_reference_taxa

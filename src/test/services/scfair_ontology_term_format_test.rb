@@ -16,6 +16,37 @@ class ScfairOntologyTermFormatTest < TestBaseWithoutFixtures
     refute Scfair::Rules.ontology_term_matches_prefixes?('CVCL_0031', %w[UBERON])
   end
 
+  test 'the obo pattern matches the whole string, not one line of it' do
+    refute Scfair::Rules.obo_ontology_term_format?("CL:0000057\nnot a term")
+    refute Scfair::Rules.obo_ontology_term_format?("junk\nCL:0000057")
+    refute Scfair::Rules.obo_ontology_term_format?("CL:0000057\n")
+  end
+
+  # Every value pattern of rules.yaml is anchored on the whole string (\A ... \z); grouper_message_pattern is a
+  # search over report messages, not a value pattern.
+  test 'rules.yaml value patterns are anchored with \\A and \\z' do
+    patterns = []
+    walk = lambda do |node, path|
+      case node
+      when Hash
+        node.each do |key, value|
+          if key.to_s.end_with?('pattern') && value.is_a?(String) && key.to_s != 'grouper_message_pattern'
+            patterns << ["#{path}#{key}", value]
+          end
+          walk.call(value, "#{path}#{key}.")
+        end
+      when Array
+        node.each { |value| walk.call(value, path) }
+      end
+    end
+    walk.call(YAML.safe_load_file(Scfair::Rules.for.rules_path.to_s, aliases: true), '')
+
+    assert patterns.size >= 5, patterns.inspect
+    patterns.each do |key, pattern|
+      assert pattern.start_with?('\\A') && pattern.end_with?('\\z'), "#{key}: #{pattern}"
+    end
+  end
+
   test 'assay requires obo format only' do
     assert Scfair::Rules.valid_ontology_term_identifier_format?('EFO:0009899', 'assay_ontology_term_id')
     refute Scfair::Rules.valid_ontology_term_identifier_format?('CVCL_1P02', 'assay_ontology_term_id')

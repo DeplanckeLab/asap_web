@@ -24,7 +24,7 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
 
   test 'resolves var/_index storage path as var index' do
     result = validate({
-      'var/_index#series' => %w[ENSG00000186092 ERCC-0003],
+      'var/_index#series' => %w[ENSG00000186092 ERCC-00003],
       'var/feature_biotype#series' => %w[gene spike-in]
     })
 
@@ -32,9 +32,23 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     assert result[:valid_checks].any? { |c| c[:field] == SCHEMA_FIELD && c[:status] == 'passed' }
   end
 
+  test 'spike-in identifiers must be one of the 92 ERCC IDs of cms_095047.txt, written exactly' do
+    assert_equal 92, Scfair::Rules.ercc_spike_in_ids.size
+    %w[ERCC-0003 ERCC-00001 ercc-00002 ERCC-00002.1].each do |id|
+      result = validate({
+        'var/_index#series' => ['ENSG00000186092', id],
+        'var/feature_biotype#series' => %w[gene spike-in]
+      })
+      format_check = result[:valid_checks].find { |c| c[:field] == 'var.index.format' }
+
+      assert_equal 'failed', format_check&.dig(:status), "#{id}: #{result.inspect}"
+      assert(result[:errors].any? { |e| e[:message].include?('92 ERCC identifiers') }, id)
+    end
+  end
+
   test 'fails on duplicate identifiers' do
     result = validate({
-      'var/_index#series' => %w[ENSG00000186092 ENSG00000186092 ERCC-0001]
+      'var/_index#series' => %w[ENSG00000186092 ENSG00000186092 ERCC-00002]
     })
 
     dup_check = result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }
@@ -55,7 +69,7 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     loom_path = Scfair::Rules.var_index_file_path('loom')
     result = validate(
       {
-        "#{loom_path}#series" => %w[ENSG00000186092 ERCC-0001],
+        "#{loom_path}#series" => %w[ENSG00000186092 ERCC-00002],
         '/row_attrs/feature_biotype#series' => %w[gene spike-in]
       },
       format: 'loom'

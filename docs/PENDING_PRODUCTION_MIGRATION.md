@@ -4,7 +4,7 @@ All database schema and data changes to apply on production, in order.
 
 Run each step from the host with `docker-compose exec website bin/rake ...`.
 
-Last updated: 2026-02-20
+Last updated: 2026-12-11 (steps 13-25, December 2026; steps 1-12 date from 2026-02-20)
 
 ---
 
@@ -184,3 +184,272 @@ affected projects.
 ```bash
 docker-compose exec website bin/rake projects:fix_parsing_matrix_data_classes
 ```
+
+---
+
+# December 2026 -- scFAIR validator
+
+Apply in this order. Migrations come before the reference-data sync (step 15),
+which refuses to run without the `cell_ontologies` table and copies only the
+columns the production tables have. The ontology reload (step 16) comes after
+the sync, because the sync deletes production-only `cell_ontologies` rows
+together with their terms.
+
+---
+
+## Step 13 -- Build asap_run v8.12 (on dev, first)
+
+asap_run v8.12 installs zarr-python 3 outside site-packages, in `/opt/zarr3`
+(`ASAP_ZARR_PATH`). The scFAIR extractor (`lib/scfair/scfair_loom_h5ad_extract_parser.py`)
+needs it to read AnnData-Zarr stores (`.zarr.zip` uploads and file checks), and
+preparsing/parsing of `.zarr.zip` uploads need v8.12 or later.
+
+From the repository root, on the dev server:
+
+```bash
+./build_asap_run.sh 8.12
+```
+
+It builds `fabdavid/asap_run:v8.12` from `Dockerfile.v8.12` in `ASAP_RUN_DIR`
+(default `/srv/asap_run_new`), pushes that tag, registers the DockerBuild in the
+development database and pins dev to it. It never touches production nor the
+`:v8` / `:latest` tags. Test on dev, then promote it with step 15.
+
+---
+
+## Step 14 -- Schema migrations (December 2026)
+
+```bash
+docker-compose exec website bin/rake db:migrate
+```
+
+Migrations from 20261205120000 on:
+
+| Timestamp | File | What it does |
+|-----------|------|-------------|
+| 20261205120000 | add_scfair_clade_specific_cell_ontologies | Registers the scFAIR clade ontologies XAO, CEPH, CTENO, PORO, HAO, PO, PSO, PECO in `cell_ontologies` (terms loaded by step 16), links them to their annotation types, widens FBbt from D. melanogaster (7227) to Diptera (7147) |
+| 20261208170000 | add_index_to_fus_project_key | Index on `fus.project_key` (built concurrently) |
+| 20261209120000 | add_publication_progress_to_projects | Adds `projects.publication_progress` (jsonb) |
+| 20261210120000 | add_scfair_gene_policy_to_projects | Adds `projects.scfair_gene_policy` (genes sharing an Ensembl ID in the scFAIR H5AD export) |
+| 20261210160000 | add_isa_lineage_to_cell_ontology_terms | Adds `cell_ontology_terms.isa_lineage`, `cell_ontologies.obo_format_version` and `isa_lineage_version`, and an index on (`identifier`, `cell_ontology_id`); filled by steps 16-17 |
+| 20261210200000 | set_wbls_tax_ids_to_nematoda_and_platyhelminthes | Sets WBls `tax_ids` to Nematoda and Platyhelminthes (6231,6157) instead of C. elegans |
+
+`db:migrate` also applies the 88 migrations dated between 20260218201000 and
+20261205120000 that this file does not list (see `src/db/migrate`).
+
+ChEBI migration: see step 18.
+
+---
+
+## Step 15 -- Promote asap_run v8.12 and the reference data to production
+
+Once v8.12 is tested on dev, from the production instance:
+
+```bash
+docker-compose exec -e RAILS_ENV=production -e DEV_POSTGRES_DB=asap2_development website \
+  bin/rake reference_data:steps_std_methods:sync_from_dev
+```
+
+The task refuses to run unless `RAILS_ENV=production`. Preview first with
+`-e DRY_RUN=1 -e VERBOSE=1`; `DEV_DB_HOST` / `DEV_DB_PORT` (or
+`SOURCE_DATABASE_URL`) point at the development database when it is not on the
+`postgres` host.
+
+It copies Step, StdMethod, Version, DockerImage, DockerBuild, NewsItem,
+CellOntology, OntologyTermType, UploadType, ProjectType, ComplianceSchema,
+Status, ToolType and Tool from development, then runs
+`external_catalog:sync_from_dev` (skip with `SKIP_EXTERNAL_CATALOG=1`).
+`DockerImage.runtime_tag` carries dev's v8.12 pin, and the production compose
+`asap_run` is rebuilt from `Dockerfile.v8.12` when the pin changes (skip with
+`SKIP_COMPOSE=1`). CellOntology rows are matched by id and production-only rows
+are deleted with their terms, so the ontologies created by migration
+20261205120000 end up with dev's ids; step 16 loads their terms.
+
+Optional, afterwards: `./retag_asap_run_major.sh v8` moves `fabdavid/asap_run:v8`
+and `:latest` to the build production now runs. ASAP itself does not need it.
+
+---
+
+## Step 16 -- Reload ontology terms
+
+```bash
+docker-compose exec website bin/rake load_ontologies SKIP_DOWNLOAD=1
+```
+
+With `SKIP_DOWNLOAD=1` every ontology is reimported from its local file
+(`<data_dir>/ontologies/<cell_ontology id>.<format>`), which:
+
+- keeps the `intersection_of` axioms in `content_json` and sets
+  `cell_ontologies.obo_format_version`, both needed by step 17;
+- rewrites the Cellosaurus (CVCL) names, which were stored with a leading space
+  (" HeLa") before commit ef34c44f, so no cell line label matched. The
+  validator now strips the stored name, but the reload fixes the data.
+  Check afterwards (expect 0):
+  `docker-compose exec website bin/rails runner 'p CellOntologyTerm.joins(:cell_ontology).where(cell_ontologies: { tag: "CVCL" }).where("cell_ontology_terms.name LIKE ?", " %").count'`
+
+An ontology without a local file is skipped ("local file missing"), as the
+ontologies added by migration 20261205120000 may be. Download those without
+`SKIP_DOWNLOAD`, one tag at a time:
+
+```bash
+docker-compose exec website bin/rake load_ontologies ONTOLOGY_TAG=XAO
+```
+
+(likewise CEPH, CTENO, PORO, HAO, PO, PSO, PECO).
+
+---
+
+## Step 17 -- Compute isa_lineage
+
+```bash
+docker-compose exec website bin/rake extract_ids_from_ontologies
+```
+
+Besides `parent_term_ids` / `lineage` / `children_term_ids` (step 8), it now
+computes `cell_ontology_terms.isa_lineage` (is_a plus the `intersection_of`
+genus, within one ontology file: the scFAIR "descendant") and sets
+`cell_ontologies.isa_lineage_version`. Until then the validator reports
+descent checks as not verified, or falls back to the broader `lineage`.
+Must run after step 16.
+
+---
+
+## Step 18 -- ChEBI load (to be added)
+
+> **TO BE FILLED IN.** A separate change adds a ChEBI migration and its load
+> step (ChEBI terms and names for `experimental_condition_ontology_term_id`).
+> Its commands, and its row in the step 14 table, go here.
+
+---
+
+## Step 19 -- NCBI taxonomy (only if `ncbi_taxonomy_nodes` is empty)
+
+Since commit 798863ff the uns `organism` label is compared with the NCBI
+scientific name of the tax_id (`ncbi_taxonomy_nodes.scientific_name`, from
+names.dmp); without a row, with ASAP's `organisms.name`. The table also gives the
+clade checks (Metazoa / Viridiplantae, clade-specific ontologies). Check it:
+
+```bash
+docker-compose exec website bin/rails runner 'p NcbiTaxonomyNode.count, NcbiTaxonomyNode.where(scientific_name: "").count'
+```
+
+If the first count is 0 (or most names are empty), load the full taxonomy
+(downloads taxdump.tar.gz unless `SKIP_DOWNLOAD=1` and the files are present;
+see the task description for `NCBI_TAXONOMY_DATA_DIR`, `NODES_DMP_PATH`,
+`NAMES_DMP_PATH`, `SEEDED=1`, `PRUNE=1`):
+
+```bash
+docker-compose exec website bin/rake ncbi_taxonomy:load_nodes
+```
+
+---
+
+## Step 20 -- Ensembl genome sequence lists
+
+The sequence names and lengths of the Ensembl genome FASTA, per organism and
+release, for the checks of var `feature_chromosome`, ATAC peaks, the fragments
+file and perturb `derived_genomic_regions`. Without a list these checks report
+"not verified" (a warning).
+
+```bash
+docker-compose exec website bin/rake asap_data:load_genome_sequences
+```
+
+Read from the `.fai` index Ensembl publishes in `fasta/<species>/dna_index/`
+(over HTTPS from ftp.ensembl.org and ftp.ebi.ac.uk), written to
+`<ensembl data dir>/genome_sequences/<division>/<release>/<ensembl_db_name>.tsv`.
+Options (environment variables):
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `ASAP2_REMOTE_DB` | `asap_data_v8` | asap_data database whose organisms are loaded |
+| `ENSEMBL_DATA_DIR` | first existing of `ENSEMBL_DATA_DIR`, `/mnt/asap_data/ensembl`, `<data_dir>/ensembl`, `$PROD_DATA_DIR/ensembl`, `$DATA_DIR/ensembl`, `/data/asap/ensembl` | Ensembl data directory; the lists go to `/mnt/asap_data/ensembl` when it exists (`ENSEMBL_MERGE_DATA_DIRS=true` reads several) |
+| `ENSEMBL_DB_TYPES` | `vertebrates,metazoa,plants` | Ensembl divisions |
+| `ENSEMBL_DB_NAME` | all | Comma list of Ensembl database names (e.g. `homo_sapiens,mus_musculus`) |
+| `ORGANISM_ID` | all | One asap_data organism id |
+| `ENSEMBL_RELEASES` | -- | Comma list of releases (replaces the range below) |
+| `ENSEMBL_RELEASE_FROM` | first release with `dna_index`: 89 (Ensembl), 36 (Ensembl Genomes) | First release |
+| `ENSEMBL_RELEASE_TO` | the organism's `latest_ensembl_release` | Last release |
+| `ALLOW_FASTA_DOWNLOAD` | `false` | `true`: stream the whole FASTA of releases without `dna_index` (about 1 GB for a mammal) |
+| `FORCE` | `false` | `true`: reload lists already stored |
+
+The two flags take `true`, not `1`. Every release of every organism is long:
+start with the releases projects use, e.g.
+`docker-compose exec -e ENSEMBL_DB_NAME=homo_sapiens,mus_musculus -e ENSEMBL_RELEASES=110,115 website bin/rake asap_data:load_genome_sequences`.
+
+---
+
+## Step 21 -- Network: HTTPS to rest.uniprot.org
+
+The `experimental_condition_ontology_term_id` check looks up UniProt accessions
+(`uniprot:` / `anti-uniprot:` terms) at rest.uniprot.org, batched and cached 7
+days (`Scfair::UniprotAccessionLookup`). The containers that run the compliance
+jobs (`ScfairValidationJob`, `ScfairH5adValidationJob`,
+`IsolatedComplianceValidationJob`: the job workers, and `website`) need
+outbound HTTPS to rest.uniprot.org. When it cannot be reached, accessions are
+checked for their format only ("not verified").
+
+Settings (environment, read at boot):
+
+| Variable | Default |
+|----------|---------|
+| `SCFAIR_UNIPROT_SEARCH_URL` | `https://rest.uniprot.org/uniprotkb/search` |
+| `SCFAIR_UNIPROT_OPEN_TIMEOUT_SEC` | `5` |
+| `SCFAIR_UNIPROT_READ_TIMEOUT_SEC` | `10` |
+
+Check from a container (expect `status=:active`):
+
+```bash
+docker-compose exec website bin/rails runner 'p Scfair::UniprotAccessionLookup.new.lookup(["P05112"])'
+```
+
+---
+
+## Step 22 -- Optional: file_formats rows for ZARR and H5MU
+
+The upload form and the file format page already offer ZARR (`.zarr.zip`) and
+H5MU (`.h5mu`) from `FileFormat::BUILT_IN` when `file_formats` has no row for
+them (a row of the same name wins). To store them as rows (not synced by
+step 15):
+
+```bash
+docker-compose exec website bin/rails runner 'FileFormat::BUILT_IN.each { |n, a| FileFormat.find_or_create_by!(name: n) { |f| f.assign_attributes(a) } }'
+```
+
+---
+
+## Step 23 -- Remove COMPLIANCE_USE_EXTRACT_PIPELINE
+
+The legacy Loom validator (`ScfairLoomValidatorService`, with
+`ScfairLoomFileValidatorService`) was deleted: project compliance always uses
+the extract-based file check, which was already the default
+(`COMPLIANCE_USE_EXTRACT_PIPELINE` defaulted to `true`). The variable is no
+longer read: remove it from the production `.env` / docker-compose
+environment. If production had set it to `false`, project compliance reports
+change to the extract-based checks.
+
+---
+
+## Step 24 -- Re-apply fix-form values of ensembl_release (as needed)
+
+`uns/ensembl_release` (Loom `/attrs/ensembl_release`) must now be stored as an
+int for a numbered release (schema.md: "as an int"; only a genebuild date
+"YYYY_MM" is a str). parse.v8.py writes an int, but the compliance fix form
+wrote every `/attrs` value as a str until this release, and the H5AD export
+copies the type. Projects whose release was set from the fix form fail
+`uns.ensembl.release` ("must be stored as an int") until the value is applied
+again from the fix form, which now writes an int.
+
+---
+
+## Step 25 -- Optional: read-only re-validation report
+
+Re-validates project Loom files and compares pass/fail and counts with each
+project's latest stored validation, without writing anything:
+
+```bash
+docker-compose exec website bin/rake compliance_audit:revalidate LIMIT=50 OUT=/tmp/revalidate.json
+```
+
+`PROJECT_IDS=1,2` restricts it to some projects; `MAX_ERRORS` (default 20)
+caps the errors listed per project.

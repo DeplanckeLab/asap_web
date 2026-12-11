@@ -468,7 +468,8 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
   end
 
   test 'pooled sexes of allowed terms pass for any organism; plants pool their PATO terms' do
-    %w[NCBITaxon:9606 NCBITaxon:6239 NCBITaxon:3702].each do |organism|
+    # Homo sapiens, C. elegans, Arabidopsis (Viridiplantae), Porifera and Ctenophora.
+    %w[NCBITaxon:9606 NCBITaxon:6239 NCBITaxon:3702 NCBITaxon:6040 NCBITaxon:10197].each do |organism|
       result = semantic_result({ 'uns/organism_ontology_term_id' => [organism],
                                  'obs/sex_ontology_term_id' => ['PATO:0000384 || PATO:0001340', 'PATO:0000383 || PATO:0000384'] })
       assert_empty field_errors(result, 'sex_ontology_term_id'), organism

@@ -102,10 +102,21 @@ module Scfair
     def validate_atac_modality
       return unless h5mu?
 
-      matrices = @extract.dig('multiome', 'modality', Rules.multiome_extension_rules[:atac_modality], 'matrices')
-      return unless matrices.is_a?(Hash)
+      modality = Rules.multiome_extension_rules[:atac_modality]
+      block = @extract.dig('multiome', 'modality', modality)
+      # A missing modality is reported by MultiomeStructureValidator.
+      return unless block.is_a?(Hash)
 
-      validate_object(matrices, prefix: "mod/#{Rules.multiome_extension_rules[:atac_modality]}/", family: :unpaired_atac)
+      matrices = block['matrices']
+      unless matrices.is_a?(Hash)
+        return record("mod/#{modality}/X", 'warning', message('atac_not_extracted', modality: modality))
+      end
+      # schema_multiome.md: mod['atac'] holds the raw counts of the unpaired scATAC-seq row (X, or raw.X).
+      unless matrices.key?('X') || matrices.key?('raw/X')
+        return record("mod/#{modality}/X", 'failed', message('atac_no_matrix', modality: modality))
+      end
+
+      validate_object(matrices, prefix: "mod/#{modality}/", family: :unpaired_atac)
     end
 
     def validate_object(matrices, prefix:, family:)

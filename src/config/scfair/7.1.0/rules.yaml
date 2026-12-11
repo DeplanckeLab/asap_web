@@ -2750,12 +2750,15 @@ checks:
     - 'scRNA-seq (core), bead-based, paired assay stored as .h5ad, mod[''rna''] of a .h5mu: each cell has a
       non-zero value; no two cells are identical'
     - 'Other spatial assays, unpaired scATAC-seq, mod[''atac''] of a .h5mu: each cell has a non-zero value'
+    - 'mod[''atac''] of a .h5mu without X (and without raw.X) fails: the raw counts of the ATAC modality are REQUIRED'
     - 'Visium spot-based: is_single False, each cell has a non-zero value; is_single True, 4992 rows (14336 for
       EFO:0022860), in_tissue 1 cells non-zero and distinct, at least one in_tissue 0 cell with a non-zero value'
     - 'Counts are computed by the extractor over the whole matrix (streamed by blocks of rows); identical cells
       are found by a 128-bit hash of each cell''s non-zero values'
     messages:
       not_extracted: 'Not verified: the extract holds no matrix content summary (extracted before this check existed, or unreadable); re-run the check to verify X, raw.X and layers'
+      atac_no_matrix: 'mod[''%{modality}''] has no X and no raw.X: the ATAC modality MUST hold its raw counts (schema_multiome.md, unpaired scATAC-seq row)'
+      atac_not_extracted: 'Not verified: the extract holds no matrix summary for mod[''%{modality}'']; re-run the check to verify its raw counts'
       unreadable: '%{matrix} could not be read as a matrix (%{detail})'
       encoding_passed: '%{matrix}: %{encoding}, %{percent}%% zeros'
       not_csr: '%{matrix} has %{percent}%% zero values and is stored as %{encoding}: a matrix with 50%% or more zeros MUST be a scipy.sparse.csr_matrix'

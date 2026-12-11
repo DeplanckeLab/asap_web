@@ -195,6 +195,24 @@ class ScfairMatrixContentValidatorTest < TestBaseWithoutFixtures
     assert_match(/\Araw\.X \(raw counts\): any two cells/, messages(result).find { |m| m.start_with?('raw.X') })
   end
 
+  test 'h5mu: mod atac without X or raw.X fails; an extract without its matrices is not verified' do
+    missing = { 'container' => { 'type' => 'h5mu' }, 'multiome' => { 'modality' => { 'atac' => { 'matrices' => {} } } } }
+    result = validate({ 'X' => raw_counts }, assays: ['EFO:0030059'], extract: missing)
+    assert_equal ["mod['atac'] has no X and no raw.X: the ATAC modality MUST hold its raw counts (schema_multiome.md, unpaired scATAC-seq row)"],
+                 messages(result)
+
+    stale = { 'container' => { 'type' => 'h5mu' }, 'multiome' => { 'modality' => { 'atac' => { 'n_obs' => 3 } } } }
+    result = validate({ 'X' => raw_counts }, assays: ['EFO:0030059'], extract: stale)
+    assert_empty result[:errors]
+    assert_match(/Not verified: the extract holds no matrix summary for mod\['atac'\]/, messages(result, :warnings).first)
+  end
+
+  test 'a declared shape the file does not back is reported unreadable' do
+    bomb = raw_counts('shape' => [20_000_000, 4], 'readable' => false,
+                      'error' => 'declared shape 20000000 x 4 does not match the file: indptr has 7 values (20000001 expected)')
+    assert_match(/X could not be read as a matrix \(.*declared shape 20000000 x 4 does not match the file/, messages(validate('X' => bomb)).first)
+  end
+
   test 'an unreadable matrix is an error' do
     result = validate('X' => { 'encoding' => 'dataframe', 'shape' => nil, 'readable' => false })
     assert_equal ['X could not be read as a matrix (encoding dataframe, shape [])'], messages(result)

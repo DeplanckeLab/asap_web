@@ -165,13 +165,15 @@ class IsolatedComplianceController extends Controller {
     this.renderSourceInfo()
   }
 
-  // Same extension as the project fragments asset (DnaAccessibilityFinalizeService).
+  // Same extensions as the project fragments asset (DnaAccessibilityFinalizeService); the content is checked as
+  // bgzip either way.
   allowedFragmentsExtension(filename) {
-    return (filename || "").trim().toLowerCase().endsWith(".tsv.bgz")
+    const name = (filename || "").trim().toLowerCase()
+    return name.endsWith(".tsv.bgz") || name.endsWith(".tsv.gz")
   }
 
   fragmentsExtensionError() {
-    return "The fragments file must be a bgzip-compressed .tsv.bgz file (schema_atac.md)"
+    return "The fragments file must be a bgzip-compressed .tsv.bgz or .tsv.gz file (schema_atac.md)"
   }
 
   setFile(file) {
@@ -490,7 +492,10 @@ class IsolatedComplianceController extends Controller {
     let startChunkIndex = 0
 
     // Reuse or resume only the same file: uploads are found by stored name (input_file.tsv.bgz), not by content.
-    const resumeInfo = await this.checkUploadStatus(file.name, { fuId: this.fragmentsFuId })
+    const resumeInfo = await this.checkUploadStatus(file.name, {
+      fuId: this.fragmentsFuId,
+      extra: { compliance_input: "fragments" }
+    })
     if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id &&
         resumeInfo.filename === file.name && Number(resumeInfo.total_size) === file.size) {
       if (resumeInfo.complete && Number(resumeInfo.size) === file.size) {
@@ -521,9 +526,10 @@ class IsolatedComplianceController extends Controller {
     throw new Error("Fragments file upload did not complete")
   }
 
-  async checkUploadStatus(filename, { fuId = this.fuId } = {}) {
+  async checkUploadStatus(filename, { fuId = this.fuId, extra = null } = {}) {
     const params = new URLSearchParams({ filename })
     if (fuId) params.append("fu_id", fuId)
+    if (extra) Object.entries(extra).forEach(([key, value]) => params.append(key, value))
     if (this.hasUploadTypeNameValue) {
       params.append("upload_type_name", this.uploadTypeNameValue)
     }

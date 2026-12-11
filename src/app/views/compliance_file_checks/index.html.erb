@@ -78,12 +78,12 @@
       <p class="text-xs text-gray-600 mt-1">
         Only for datasets whose assay is sc/snATAC-seq (<code>EFO:0920117</code>) or a descendant, e.g. scATAC-seq or 10x multiome.
         The <a href="https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/schema_atac.md#scatac-seq-asset-fragments-file" class="text-blue-600 hover:underline" target="_blank" rel="noopener">atac schema</a>
-        requires exactly one fragments file with the dataset: a bgzip-compressed <code>.tsv.bgz</code>.
+        requires exactly one fragments file with the dataset: bgzip-compressed, named <code>.tsv.bgz</code> or <code>.tsv.gz</code>.
         It is checked only when given (format, chromosomes, barcodes against the dataset); without it, an ATAC dataset gets a warning.
       </p>
       <div class="mt-2 flex flex-wrap items-center gap-3" data-isolated-compliance-target="fragmentsUploadWrap">
         <input type="file"
-               accept=".bgz"
+               accept=".bgz,.gz"
                class="hidden"
                data-isolated-compliance-target="fragmentsFileInput"
                data-action="change->isolated-compliance#fragmentsFileSelected">

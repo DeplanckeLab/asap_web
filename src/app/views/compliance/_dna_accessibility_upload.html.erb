@@ -19,7 +19,8 @@
     ATAC / multiome assay detected; fragment assets should be provided separately.
   </p>
   <p class="text-sm text-gray-500 mb-5">
-    Provide both the bgzip-compressed fragments file (<code>.tsv.bgz</code>) and its tabix index (<code>.tsv.bgz.tbi</code>).
+    Provide both the bgzip-compressed fragments file (<code>.tsv.bgz</code> or <code>.tsv.gz</code>) and its tabix index
+    (<code>.tsv.bgz.tbi</code> or <code>.tsv.gz.tbi</code>).
     They are stored under the project parsing directory as
     <code><%= fragments_name %></code> and <code><%= tbi_name %></code>.
   </p>
@@ -29,8 +30,9 @@
         project: project,
         upload_type_name: 'dna_accessibility',
         title: 'Fragments file',
-        accept_label: '.tsv.bgz',
-        accept_attr: '.bgz,application/gzip',
+        accept_label: DnaAccessibilityFinalizeService.allowed_extensions_for('dna_accessibility').join(' or '),
+        accept_extensions: DnaAccessibilityFinalizeService.allowed_extensions_for('dna_accessibility'),
+        accept_attr: '.bgz,.gz,application/gzip',
         url_placeholder: 'https://example.org/path/fragments.tsv.bgz',
         present: fragments_present,
         size: fragments_size,
@@ -40,7 +42,8 @@
         project: project,
         upload_type_name: 'dna_accessibility_tbi',
         title: 'Tabix index',
-        accept_label: '.tsv.bgz.tbi',
+        accept_label: DnaAccessibilityFinalizeService.allowed_extensions_for('dna_accessibility_tbi').join(' or '),
+        accept_extensions: DnaAccessibilityFinalizeService.allowed_extensions_for('dna_accessibility_tbi'),
         accept_attr: '.tbi',
         url_placeholder: 'https://example.org/path/fragments.tsv.bgz.tbi',
         present: tbi_present,

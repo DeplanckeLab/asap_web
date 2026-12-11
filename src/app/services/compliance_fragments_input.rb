@@ -9,7 +9,8 @@ require 'uri'
 #
 # The file is held by its own Fu of the compliance_file_check upload type, linked to the dataset's check by the
 # same compliance_task_id, so a check re-queued by InterruptedJobRecovery still finds it. It is stored as
-# input_file.tsv.bgz, which no dataset can be (ComplianceFileCheckQueueService::ALLOWED_EXTENSIONS):
+# input_file.tsv.bgz whether named .tsv.bgz or .tsv.gz (its content is checked as bgzip either way), a name no
+# dataset can have (ComplianceFileCheckQueueService::ALLOWED_EXTENSIONS):
 # - browser upload: chunked upload through /fus/upload_chunk with compliance_input=fragments (statuses uploading,
 #   uploaded); kept after validation, as the uploaded dataset is;
 # - URL: created with the dataset Fu (status pending), downloaded by IsolatedComplianceUrlDownloadJob after the
@@ -22,7 +23,7 @@ class ComplianceFragmentsInput
   DEFAULT_NAME = 'fragments.tsv.bgz'
   STATUS_PENDING = 'pending'
   STATUS_DOWNLOADED = 'downloaded'
-  # Same extensions as the project fragments asset (dna_accessibility upload).
+  # Same extensions as the project fragments asset (dna_accessibility upload): .tsv.bgz and .tsv.gz.
   ALLOWED_EXTENSIONS = DnaAccessibilityFinalizeService.asset_config_for('dna_accessibility')[:allowed_extensions].freeze
 
   class << self

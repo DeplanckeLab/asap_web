@@ -59,6 +59,17 @@ class ComplianceFileCheckFragmentsTest < ActionDispatch::IntegrationTest
     assert_includes html, 'data-isolated-compliance-target="fragmentsUrlInput"'
   end
 
+  test 'the fragments picker takes .tsv.gz as well as .tsv.bgz' do
+    html = ComplianceFileChecksController.render(
+      :index, layout: false,
+      assigns: { available_schemas: Scfair::CheckCatalog.available_schemas, default_schema_id: Scfair::Rules::DEFAULT_SCHEMA_ID }
+    )
+    picker = html[/<input type="file"[^>]*fragmentsFileInput[^>]*>/m]
+    assert picker, 'Expected the fragments file picker'
+    assert_includes picker, 'accept=".bgz,.gz"'
+    assert_includes html, 'named <code>.tsv.bgz</code> or <code>.tsv.gz</code>'
+  end
+
   # ---------------------------------------------------------------------------------------------- URL mode
 
   test 'URL check with fragments_url queues one task for the dataset and its fragments file' do
@@ -85,6 +96,20 @@ class ComplianceFileCheckFragmentsTest < ActionDispatch::IntegrationTest
     assert_equal ComplianceFragmentsInput::STATUS_PENDING, fragments_fu.status
     assert_equal dataset_fu.project_key, fragments_fu.project_key
     refute_equal dataset_fu.id, fragments_fu.id
+  end
+
+  # The URL's file name is only shown; the file is stored as input_file.tsv.bgz and checked as bgzip.
+  test 'a fragments URL ending in .tsv.gz is taken and stored under the fragments name' do
+    fragments_url = unique_url('atac_fragments.tsv.gz')
+    with_network_stubs do
+      post compliance_file_check_create_path,
+           params: { source: 'url', data_url: unique_url('atac.h5ad'), fragments_url: fragments_url, schema_id: 'scfair_7_1_0' },
+           headers: { 'HTTP_ACCEPT' => 'application/json' }
+    end
+    assert_response :success
+    fragments_fu = fragments_fu_for(JSON.parse(response.body)['task_id'])
+    assert_equal 'atac_fragments.tsv.gz', fragments_fu.name
+    assert_equal ComplianceFragmentsInput::INPUT_FILENAME, fragments_fu.upload_file_name
   end
 
   test 'URL check without fragments_url creates no fragments Fu' do
@@ -198,14 +223,43 @@ class ComplianceFileCheckFragmentsTest < ActionDispatch::IntegrationTest
     assert File.exist?(fragments_fu.file_path.to_s)
   end
 
-  test 'a fragments upload takes only the extension of the project fragments asset' do
-    body = upload_chunk!(filename: 'atac_fragments.tsv.gz', content: 'x', extra: { compliance_input: 'fragments' })
-    assert_response :unprocessable_entity
-    assert_match(/\.tsv\.bgz/, body['error'])
+  test 'a fragments upload takes only the extensions of the project fragments asset' do
+    %w[atac_fragments.tsv atac_fragments.gz atac.h5ad].each do |filename|
+      body = upload_chunk!(filename: filename, content: 'x', extra: { compliance_input: 'fragments' })
+      assert_response :unprocessable_entity
+      assert_equal 'The fragments file must be a bgzip-compressed .tsv.bgz or .tsv.gz file (schema_atac.md)', body['error']
+    end
+  end
 
-    body = upload_chunk!(filename: 'atac.h5ad', content: 'x', extra: { compliance_input: 'fragments' })
-    assert_response :unprocessable_entity
-    assert_match(/\.tsv\.bgz/, body['error'])
+  # Cell Ranger names the file atac_fragments.tsv.gz; the content is still checked as bgzip.
+  test 'a fragments file named .tsv.gz is uploaded, found again and checked with the dataset' do
+    fragments = upload_chunk!(filename: 'atac_fragments.tsv.gz', content: 'fragments-bytes',
+                              extra: { compliance_input: 'fragments' })
+    assert_response :success
+    assert_equal true, fragments['complete']
+    fragments_fu = Fu.find(fragments['fu_id'])
+    assert_equal 'atac_fragments.tsv.gz', fragments_fu.name
+    assert_equal ComplianceFragmentsInput::INPUT_FILENAME, fragments_fu.upload_file_name
+    assert_equal 'fragments-bytes', File.binread(fragments_fu.file_path.to_s)
+
+    # The page's resume lookup finds it by its stored name.
+    get '/fus/upload_status', params: { filename: 'atac_fragments.tsv.gz', compliance_input: 'fragments',
+                                        upload_type_name: 'compliance_file_check' }
+    assert_response :success
+    status = JSON.parse(response.body)
+    assert_equal fragments_fu.id, status['fu_id']
+    assert_equal true, status['complete']
+
+    dataset = nil
+    with_network_stubs do
+      assert_enqueued_with(job: IsolatedComplianceValidationJob) do
+        dataset = upload_chunk!(filename: 'atac.h5ad', content: 'h5ad-bytes',
+                                extra: { fragments_fu_id: fragments_fu.id })
+      end
+    end
+    assert_response :success
+    assert_equal 'atac_fragments.tsv.gz', dataset['fragments_filename']
+    assert_equal dataset['task_id'], fragments_fu.reload.compliance_task_id
   end
 
   test 'a dataset upload refuses a fragments_fu_id that is not an uploaded fragments file' do
@@ -322,6 +376,7 @@ class ComplianceFileCheckFragmentsTest < ActionDispatch::IntegrationTest
     assert parameter, 'Expected a fragments_url parameter'
     assert_equal false, parameter['required']
     assert_match(/exactly one fragments file/, parameter['description'])
+    assert_match(/`\.tsv\.bgz` or\s+`\.tsv\.gz`/, parameter['description'])
     assert spec.dig('components', 'schemas', 'StandaloneComplianceCheckLookup', 'properties', 'fragments_url')
   end
 end

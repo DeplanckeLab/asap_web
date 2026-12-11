@@ -36,7 +36,8 @@ class FusController < ApplicationController
     
     # Extract file extension and create input filename.
     # Preserve compound archive extensions like .tar.gz / .tsv.gz.
-    input_filename = build_input_filename(filename)
+    # A file-check fragments file is stored as input_file.tsv.bgz whether named .tsv.bgz or .tsv.gz.
+    input_filename = compliance_fragments ? ComplianceFragmentsInput::INPUT_FILENAME : build_input_filename(filename)
     
     # Find or create Fu record for tracking resumable upload
     # Project key will be set later when project is created
@@ -316,7 +317,11 @@ class FusController < ApplicationController
     
     # Find existing Fu record for this upload
     # If fu_id provided, use it; otherwise find most recent upload for this user/filename
-    input_filename = build_input_filename(filename)
+    input_filename = if ComplianceFragmentsInput.upload_param?(params[:compliance_input])
+                       ComplianceFragmentsInput::INPUT_FILENAME
+                     else
+                       build_input_filename(filename)
+                     end
     
     fu = if fu_id.present?
            find_fu_for_current_actor(fu_id)
@@ -991,6 +996,7 @@ class FusController < ApplicationController
     multi_part_extension = %w[
       .zarr.zip
       .tsv.bgz.tbi
+      .tsv.gz.tbi
       .tsv.bgz
       .tsv.gz
       .tar.gz

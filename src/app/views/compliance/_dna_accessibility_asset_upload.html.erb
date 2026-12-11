@@ -1,10 +1,11 @@
-<%# locals: project:, upload_type_name:, title:, accept_label:, accept_attr:, url_placeholder:, present:, size:, stored_name: %>
+<%# locals: project:, upload_type_name:, title:, accept_label:, accept_attr:, url_placeholder:, present:, size:, stored_name:, accept_extensions: [] %>
 <% radio_name = "dna_accessibility_source_mode_#{upload_type_name}" %>
 <div class="border border-gray-200 rounded-lg p-4"
      data-controller="dna-accessibility-upload"
      data-dna-accessibility-upload-project-id-value="<%= project.id %>"
      data-dna-accessibility-upload-upload-type-name-value="<%= upload_type_name %>"
      data-dna-accessibility-upload-accept-label-value="<%= accept_label %>"
+     data-dna-accessibility-upload-accept-extensions-value="<%= Array(local_assigns[:accept_extensions]).to_json %>"
      data-dna-accessibility-upload-stored-name-value="<%= stored_name %>"
      data-dna-accessibility-upload-present-value="<%= present ? 'true' : 'false' %>">
   <h3 class="text-sm font-semibold text-gray-900 mb-2"><%= title %></h3>

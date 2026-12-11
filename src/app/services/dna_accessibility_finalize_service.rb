@@ -3,21 +3,25 @@
 # Copies a Fu-staged DNA accessibility asset into the project parsing directory.
 # Fragments: dna_accessibility.tsv.bgz
 # Tabix index: dna_accessibility.tsv.bgz.tbi
+# A fragments file named .tsv.gz (as Cell Ranger names it) is accepted and stored under the same name: its content
+# is checked as bgzip (BGZF) by the fragments check, so a plain-gzip file fails there, not here.
 class DnaAccessibilityFinalizeService
   ASSETS = {
     'dna_accessibility' => {
       target_name: 'dna_accessibility.tsv.bgz',
-      allowed_extensions: %w[.tsv.bgz],
-      label: 'DNA accessibility fragments (.tsv.bgz)',
+      allowed_extensions: %w[.tsv.bgz .tsv.gz],
+      label: 'DNA accessibility fragments (.tsv.bgz or .tsv.gz)',
       download_label: 'DNA accessibility (tabix)'
     },
     'dna_accessibility_tbi' => {
       target_name: 'dna_accessibility.tsv.bgz.tbi',
-      allowed_extensions: %w[.tsv.bgz.tbi],
-      label: 'DNA accessibility tabix index (.tsv.bgz.tbi)',
+      allowed_extensions: %w[.tsv.bgz.tbi .tsv.gz.tbi],
+      label: 'DNA accessibility tabix index (.tsv.bgz.tbi or .tsv.gz.tbi)',
       download_label: 'DNA accessibility index'
     }
   }.freeze
+  # Longest first: ".tsv.gz.tbi" is not ".tbi", ".tsv.bgz" is not ".bgz".
+  COMPOUND_EXTENSIONS = %w[.tsv.bgz.tbi .tsv.gz.tbi .tsv.bgz .tsv.gz].freeze
 
   UPLOAD_TYPE_NAMES = ASSETS.keys.freeze
   REL_DIR = 'parsing'
@@ -72,10 +76,12 @@ class DnaAccessibilityFinalizeService
 
   def self.extension_for(filename)
     normalized = filename.to_s.downcase
-    return '.tsv.bgz.tbi' if normalized.end_with?('.tsv.bgz.tbi')
-    return '.tsv.bgz' if normalized.end_with?('.tsv.bgz')
+    COMPOUND_EXTENSIONS.find { |ext| normalized.end_with?(ext) } || File.extname(normalized)
+  end
 
-    File.extname(normalized)
+  # Extensions accepted for an asset (upload pickers and messages).
+  def self.allowed_extensions_for(upload_type_name)
+    Array(asset_config_for(upload_type_name)&.dig(:allowed_extensions))
   end
 
   def self.default_filename_for(upload_type_name)

@@ -24,6 +24,8 @@ export default class extends Controller {
     projectId: Number,
     uploadTypeName: { type: String, default: "dna_accessibility" },
     acceptLabel: { type: String, default: ".tsv.bgz" },
+    // Accepted endings (e.g. [".tsv.bgz", ".tsv.gz"]); acceptLabel alone when empty.
+    acceptExtensions: { type: Array, default: [] },
     storedName: { type: String, default: "dna_accessibility.tsv.bgz" },
     present: { type: Boolean, default: false }
   }
@@ -125,8 +127,10 @@ export default class extends Controller {
 
   validateFilename(name) {
     const lower = (name || "").toLowerCase()
-    const expected = (this.acceptLabelValue || "").toLowerCase()
-    if (expected && lower.endsWith(expected)) return null
+    const expected = (this.acceptExtensionsValue.length ? this.acceptExtensionsValue : [this.acceptLabelValue])
+      .map((ext) => (ext || "").toLowerCase())
+      .filter((ext) => ext)
+    if (expected.length === 0 || expected.some((ext) => lower.endsWith(ext))) return null
     return `File must end with ${this.acceptLabelValue}`
   }
 

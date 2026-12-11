@@ -295,7 +295,8 @@ paths:
           required: false
           description: |
             Optional. URL of the fragments file of an ATAC dataset (assays sc/snATAC-seq `EFO:0920117` or a
-            descendant; schema_atac.md: exactly one fragments file, bgzip-compressed `.tsv.bgz`). Downloaded
+            descendant; schema_atac.md: exactly one fragments file, bgzip-compressed, named `.tsv.bgz` or
+            `.tsv.gz`; a plain-gzip file fails the format check). Downloaded
             after the dataset, with the same URL checks and size limit, and checked only when given. A stored
             result is returned only when it was run with this same fragments file URL; without this
             parameter, only a result run without a fragments file.

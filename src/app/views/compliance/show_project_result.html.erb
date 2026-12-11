@@ -146,6 +146,7 @@
       <% if @validation_result[:validated_at] %>
         <div class="mt-4 pt-4 border-t border-gray-200 text-sm text-gray-500">
           Validated: <%= Time.parse(@validation_result[:validated_at]).strftime("%B %d, %Y at %H:%M:%S UTC") %>
+          <%= render 'compliance/validator_provenance', result: @validation_result %>
         </div>
       <% end %>
     </div>

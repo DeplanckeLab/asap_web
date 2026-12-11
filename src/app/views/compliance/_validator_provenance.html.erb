@@ -1,0 +1,16 @@
+<%# The rules and code that produced a compliance report (result keys rules_sha256, rules_file, validator_commit).
+    Reports made before these keys existed show nothing. %>
+<% rules_sha = result[:rules_sha256].presence || result['rules_sha256'].presence %>
+<% commit = result[:validator_commit].presence || result['validator_commit'].presence %>
+<% rules_file = result[:rules_file].presence || result['rules_file'].presence || 'rules.yaml' %>
+<% if rules_sha || commit %>
+  <div class="mt-1 text-xs text-gray-400 font-mono" data-validator-provenance>
+    <% if rules_sha %>
+      <span title="SHA-256 of <%= rules_file %>: <%= rules_sha %>"><%= File.basename(rules_file.to_s) %> sha256 <%= rules_sha.to_s[0, 12] %></span>
+    <% end %>
+    <% if rules_sha && commit %><span class="mx-1">&middot;</span><% end %>
+    <% if commit %>
+      <span title="asap_web git commit <%= commit %>">asap_web <%= commit.to_s[0, 10] %></span>
+    <% end %>
+  </div>
+<% end %>

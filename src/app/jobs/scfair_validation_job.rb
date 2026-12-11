@@ -205,6 +205,8 @@ class ScfairValidationJob < ApplicationJob
       if result.respond_to?(:format) && result.format.present?
         data[:format] = result.format
       end
+      # rules_file, rules_sha256, validator_commit: the rules and code that produced the report.
+      data.merge!(result.provenance) if result.respond_to?(:provenance) && result.provenance.is_a?(Hash)
       data.compact
     else
       {

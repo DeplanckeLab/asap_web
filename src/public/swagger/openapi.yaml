@@ -357,7 +357,10 @@ paths:
                       valid: true
                       format: "h5ad"
                       schema_id: "scfair_7_1_0"
-                      schema_version: "7.1.0"
+                      schema_version: "7.1.0+scfair1.0"
+                      rules_file: "config/scfair/7.1.0/rules.yaml"
+                      rules_sha256: "3f1c0e5b9a7d2c4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6"
+                      validator_commit: "91aafdf8c2e4b6a8d0f1e3c5a7b9d1f3e5a7c9b1"
                       validated_at: "2026-08-29T10:00:00Z"
                       errors: []
                       warnings: []
@@ -496,8 +499,33 @@ components:
           example: true
         result:
           type: object
-          description: Stored compliance report JSON for this check.
+          description: Stored compliance report JSON for this check. The properties listed are those that identify what produced the report; the report holds others (errors, warnings, check_groups, summary...).
           additionalProperties: true
+          properties:
+            schema_version:
+              type: string
+              description: scFAIR schema version the file was checked against.
+              example: "7.1.0+scfair1.0"
+            rules_file:
+              type: string
+              nullable: true
+              description: Path of the validator rules file used, relative to the application root. Absent in reports made before it was recorded.
+              example: config/scfair/7.1.0/rules.yaml
+            rules_sha256:
+              type: string
+              nullable: true
+              description: SHA-256 (hex) of the rules file used for the check. Absent in reports made before it was recorded.
+              example: 3f1c0e5b9a7d2c4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6
+            validator_commit:
+              type: string
+              nullable: true
+              description: Git commit of the asap_web code that ran the check; null when the deployment does not expose it (no .git directory, REVISION file or ASAP_GIT_COMMIT variable). Absent in reports made before it was recorded.
+              example: 91aafdf8c2e4b6a8d0f1e3c5a7b9d1f3e5a7c9b1
+            validated_at:
+              type: string
+              format: date-time
+              description: When the report was produced.
+              example: "2026-08-29T10:00:00Z"
         metadata_available:
           type: boolean
           description: Whether facet metadata was stored for this check (false for checks recorded before it existed, and for failed checks).

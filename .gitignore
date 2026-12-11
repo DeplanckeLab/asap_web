@@ -4,6 +4,8 @@ docker-compose.prod.yml
 docker-compose.test.yml
 
 src/config/.s3.json
+# Written at deploy time: the asap_web commit shown in compliance reports (Scfair::ValidatorProvenance)
+src/REVISION
 .env
 .env.test
 .env.dev

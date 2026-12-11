@@ -11,6 +11,8 @@ module CompliancePipeline
     :check_groups, :format, :schema_id,
     # Cells per metadata value: { "n_obs" =>, "facets" => { field => [{id, label, n_cells}] } }.
     :facet_metadata,
+    # { rules_file:, rules_sha256:, validator_commit: } (Scfair::ValidatorProvenance).
+    :provenance,
     keyword_init: true
   )
 
@@ -133,7 +135,8 @@ module CompliancePipeline
       check_groups: [],
       # As ComplianceValidationCore#detect_format: .h5ad, .h5mu and AnnData-Zarr are all read as 'h5ad'.
       format: File.basename(loom_path.to_s.chomp('/')).downcase.end_with?('.loom') ? 'loom' : 'h5ad',
-      schema_id: schema_id
+      schema_id: schema_id,
+      provenance: Scfair::ValidatorProvenance.call(Scfair::Rules.for(schema_id).rules_path)
     )
   end
 
@@ -153,7 +156,8 @@ module CompliancePipeline
       check_groups: Array(hash[:check_groups]),
       format: hash[:format] || 'loom',
       schema_id: hash[:schema_id] || DEFAULT_SCHEMA_ID,
-      facet_metadata: facet_metadata
+      facet_metadata: facet_metadata,
+      provenance: hash.slice(:rules_file, :rules_sha256, :validator_commit)
     )
   end
 

@@ -228,6 +228,10 @@ The doublet and H5AD export scripts are mounted from the `ASAP_RUN_DIR` checkout
 the image's copies (`Basic.asap_run_script_overlay_mount_args`): they change as soon
 as that checkout is pulled.
 
+The gene-set scores of the visualization run `java -jar $LOCAL_ASAP_RUN_DIR/ASAP.jar -T
+ModuleScore` in the website container, so they use the jar of that asap_run checkout:
+pull it too (ModuleScore now runs on 1 million cells; it ran out of memory there).
+
 Then, still on dev, refresh the method definitions and open the methods that now
 scale to datasets of 100,000 cells or more:
 
@@ -252,8 +256,10 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
   script ever accepted `--features`); scrublet's expected doublet rate is now passed
   as `--doublet_rate`, the option the script reads.
 - `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
-  timings in `lib/large_dataset_ok_v8_flags.rb`). DESeq2, CCA/RPCA integration, the
-  R-based gene filtering methods and module scores stay closed above 100,000 cells.
+  timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
+  CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:
+  Brennecke `hvg`, `m3drop`) stay closed above 100,000 cells; if those two are no longer
+  used, they can be marked `obsolete`.
   The task prints `missing:` for a step or method it does not find: check that list.
 
 Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier

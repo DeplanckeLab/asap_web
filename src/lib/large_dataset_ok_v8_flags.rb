@@ -17,11 +17,13 @@ require_relative 'filter_v8_python_std_methods'
 # - de wilcoxon / t-tests 2-5 min after a once-per-loom gene-chunked copy (3 min); markers 7 min; heatmap 30 s.
 # - doublet_calling, per sample (required from 100,000 cells): scrublet 23 min / 8 GiB, DoubletFinder 2 h 03 / 44 GiB.
 # - gene_filtering (filter.v8.py FilterRows) 62 min / 1 GB; integration Harmony 79 min / 12 GB.
+# - module_score (ASAP.jar ModuleScore, asap_run 11 Dec 2026): 10-11 min / 3-4 GB for 50-500 genes.
 # Not flagged: DESeq2 (kept in memory by decision), integration CCA / RPCA (refused above 200,000 cells by
-# integration.v8.R), the gene_filtering methods that run R scripts, module_score and other steps not tested.
+# integration.v8.R), the legacy gene_filtering methods that run R/filtering.R (Brennecke hvg, m3drop: they load
+# the whole matrix; superseded by the hvg step) and other steps not tested.
 module LargeDatasetOkV8Flags
   VERSION_ID = 8
-  STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge].freeze
+  STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge module_score].freeze
   STD_METHOD_SPECS = [
     { step_name: 'normalization', method_name: 'seurat' },
     { step_name: 'normalization', method_name: 'seurat_rc' },

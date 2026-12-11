@@ -140,11 +140,20 @@ class ScfairFragmentsFileValidatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', check(result, 'extension.atac.fragments.format')[:status]
   end
 
-  test 'an unreadable obs index or a failed run gives warnings, not failures' do
-    result, = validate(summary: good_summary(obs: { 'error' => 'no obs index in output.h5ad' }))
-    assert_equal 'warning', check(result, 'extension.atac.fragments.barcodes')[:status]
-    assert_match(/could not be read \(no obs index in output.h5ad\)/, check(result, 'extension.atac.fragments.barcodes')[:message])
+  # The obs index is required: a dataset whose index cannot be read (an encoding the decoder does not read, missing
+  # values, a dataset the input guard refuses) fails the barcode check instead of leaving it as a warning.
+  test 'an unreadable obs index fails the barcode check' do
+    result, = validate(summary: good_summary(obs: { 'error' => "ValueError: obs index 'cell_id' has 1 missing values" }))
+    barcodes = check(result, 'extension.atac.fragments.barcodes')
+    assert_equal 'failed', barcodes[:status]
+    assert_match(/could not be read to check it \(ValueError: obs index 'cell_id' has 1 missing values\)/, barcodes[:message])
+    assert_includes result[:errors].map { |e| e[:field] }, 'extension.atac.fragments.barcodes'
 
+    result, = validate(summary: good_summary(obs: {}))
+    assert_equal 'warning', check(result, 'extension.atac.fragments.barcodes')[:status], 'No dataset given'
+  end
+
+  test 'a failed run gives a warning, not a failure' do
     result, = validate(error: Scfair::FragmentsCheckRunner::Error.new('ASAP_RUN_CONTAINER is not set'))
     assert_empty result[:errors]
     assert_equal [{ field: 'extension.atac.fragments.format', status: 'warning',

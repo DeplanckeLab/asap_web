@@ -10,6 +10,9 @@ require 'fileutils'
 # Extraction only — no compliance checks (see src/config/scfair/minimal_extract_spec.json).
 class ScfairMinimalExtractService
   class ExtractionError < StandardError; end
+  # The extractor refused the file before reading it (scfair_loom_h5ad_extract_parser.py check_input_file: HDF5
+  # links or storage outside the file, Zarr codecs outside the allow-list, anndata < 0.8 layout).
+  class RefusedFileError < ExtractionError; end
 
   ASAP_RUN_CONTAINER = ENV.fetch('ASAP_RUN_CONTAINER').freeze
   # Canonical parser lives in the Rails app; synced into repo_root so asap_run can read it.
@@ -35,6 +38,9 @@ class ScfairMinimalExtractService
 
     stdout, stderr, status = Open3.capture3(*cmd)
     unless status.success?
+      refusal = Scfair::AsapRunScripts.refusal(stderr)
+      raise RefusedFileError, "File refused: #{refusal}" if refusal
+
       raise ExtractionError, stderr.presence || stdout.presence || 'Python extract parser failed'
     end
 
@@ -66,12 +72,11 @@ class ScfairMinimalExtractService
     File.join(repo_root, 'scripts/scfair_loom_h5ad_extract_parser.py')
   end
 
+  # Atomic copy (a concurrent run never reads a half-written script).
   def sync_parser_script!
     raise ExtractionError, "Extract parser missing: #{APP_PARSER_SCRIPT}" unless File.exist?(APP_PARSER_SCRIPT)
 
-    dest_dir = File.dirname(parser_script)
-    FileUtils.mkdir_p(dest_dir) unless File.directory?(dest_dir)
-    FileUtils.cp(APP_PARSER_SCRIPT, parser_script)
+    Scfair::AsapRunScripts.install!([APP_PARSER_SCRIPT], File.dirname(parser_script))
   end
 
   def resolve_container_path(path)

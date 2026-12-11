@@ -382,23 +382,54 @@ def decode(value: Any) -> str:
     return str(value)
 
 
+def extractor_module() -> Any:
+    """The metadata extractor (scfair_loom_h5ad_extract_parser.py, next to this script: FragmentsCheckRunner copies
+    both), whose input guard, Zarr reader and AnnData string decoder this check shares."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import scfair_loom_h5ad_extract_parser as extractor  # noqa: PLC0415
+
+    return extractor
+
+
+def obs_index_values(extractor: Any, obs: Any) -> tuple[list[str], str]:
+    """Values of the obs index of an AnnData obs group (h5py or zarr), decoded as the extractor decodes obs columns:
+    plain string arrays, string-array and nullable-string-array encodings, and categoricals. Raises ValueError when
+    the index is missing, has an encoding the decoder does not read, or has missing values."""
+    key = str(extractor.decode_attr(obs.attrs.get("_index", "_index")))
+    if key not in obs:
+        raise ValueError(f"obs has no index column {key!r}")
+    node = obs[key]
+    if extractor.is_group(node):
+        encoding = extractor.decode_attr(node.attrs.get("encoding-type", ""))
+        if encoding != "categorical" and encoding not in extractor.STRING_ARRAY_ENCODINGS:
+            raise ValueError(f"obs index {key!r} has the encoding {encoding!r}, which is not a string encoding")
+    values = extractor.read_string_series(obs, key)
+    missing = sum(1 for value in values if value is None)
+    if missing:
+        raise ValueError(f"obs index {key!r} has {missing} missing values")
+    return [str(value) for value in values], f"obs/{key}"
+
+
 def read_obs_index(dataset: Path) -> tuple[list[str], str]:
     """obs index values of the dataset: AnnData/MuData obs (MuData: the global obs), Loom /col_attrs/CellID.
 
-    An AnnData-Zarr store is read as a .zarr directory or as the .zarr.zip archive the web file check takes.
+    An AnnData-Zarr store is read as a .zarr directory or as the .zarr.zip archive the web file check takes. The
+    dataset goes through the extractor's input guard first (no HDF5 link or storage outside the file, Zarr codecs
+    from the allow-list): extractor.RefusedFileError otherwise.
     """
-    zip_archive = dataset.name.lower().endswith(".zarr.zip")
-    if dataset.is_dir() or dataset.suffix.lower() == ".zarr" or zip_archive:
-        import zarr  # noqa: PLC0415 (only for AnnData-Zarr)
-
-        store = zarr.storage.ZipStore(str(dataset), mode="r") if zip_archive else str(dataset)
+    extractor = extractor_module()
+    extractor.check_input_file(dataset)
+    packaging = extractor.zarr_packaging(dataset) or ("directory" if dataset.is_dir() else None)
+    if packaging:
+        info = extractor.zarr_store_layout(dataset, packaging)
+        root, zip_store = extractor.open_zarr_root(dataset, info)
         try:
-            obs = zarr.open(store, mode="r")["obs"]
-            key = decode(obs.attrs.get("_index", "_index"))
-            return [decode(v) for v in obs[key][:]], f"obs/{key}"
+            return obs_index_values(extractor, root["obs"])
         finally:
-            if zip_archive:
-                store.close()
+            if zip_store is not None:
+                zip_store.close()
 
     import h5py  # noqa: PLC0415
 
@@ -409,14 +440,22 @@ def read_obs_index(dataset: Path) -> tuple[list[str], str]:
             raise ValueError("no /col_attrs/CellID in the Loom file")
         obs = f["obs"]
         if isinstance(obs, h5py.Group):
-            key = decode(obs.attrs.get("_index", "_index"))
-            node = obs[key]
-            if isinstance(node, h5py.Group):  # string-array encoding with a values dataset
-                node = node["values"]
-            return [decode(v) for v in node[()]], f"obs/{key}"
+            return obs_index_values(extractor, obs)
         names = obs.dtype.names or ()
         key = "index" if "index" in names else "_index"
         return [decode(v) for v in obs[key]], f"obs[{key}]"
+
+
+def obs_error_text(exc: Exception, dataset: Path) -> str:
+    """Why the obs index could not be read, without server paths."""
+    try:
+        scrub = extractor_module().scrub_paths
+    except Exception:  # noqa: BLE001 (the extractor itself may be what failed)
+        def scrub(text: str, _path: Path | None = None) -> str:
+            return text
+    if type(exc).__name__ == "RefusedFileError":
+        return f"the dataset is refused: {scrub(str(exc), dataset)}"
+    return f"{type(exc).__name__}: {scrub(str(exc), dataset)}"[:500]
 
 
 def check_fragments(fragments: Path, dataset: Path | None) -> dict[str, Any]:
@@ -432,8 +471,8 @@ def check_fragments(fragments: Path, dataset: Path | None) -> dict[str, Any]:
             obs_values, source = read_obs_index(dataset)
             obs_bytes = [value.encode() for value in obs_values]
             summary["obs"] = {"source": source, "n_obs": len(obs_values)}
-        except Exception as exc:  # noqa: BLE001 (reported; the barcode rules are then not checked)
-            summary["obs"] = {"error": f"{type(exc).__name__}: {exc}"}
+        except Exception as exc:  # noqa: BLE001 (reported: the barcode check then fails, FragmentsFileValidator)
+            summary["obs"] = {"error": obs_error_text(exc, dataset)}
 
     scan = FragmentsScan(obs_bytes)
     pending: list[bytes] = []
@@ -506,6 +545,63 @@ def write_h5ad_obs(path: Path, names: list[str]) -> None:
         obs = f.create_group("obs")
         obs.attrs["_index"] = "_index"
         obs.create_dataset("_index", data=names, dtype=h5py.string_dtype())
+
+
+def run_obs_index_self_tests(tmpdir: Path, fragments: Path, assert_equal: Any) -> None:
+    """obs indexes in every AnnData string encoding (shared decoder of the extractor); an index that cannot be read
+    and a dataset the input guard refuses are reported as obs errors."""
+    import h5py  # noqa: PLC0415
+
+    def dataset_with_index(name: str, write: Any) -> Path:
+        path = tmpdir / name
+        with h5py.File(path, "w") as f:
+            obs = f.create_group("obs")
+            obs.attrs["_index"] = "cell_id"
+            obs.attrs["encoding-type"] = "dataframe"
+            write(obs, f)
+        return path
+
+    def categorical(obs: Any, _f: Any) -> None:
+        group = obs.create_group("cell_id")
+        group.attrs["encoding-type"] = "categorical"
+        group.create_dataset("codes", data=np.array([2, 0, 1], dtype=np.int8))
+        group.create_dataset("categories", data=["AAA-1", "CCC-1", "GGG-1"], dtype=h5py.string_dtype())
+
+    path = dataset_with_index("categorical.h5ad", categorical)
+    assert_equal((["GGG-1", "AAA-1", "CCC-1"], "obs/cell_id"), read_obs_index(path), "categorical obs index")
+    assert_equal(0, check_fragments(fragments, path)["obs"].get("missing_count"), "categorical obs index checked")
+
+    def nullable(obs: Any, _f: Any) -> None:
+        group = obs.create_group("cell_id")
+        group.attrs["encoding-type"] = "nullable-string-array"
+        group.create_dataset("values", data=["AAA-1", "CCC-1", "GGG-1"], dtype=h5py.string_dtype())
+        group.create_dataset("mask", data=np.array([False, False, False]))
+
+    assert_equal((["AAA-1", "CCC-1", "GGG-1"], "obs/cell_id"), read_obs_index(dataset_with_index("nullable.h5ad", nullable)),
+                 "nullable-string-array obs index")
+
+    def masked(obs: Any, _f: Any) -> None:
+        nullable(obs, _f)
+        obs["cell_id"]["mask"][1] = True
+
+    s = check_fragments(fragments, dataset_with_index("masked.h5ad", masked))
+    assert_equal("ValueError: obs index 'cell_id' has 1 missing values", s["obs"].get("error"), "masked obs index value")
+
+    def numeric(obs: Any, _f: Any) -> None:
+        group = obs.create_group("cell_id")
+        group.attrs["encoding-type"] = "nullable-integer"
+        group.create_dataset("values", data=np.arange(3))
+
+    s = check_fragments(fragments, dataset_with_index("numeric.h5ad", numeric))
+    assert_equal(True, "not a string encoding" in s["obs"].get("error", ""), "non-string obs index encoding")
+
+    def external(obs: Any, f: Any) -> None:
+        obs.create_dataset("cell_id", data=["AAA-1"], dtype=h5py.string_dtype())
+        f["uns/link"] = h5py.ExternalLink(str(tmpdir / "categorical.h5ad"), "/obs")
+
+    s = check_fragments(fragments, dataset_with_index("external.h5ad", external))
+    assert_equal(True, s["obs"].get("error", "").startswith("the dataset is refused: the file reads data outside itself"),
+                 f"a dataset with an external link is refused ({s['obs']!r})")
 
 
 def run_zarr_self_tests(tmpdir: Path, fragments: Path, assert_equal: Any) -> None:
@@ -621,6 +717,7 @@ def run_self_tests() -> None:
             f.create_group("col_attrs").create_dataset("CellID", data=["AAA-1"], dtype=h5py.string_dtype())
         assert_equal((["AAA-1"], "/col_attrs/CellID"), read_obs_index(loom), "loom obs index")
 
+        run_obs_index_self_tests(tmpdir, good, assert_equal)
         run_zarr_self_tests(tmpdir, good, assert_equal)
 
     if errors:

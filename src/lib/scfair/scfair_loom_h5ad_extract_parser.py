@@ -2058,7 +2058,263 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
         }
 
 
+# Input guard: an uploaded file is untrusted and is checked before it is read.
+# - HDF5 (.h5ad, .h5mu, .loom): an external link, a dataset stored in an external raw file or a virtual dataset
+#   makes a read return the content of another file of the server (any file the container can read). The file is
+#   refused when any link of it is an external link, a soft link that does not resolve inside the file, or a
+#   dataset with external storage or virtual (its mapping can name any file).
+# - AnnData-Zarr: zarr-python decodes chunks with the codecs the metadata names, and numcodecs has codecs that
+#   unpickle (pickle) or are not needed for AnnData. Every .zarray, .zmetadata and zarr.json of the store is read
+#   first (no zarr needed) and a codec outside ZARR_ALLOWED_CODECS refuses the file. A directory store must not
+#   contain symbolic links.
+# - .h5ad written by anndata < 0.8 (compound obs/var, or categories in obs/__categories): the readers below would
+#   misread its categorical columns, so it is refused with the way to rewrite it.
+# scfair_fragments_check.py applies the same guard to the dataset it reads.
+
+
+class RefusedFileError(Exception):
+    """The file is refused before being read; the message says why and is shown to the user (main_safe)."""
+
+
+REFUSED_MARKER = "SCFAIR_REFUSED: "
+ERROR_MARKER = "SCFAIR_ERROR: "
+EXIT_REFUSED = 3
+EXIT_MEMORY = 4
+MAX_HDF5_LINKS = 1_000_000
+MAX_REPORTED_ITEMS = 5
+# numcodecs ids (Zarr format 2 compressor and filters; "numcodecs.<id>" in Zarr format 3) and Zarr format 3 codec
+# names that only decompress, checksum or reinterpret bytes. Object codecs that unpickle (pickle) or decode
+# arbitrary objects (json2, msgpack2) are left out: AnnData writes strings with vlen-utf8.
+ZARR_NUMCODECS_ALLOWED = frozenset({
+    "blosc", "zstd", "gzip", "zlib", "lz4", "bz2", "lzma",
+    "delta", "fixedscaleoffset", "quantize", "packbits", "astype", "shuffle", "bitround", "categorize",
+    "vlen-utf8", "vlen-bytes", "vlen-array",
+    "crc32", "crc32c", "adler32", "fletcher32", "jenkins_lookup3",
+})
+ZARR_ALLOWED_CODECS = ZARR_NUMCODECS_ALLOWED | {f"numcodecs.{name}" for name in ZARR_NUMCODECS_ALLOWED} | {
+    "bytes", "endian", "transpose", "sharding_indexed",
+}
+ZARR_METADATA_FILES = (".zarray", ".zmetadata", "zarr.json", ".zgroup", ".zattrs")
+MAX_ZARR_METADATA_BYTES = 64 << 20
+
+
+def hdf5_unsafe_links(f: h5py.File) -> list[str]:
+    """Paths of the links that can make a read leave the file, with the reason (empty when the file is safe)."""
+    externals: list[str] = []
+    soft: list[str] = []
+    datasets: list[str] = []
+    root = f["/"]
+    seen_groups = {root.id}
+    stack: list[tuple[str, h5py.Group]] = [("", root)]
+    n_links = 0
+    while stack:
+        prefix, group = stack.pop()
+        for key in group.keys():
+            n_links += 1
+            if n_links > MAX_HDF5_LINKS:
+                raise RefusedFileError(f"the file has more than {MAX_HDF5_LINKS:,} HDF5 links")
+            path = f"{prefix}/{key}"
+            link = group.get(key, getlink=True)
+            if isinstance(link, h5py.ExternalLink):
+                externals.append(f"{path} (HDF5 external link)")
+            elif isinstance(link, h5py.SoftLink):
+                soft.append(path)
+            else:
+                node = group.get(key)
+                if isinstance(node, h5py.Group):
+                    if node.id not in seen_groups:
+                        seen_groups.add(node.id)
+                        stack.append((path, node))
+                elif isinstance(node, h5py.Dataset):
+                    if node.is_virtual:
+                        datasets.append(f"{path} (virtual dataset)")
+                    elif node.external:
+                        datasets.append(f"{path} (dataset stored in an external file)")
+    if externals or datasets:
+        # Soft links are resolved only once no link leads to another file.
+        return externals + datasets
+    problems = []
+    for path in soft:
+        node = f.get(path)
+        if node is not None and node.id.fileno != f.id.fileno:
+            problems.append(f"{path} (soft link to another file)")
+    return problems
+
+
+def check_hdf5_input(file_path: Path) -> None:
+    try:
+        f = h5py.File(file_path, "r")
+    except OSError:
+        return  # not HDF5: the reader reports it
+    with f:
+        problems = hdf5_unsafe_links(f)
+        if problems:
+            shown = "; ".join(problems[:MAX_REPORTED_ITEMS])
+            more = f" and {len(problems) - MAX_REPORTED_ITEMS} more" if len(problems) > MAX_REPORTED_ITEMS else ""
+            raise RefusedFileError(
+                f"the file reads data outside itself: {shown}{more}. The check reads only self-contained files: "
+                "write the file again without external links, external storage or virtual datasets"
+            )
+        if file_path.suffix.lower() == ".h5ad":
+            legacy = legacy_anndata_layout(f)
+            if legacy:
+                raise RefusedFileError(
+                    f"{legacy}. Rewrite it with anndata >= 0.8 (adata = anndata.read_h5ad(path); "
+                    "adata.write_h5ad(new_path)) and check the new file"
+                )
+
+
+def legacy_anndata_layout(f: h5py.File) -> str | None:
+    """Why the .h5ad has a layout written by anndata < 0.8, or None."""
+    for name in ("obs", "var"):
+        node = f.get(name)
+        if isinstance(node, h5py.Dataset) and node.dtype.names:
+            return f"{name} is an HDF5 compound dataset, the layout of anndata < 0.7"
+    for name in ("obs", "var", "raw/var"):
+        node = f.get(name)
+        if isinstance(node, h5py.Group) and "__categories" in node:
+            return f"{name} keeps its categories in {name}/__categories, the layout of anndata 0.7"
+    return None
+
+
+def zarr_codec_names(meta: Any) -> list[str]:
+    """Codec ids named by one Zarr metadata document (a .zarray, a zarr.json, or a consolidated metadata entry)."""
+    names: list[str] = []
+    if not isinstance(meta, dict):
+        return names
+
+    def add(codec: Any) -> None:
+        if codec is None:
+            return
+        if isinstance(codec, str):
+            names.append(codec)
+            return
+        if not isinstance(codec, dict):
+            names.append(repr(codec)[:40])
+            return
+        name = codec.get("id", codec.get("name"))
+        names.append(str(name))
+        config = codec.get("configuration")
+        if isinstance(config, dict):  # sharding_indexed: inner chunk codecs and index codecs
+            for key in ("codecs", "index_codecs"):
+                for inner in config.get(key) or []:
+                    add(inner)
+
+    add(meta.get("compressor"))
+    for codec in meta.get("filters") or []:
+        add(codec)
+    for codec in meta.get("codecs") or []:
+        add(codec)
+    if meta.get("storage_transformers"):
+        names.append("storage_transformers")
+    for key in ("metadata",):  # .zmetadata: {"metadata": {"a/.zarray": {...}}}
+        nested = meta.get(key)
+        if isinstance(nested, dict):
+            for value in nested.values():
+                names.extend(zarr_codec_names(value))
+    consolidated = meta.get("consolidated_metadata")  # Zarr format 3 root zarr.json
+    if isinstance(consolidated, dict) and isinstance(consolidated.get("metadata"), dict):
+        for value in consolidated["metadata"].values():
+            names.extend(zarr_codec_names(value))
+    return names
+
+
+def zarr_metadata_documents(file_path: Path) -> list[tuple[str, bytes]]:
+    """(name, content) of every Zarr metadata file of a .zarr.zip archive or a .zarr directory."""
+    docs: list[tuple[str, bytes]] = []
+    if zarr_packaging(file_path) == "zip":
+        import zipfile  # noqa: PLC0415
+
+        with zipfile.ZipFile(file_path) as archive:
+            for entry in archive.infolist():
+                if entry.is_dir() or entry.filename.rsplit("/", 1)[-1] not in ZARR_METADATA_FILES:
+                    continue
+                if entry.file_size > MAX_ZARR_METADATA_BYTES:
+                    raise RefusedFileError(f"the Zarr metadata file {entry.filename} is larger than 64 MB")
+                docs.append((entry.filename, archive.read(entry)))
+        return docs
+    import os  # noqa: PLC0415
+
+    root = str(file_path)
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in dirnames + filenames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                rel = os.path.relpath(os.path.join(dirpath, name), root)
+                raise RefusedFileError(f"the Zarr store contains a symbolic link ({rel})")
+        for name in filenames:
+            if name in ZARR_METADATA_FILES:
+                path = Path(dirpath) / name
+                if path.stat().st_size > MAX_ZARR_METADATA_BYTES:
+                    raise RefusedFileError(f"the Zarr metadata file {path.relative_to(root)} is larger than 64 MB")
+                docs.append((str(path.relative_to(root)), path.read_bytes()))
+    return docs
+
+
+def check_zarr_input(file_path: Path) -> None:
+    refused: dict[str, str] = {}
+    for name, content in zarr_metadata_documents(file_path):
+        if name.rsplit("/", 1)[-1] in (".zgroup", ".zattrs"):
+            continue  # no codecs
+        try:
+            meta = json.loads(content)
+        except ValueError:
+            raise RefusedFileError(f"the Zarr metadata file {name} is not valid JSON") from None
+        for codec in zarr_codec_names(meta):
+            if codec not in ZARR_ALLOWED_CODECS:
+                refused.setdefault(codec[:60], name)
+    if refused:
+        shown = ", ".join(f"{codec!r} (in {name})" for codec, name in list(refused.items())[:MAX_REPORTED_ITEMS])
+        raise RefusedFileError(
+            f"the Zarr store uses codecs the check does not decode: {shown}. Allowed: compressors "
+            "blosc, zstd, gzip, zlib, lz4, bz2, lzma, the Zarr format 3 bytes, transpose, crc32c and sharding codecs, "
+            "vlen-utf8 and vlen-bytes for strings, and the numeric numcodecs filters"
+        )
+
+
+def check_input_file(file_path: Path) -> None:
+    """Raise RefusedFileError when the file must not be read (see the comment above RefusedFileError)."""
+    if zarr_packaging(file_path):
+        check_zarr_input(file_path)
+    elif file_path.is_file():
+        check_hdf5_input(file_path)
+
+
+def scrub_paths(text: str, file_path: Path | None = None) -> str:
+    """The text without server paths: the input path becomes its file name, other paths under a server root
+    (/data, /srv, /tmp, ...) '<path>'. Paths inside the file (/obs/donor_id) are kept."""
+    import re  # noqa: PLC0415
+
+    if file_path is not None:
+        for variant in {str(file_path), str(file_path.resolve())}:
+            text = text.replace(variant, file_path.name)
+    roots = "data|srv|home|tmp|opt|usr|etc|var|root|mnt|proc|run|scratch"
+    return re.sub(rf"(?<![\w.:/])/(?:{roots})(?:/[\w.+-]*)+", "<path>", text)
+
+
+def main_safe() -> int:
+    """main() with the failures reported for the caller (ScfairMinimalExtractService): a refused file prints
+    REFUSED_MARKER and its reason (exit 3), a memory error ERROR_MARKER (exit 4), any other error its traceback
+    then ERROR_MARKER and the error without server paths (exit 1)."""
+    input_path = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else None
+    try:
+        return main()
+    except RefusedFileError as exc:
+        print(f"{REFUSED_MARKER}{scrub_paths(str(exc), input_path)}", file=sys.stderr)
+        return EXIT_REFUSED
+    except MemoryError:
+        print(f"{ERROR_MARKER}the file needs more memory than the check allows", file=sys.stderr)
+        return EXIT_MEMORY
+    except Exception as exc:  # noqa: BLE001 (reported to the caller)
+        import traceback  # noqa: PLC0415
+
+        traceback.print_exc()
+        message = scrub_paths(str(exc), input_path).strip().splitlines()
+        print(f"{ERROR_MARKER}{type(exc).__name__}: {(message[0] if message else '')[:300]}", file=sys.stderr)
+        return 1
+
+
 def parse_file(file_path: Path) -> dict[str, Any]:
+    check_input_file(file_path)
     ext = file_path.suffix.lower()
     if ext == ".h5ad":
         parsed = parse_h5ad(file_path)
@@ -2071,6 +2327,169 @@ def parse_file(file_path: Path) -> dict[str, Any]:
     else:
         raise ValueError(f"Unsupported extension: {ext} (expected .h5ad, .h5mu, .zarr, .zarr.zip or .loom)")
     return assemble_extract(parsed)
+
+
+def run_input_guard_self_tests(tmp: Path, assert_true: Any) -> None:
+    """check_input_file: HDF5 links and storage that read other files, Zarr codecs, pre-0.8 AnnData layouts."""
+    import contextlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    def refusal(path: Path) -> str | None:
+        try:
+            check_input_file(path)
+        except RefusedFileError as exc:
+            return str(exc)
+        return None
+
+    secret = tmp / "secret.txt"
+    secret.write_bytes(b"SECRET-CONTENT-" * 10)
+    other = tmp / "other_user.h5ad"
+    with h5py.File(other, "w") as h:
+        h.create_dataset("obs/donor_id", data=np.array(["PRIVATE_DONOR"], dtype=object), dtype=h5py.string_dtype())
+
+    def h5_strings(group: Any, key: str, values: Any) -> None:
+        group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
+
+    def anndata_file(name: str, edit: Any = None) -> Path:
+        path = tmp / name
+        with h5py.File(path, "w") as h:
+            write_test_anndata(h, h5_strings)
+            if edit:
+                edit(h)
+        return path
+
+    clean = anndata_file("guard_clean.h5ad")
+    assert_true(refusal(clean) is None, "guard: a plain .h5ad is read")
+    assert_true(parse_file(clean)["format"] == "h5ad", "guard: a plain .h5ad is parsed")
+
+    def external_storage(h: Any) -> None:
+        h.create_dataset("uns/stolen", shape=(1,), dtype="S64", external=[(str(secret), 0, 64)])
+
+    path = anndata_file("guard_external_storage.h5ad", external_storage)
+    message = refusal(path)
+    assert_true(message is not None and "/uns/stolen (dataset stored in an external file)" in message,
+                f"guard: external storage refused (got {message!r})")
+    try:
+        parse_file(path)
+        assert_true(False, "guard: parse_file refuses external storage")
+    except RefusedFileError:
+        pass
+
+    def external_link(h: Any) -> None:
+        h["uns/citation_link"] = h5py.ExternalLink(str(other), "/obs/donor_id")
+        h["uns/via_soft"] = h5py.SoftLink("/uns/citation_link")
+
+    message = refusal(anndata_file("guard_external_link.h5ad", external_link))
+    assert_true(message is not None and "/uns/citation_link (HDF5 external link)" in message,
+                f"guard: external link refused (got {message!r})")
+    assert_true(message is not None and "PRIVATE_DONOR" not in message, "guard: the linked value is not read")
+
+    def virtual(h: Any) -> None:
+        layout = h5py.VirtualLayout(shape=(1,), dtype=h5py.string_dtype())
+        layout[:] = h5py.VirtualSource(str(other), "obs/donor_id", shape=(1,))
+        h.create_virtual_dataset("uns/virtual", layout)
+
+    message = refusal(anndata_file("guard_virtual.h5ad", virtual))
+    assert_true(message is not None and "(virtual dataset)" in message, f"guard: virtual dataset refused (got {message!r})")
+
+    def harmless_links(h: Any) -> None:
+        h["uns/title_alias"] = h5py.SoftLink("/uns/title")
+        h["uns/dangling"] = h5py.SoftLink("/no/such/node")
+        h["uns/loop"] = h["uns"]  # hard link to its own group: the walk must end
+    assert_true(refusal(anndata_file("guard_soft.h5ad", harmless_links)) is None,
+                "guard: soft links inside the file and hard-link loops are accepted")
+
+    legacy = tmp / "guard_legacy_07.h5ad"
+    with h5py.File(legacy, "w") as h:
+        cats = h.create_group("obs").create_group("__categories")
+        h5_strings(cats, "donor_id", ["d1"])
+    message = refusal(legacy)
+    assert_true(message is not None and "anndata 0.7" in message and "anndata >= 0.8" in message,
+                f"guard: anndata 0.7 layout refused (got {message!r})")
+    compound = tmp / "guard_compound.h5ad"
+    with h5py.File(compound, "w") as h:
+        h.create_dataset("obs", data=np.array([(b"c0", b"d1")], dtype=[("index", "S2"), ("donor_id", "S2")]))
+    message = refusal(compound)
+    assert_true(message is not None and "anndata < 0.7" in message, f"guard: compound obs refused (got {message!r})")
+    assert_true(refusal(tmp / "guard_compound.loom") is None, "guard: a missing file is left to the reader")
+
+    # main_safe: the refusal reaches stderr as one marked line, without the server path.
+    stderr = io.StringIO()
+    argv = sys.argv
+    sys.argv = ["parser", str(anndata_file("guard_main.h5ad", external_storage)), "--output", str(tmp / "out.json")]
+    try:
+        with contextlib.redirect_stderr(stderr):
+            code = main_safe()
+    finally:
+        sys.argv = argv
+    lines = stderr.getvalue().strip().splitlines()
+    assert_true(code == EXIT_REFUSED and len(lines) == 1 and lines[0].startswith(REFUSED_MARKER),
+                f"guard: main_safe reports a refusal (exit {code}, {lines!r})")
+    assert_true(not (tmp / "out.json").exists(), "guard: no extract is written for a refused file")
+    assert_true(scrub_paths(f"Unable to open {tmp}/x/y.h5ad, see https://doi.org/10.1/a") ==
+                "Unable to open <path>, see https://doi.org/10.1/a", "guard: server paths scrubbed, URLs kept")
+    assert_true(scrub_paths("object /obs/donor_id is missing") == "object /obs/donor_id is missing",
+                "guard: paths inside the file are kept")
+
+    # Zarr: metadata written by hand into ZIP_STORED archives (no zarr needed).
+    def zarr_zip(name: str, entries: dict[str, Any]) -> Path:
+        out = tmp / name
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
+            for entry, content in entries.items():
+                archive.writestr(entry, content if isinstance(content, bytes) else json.dumps(content))
+        return out
+
+    def v2_array(compressor: Any, filters: Any = None, dtype: str = "<f4") -> dict[str, Any]:
+        return {"zarr_format": 2, "shape": [2], "chunks": [2], "dtype": dtype, "compressor": compressor,
+                "filters": filters, "fill_value": None, "order": "C"}
+
+    group_v2 = {".zgroup": {"zarr_format": 2}, ".zattrs": {"encoding-type": "anndata"}}
+    ok = zarr_zip("guard_ok.zarr.zip", {
+        **group_v2,
+        "X/.zarray": v2_array({"id": "blosc", "cname": "lz4", "clevel": 5, "shuffle": 1, "blocksize": 0}),
+        "X/0": b"\x00" * 8,
+        "obs/_index/.zarray": v2_array({"id": "zstd", "level": 3}, [{"id": "vlen-utf8"}], dtype="|O"),
+    })
+    assert_true(refusal(ok) is None, "guard: blosc, zstd and vlen-utf8 (Zarr 2) are accepted")
+    message = refusal(zarr_zip("guard_pickle.zarr.zip", {
+        **group_v2, "uns/x/.zarray": v2_array(None, [{"id": "pickle", "protocol": 5}], dtype="|O"),
+    }))
+    assert_true(message is not None and "'pickle' (in uns/x/.zarray)" in message,
+                f"guard: the pickle filter is refused (got {message!r})")
+    message = refusal(zarr_zip("guard_consolidated.zarr.zip", {
+        **group_v2, ".zmetadata": {"zarr_consolidated_format": 1,
+                                   "metadata": {"a/.zarray": v2_array({"id": "msgpack2"}, dtype="|O")}},
+    }))
+    assert_true(message is not None and "msgpack2" in message, f"guard: consolidated metadata is read (got {message!r})")
+    v3_ok = {"zarr_format": 3, "node_type": "array", "shape": [4], "data_type": "float32",
+             "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [4]}},
+             "codecs": [{"name": "sharding_indexed", "configuration": {
+                 "chunk_shape": [2], "codecs": [{"name": "bytes", "configuration": {"endian": "little"}},
+                                                {"name": "zstd", "configuration": {"level": 0}}],
+                 "index_codecs": [{"name": "bytes"}, {"name": "crc32c"}]}}]}
+    root_v3 = {"zarr_format": 3, "node_type": "group", "attributes": {"encoding-type": "anndata"}}
+    assert_true(refusal(zarr_zip("guard_v3.zarr.zip", {"zarr.json": root_v3, "X/zarr.json": v3_ok})) is None,
+                "guard: Zarr 3 sharding, bytes, zstd and crc32c are accepted")
+    bad_inner = json.loads(json.dumps(v3_ok))
+    bad_inner["codecs"][0]["configuration"]["codecs"].append({"name": "numcodecs.pickle"})
+    message = refusal(zarr_zip("guard_v3_bad.zarr.zip", {"zarr.json": root_v3, "X/zarr.json": bad_inner}))
+    assert_true(message is not None and "numcodecs.pickle" in message,
+                f"guard: a codec inside sharding is checked (got {message!r})")
+    consolidated_v3 = dict(root_v3, consolidated_metadata={"kind": "inline", "must_understand": False,
+                                                           "metadata": {"X": bad_inner}})
+    assert_true(refusal(zarr_zip("guard_v3_cons.zarr.zip", {"zarr.json": consolidated_v3})) is not None,
+                "guard: Zarr 3 consolidated metadata is checked")
+    assert_true(refusal(zarr_zip("guard_badjson.zarr.zip", {**group_v2, "X/.zarray": b"{not json"})) is not None,
+                "guard: unreadable Zarr metadata is refused")
+    store = tmp / "guard_dir.zarr"
+    (store / "X").mkdir(parents=True)
+    (store / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
+    (store / "X" / ".zarray").write_text(json.dumps(v2_array({"id": "gzip", "level": 1})))
+    assert_true(refusal(store) is None, "guard: a .zarr directory with allowed codecs is accepted")
+    (store / "X" / "0").symlink_to(secret)
+    message = refusal(store)
+    assert_true(message is not None and "symbolic link" in message, f"guard: a symlink in a .zarr directory is refused ({message!r})")
 
 
 def write_test_anndata(root: Any, string_dataset: Any) -> None:
@@ -2828,6 +3247,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
                 "segment_id duplicates and unknown values per library",
             )
             assert_true(summarize_segment_ids(h, "uns/spatial", {"segment_id": ["na"]}) is None, "segment summary needs both columns")
+        run_input_guard_self_tests(Path(tmp), assert_true)
         run_zarr_self_tests(Path(tmp), assert_true)
         run_h5mu_self_tests(Path(tmp), assert_true)
         run_matrix_self_tests(Path(tmp), assert_true)
@@ -2878,4 +3298,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main_safe())

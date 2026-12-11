@@ -8,15 +8,19 @@ require 'securerandom'
 
 module Scfair
   # Runs lib/scfair/scfair_fragments_check.py (stream a fragments file, summarize it) in the asap_run container, as
-  # ScfairMinimalExtractService runs the metadata extractor: the script is copied under the shared repo root, paths
-  # are mapped the same way, and the JSON summary is written to the shared tmp folder.
+  # ScfairMinimalExtractService runs the metadata extractor: the script and the extractor it imports are copied under
+  # the shared repo root (AsapRunScripts), paths are mapped the same way, and the JSON summary is written to the
+  # shared tmp folder.
   #
   # The run streams the whole file (about 1.3 million rows per second), so its summary is kept next to the fragments
   # file (<fragments>.scfair_check.json) and reused while the fragments file, the dataset and the script are unchanged.
   class FragmentsCheckRunner
     class Error < StandardError; end
 
-    SCRIPT = Rails.root.join('lib/scfair/scfair_fragments_check.py').freeze
+    SCRIPT = AsapRunScripts::FRAGMENTS_CHECK
+    # The script imports the extractor (input guard, obs index decoder): both are installed, and a change to either
+    # invalidates the cached summaries.
+    SCRIPTS = [SCRIPT, AsapRunScripts::EXTRACTOR].freeze
     CACHE_SUFFIX = '.scfair_check.json'
 
     def initialize(logger: Rails.logger)
@@ -38,9 +42,7 @@ module Scfair
 
     def run_script(fragments_path, dataset_path)
       docker_container = container
-      script = File.join(repo_root, 'scripts', File.basename(SCRIPT))
-      FileUtils.mkdir_p(File.dirname(script))
-      FileUtils.cp(SCRIPT, script)
+      script = AsapRunScripts.install!(SCRIPTS, File.join(repo_root, 'scripts')).first
       output = File.join(repo_root, 'tmp', "fragments_check_#{SecureRandom.hex(8)}.json")
       FileUtils.mkdir_p(File.dirname(output))
       command = ['docker', 'exec', '-i', docker_container, 'python3', script, container_path(fragments_path)]
@@ -83,7 +85,7 @@ module Scfair
     end
 
     def fingerprint(fragments_path, dataset_path)
-      parts = [Digest::SHA256.file(SCRIPT).hexdigest]
+      parts = SCRIPTS.map { |script| Digest::SHA256.file(script).hexdigest }
       [fragments_path, dataset_path].compact.each do |path|
         stat = File.stat(path)
         parts << [File.expand_path(path), stat.size, stat.mtime.to_f].join(':')

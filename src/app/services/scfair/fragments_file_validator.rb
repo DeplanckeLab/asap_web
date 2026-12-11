@@ -127,10 +127,10 @@ module Scfair
 
     def validate_barcodes(summary)
       obs = summary['obs'] || {}
-      if obs.empty? || obs['error']
-        return warn_check(BARCODES_CHECK, Rules.atac_message(:fragments_barcodes_not_verified,
-                                                             reason: obs['error'] || 'no dataset given'))
-      end
+      return warn_check(BARCODES_CHECK, Rules.atac_message(:fragments_barcodes_not_verified, reason: 'no dataset given')) if obs.empty?
+      # The obs index is required (schema_atac.md): a dataset whose index cannot be read, or that the input guard
+      # refuses, fails the check rather than leaving the barcodes unverified.
+      return fail_check(BARCODES_CHECK, Rules.atac_message(:fragments_barcodes_obs_unreadable, reason: obs['error'])) if obs['error']
 
       parts = []
       if obs['missing_count'].to_i.positive?

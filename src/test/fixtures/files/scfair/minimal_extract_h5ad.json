@@ -1,0 +1,387 @@
+{
+ "specification": "src/config/scfair/minimal_extract_spec.json",
+ "source_url": "/data/upload/input_file.h5ad",
+ "format": "h5ad",
+ "extracted_at": "2026-12-11T00:00:00Z",
+ "container": {
+  "type": "h5ad"
+ },
+ "file_inventory": {
+  "matrix": {
+   "n_obs": 3,
+   "n_vars": 3,
+   "encoding": "csr_matrix"
+  },
+  "structure": {
+   "groups_present": [
+    "X",
+    "obs",
+    "obsm",
+    "uns",
+    "var"
+   ]
+  },
+  "obs": {
+   "column_names": [
+    "assay",
+    "assay_ontology_term_id",
+    "cell_type",
+    "cell_type_ontology_term_id",
+    "development_stage",
+    "development_stage_ontology_term_id",
+    "disease",
+    "disease_ontology_term_id",
+    "donor_id",
+    "is_primary_data",
+    "self_reported_ethnicity",
+    "self_reported_ethnicity_ontology_term_id",
+    "sex",
+    "sex_ontology_term_id",
+    "suspension_type",
+    "tissue",
+    "tissue_ontology_term_id",
+    "tissue_type"
+   ],
+   "declared_column_names": [
+    "assay_ontology_term_id",
+    "assay",
+    "cell_type_ontology_term_id",
+    "cell_type",
+    "development_stage_ontology_term_id",
+    "development_stage",
+    "disease_ontology_term_id",
+    "disease",
+    "self_reported_ethnicity_ontology_term_id",
+    "self_reported_ethnicity",
+    "sex_ontology_term_id",
+    "sex",
+    "tissue_ontology_term_id",
+    "tissue",
+    "tissue_type",
+    "donor_id",
+    "is_primary_data",
+    "suspension_type"
+   ]
+  },
+  "var": {
+   "column_names": [
+    "feature_is_filtered"
+   ]
+  },
+  "uns": {
+   "top_level_keys": [
+    "ensembl_assembly",
+    "ensembl_release",
+    "organism",
+    "organism_ontology_term_id",
+    "schema_version",
+    "title"
+   ],
+   "entries": {
+    "ensembl_assembly": {
+     "kind": "scalar",
+     "size": 1,
+     "utf8": true
+    },
+    "ensembl_release": {
+     "kind": "scalar",
+     "size": 1
+    },
+    "organism": {
+     "kind": "scalar",
+     "size": 1,
+     "utf8": true
+    },
+    "organism_ontology_term_id": {
+     "kind": "scalar",
+     "size": 1,
+     "utf8": true
+    },
+    "schema_version": {
+     "kind": "scalar",
+     "size": 1,
+     "utf8": true
+    },
+    "title": {
+     "kind": "scalar",
+     "size": 1,
+     "utf8": true
+    }
+   }
+  },
+  "obsm": {
+   "keys": []
+  }
+ },
+ "raw": {
+  "present": false
+ },
+ "matrices": {
+  "X": {
+   "encoding": "csr_matrix",
+   "shape": [
+    3,
+    3
+   ],
+   "dtype": "float32",
+   "n_stored": 0,
+   "n_values": 9,
+   "n_zeros": 9,
+   "n_explicit_zeros": 0,
+   "n_nonfinite": 0,
+   "n_negative": 0,
+   "n_non_integer": 0,
+   "non_integer_examples": [],
+   "n_empty_rows": 3,
+   "empty_row_examples": [
+    "c0",
+    "c1",
+    "c2"
+   ],
+   "n_duplicate_rows": 2,
+   "duplicate_examples": [
+    [
+     "c0",
+     "c1"
+    ],
+    [
+     "c0",
+     "c2"
+    ]
+   ],
+   "raw_counts": true
+  }
+ },
+ "uns": {
+  "ensembl_assembly": {
+   "type": "string",
+   "value": "GRCh38"
+  },
+  "ensembl_release": {
+   "type": "integer",
+   "value": 110
+  },
+  "organism": {
+   "type": "string",
+   "value": "Homo sapiens"
+  },
+  "organism_ontology_term_id": {
+   "type": "string",
+   "value": "NCBITaxon:9606"
+  },
+  "schema_version": {
+   "type": "string",
+   "value": "7.1.0"
+  },
+  "title": {
+   "type": "string",
+   "value": "t"
+  }
+ },
+ "paired_fields": {
+  "obs": {
+   "assay_ontology_term_id": {
+    "label_field": "assay",
+    "pairs": [
+     {
+      "id": "EFO:0009922",
+      "label": "10x 3' v3",
+      "n_cells": 3
+     }
+    ]
+   },
+   "cell_type_ontology_term_id": {
+    "label_field": "cell_type",
+    "pairs": [
+     {
+      "id": "CL:0000236",
+      "label": "B cell",
+      "n_cells": 3
+     }
+    ]
+   },
+   "development_stage_ontology_term_id": {
+    "label_field": "development_stage",
+    "pairs": [
+     {
+      "id": "HsapDv:0000240",
+      "label": "50-year-old stage",
+      "n_cells": 3
+     }
+    ]
+   },
+   "disease_ontology_term_id": {
+    "label_field": "disease",
+    "pairs": [
+     {
+      "id": "PATO:0000461",
+      "label": "normal",
+      "n_cells": 3
+     }
+    ]
+   },
+   "self_reported_ethnicity_ontology_term_id": {
+    "label_field": "self_reported_ethnicity",
+    "pairs": [
+     {
+      "id": "unknown",
+      "label": "unknown",
+      "n_cells": 3
+     }
+    ]
+   },
+   "sex_ontology_term_id": {
+    "label_field": "sex",
+    "pairs": [
+     {
+      "id": "PATO:0000383",
+      "label": "female",
+      "n_cells": 3
+     }
+    ]
+   },
+   "tissue_ontology_term_id": {
+    "label_field": "tissue",
+    "pairs": [
+     {
+      "id": "UBERON:0002048",
+      "label": "lung",
+      "n_cells": 3
+     }
+    ]
+   }
+  },
+  "uns": {
+   "organism_ontology_term_id": {
+    "label_field": "organism",
+    "pairs": [
+     {
+      "id": "NCBITaxon:9606",
+      "label": "Homo sapiens"
+     }
+    ]
+   }
+  }
+ },
+ "facet_pairs": {
+  "obs": {},
+  "uns": {}
+ },
+ "obs": {
+  "columns": {
+   "donor_id": {
+    "distinct_values": [
+     "d1"
+    ],
+    "value_counts": [
+     {
+      "value": "d1",
+      "n_cells": 3
+     }
+    ]
+   },
+   "is_primary_data": {
+    "distinct_values": [
+     "True"
+    ],
+    "value_counts": [
+     {
+      "value": "True",
+      "n_cells": 3
+     }
+    ]
+   },
+   "suspension_type": {
+    "distinct_values": [
+     "cell"
+    ],
+    "value_counts": [
+     {
+      "value": "cell",
+      "n_cells": 3
+     }
+    ]
+   },
+   "tissue_type": {
+    "distinct_values": [
+     "tissue"
+    ],
+    "value_counts": [
+     {
+      "value": "tissue",
+      "n_cells": 3
+     }
+    ]
+   }
+  },
+  "combinations": {
+   "assay_suspension": {
+    "columns": [
+     "assay_ontology_term_id",
+     "suspension_type"
+    ],
+    "rows": [
+     [
+      "EFO:0009922",
+      "cell",
+      3
+     ]
+    ]
+   },
+   "tissue_context": {
+    "columns": [
+     "tissue_type",
+     "tissue_ontology_term_id",
+     "cell_type_ontology_term_id"
+    ],
+    "rows": [
+     [
+      "tissue",
+      "UBERON:0002048",
+      "CL:0000236",
+      3
+     ]
+    ]
+   },
+   "donor_context": {
+    "columns": [
+     "tissue_type",
+     "donor_id",
+     "development_stage_ontology_term_id",
+     "sex_ontology_term_id",
+     "self_reported_ethnicity_ontology_term_id"
+    ],
+    "rows": [
+     [
+      "tissue",
+      "d1",
+      "HsapDv:0000240",
+      "PATO:0000383",
+      "unknown",
+      3
+     ]
+    ]
+   }
+  }
+ },
+ "var": {
+  "columns": {
+   "feature_is_filtered": {
+    "per_feature_values": [
+     "False",
+     "False",
+     "False"
+    ]
+   }
+  },
+  "index": {
+   "per_feature_values": [
+    "ENSG00000000000",
+    "ENSG00000000001",
+    "ENSG00000000002"
+   ]
+  }
+ },
+ "extensions": null,
+ "obsm": null
+}

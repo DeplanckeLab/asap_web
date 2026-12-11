@@ -46,6 +46,7 @@ module Scfair
                    else
                      value
                    end
+        out[key] = EchoCap.value(out[key]) # a long uns string is shown cut
       end
     end
 

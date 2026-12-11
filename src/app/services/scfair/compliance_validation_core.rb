@@ -164,6 +164,7 @@ module Scfair
       errors, warnings = promote_valid_check_issues(valid_checks, errors, warnings)
       errors, warnings, valid_checks = suppress_rollup_summary_issues(errors, warnings, valid_checks)
       valid_checks = mirror_metadata_field_checks(valid_checks, errors, warnings, format)
+      errors, warnings, valid_checks = [errors, warnings, valid_checks].map { |list| EchoCap.issues(list) }
       check_groups = ComplianceReportGrouper.call(
         checks_catalog: CheckCatalog.checks_for(format),
         valid_checks: valid_checks,
@@ -187,7 +188,7 @@ module Scfair
         field_values: FieldValuesFromExtract.persistable(base_result.field_values || {}),
         errors: errors,
         warnings: warnings,
-        info: base_result.info,
+        info: EchoCap.issues(base_result.info),
         valid_checks: valid_checks,
         check_groups: check_groups,
         checks_catalog: CheckCatalog.checks_for(format),

@@ -64,16 +64,17 @@ class IsolatedComplianceValidationJob < ApplicationJob
     broadcast(task_id, completed_payload)
     mark_fu_validated(fu_id)
   rescue StandardError => e
+    error_message = Scfair::EchoCap.message(e.message.to_s)
     failed_payload = {
       status: 'failed',
       task_id: task_id,
-      message: "Validation failed: #{e.message}",
-      error: e.message
+      message: "Validation failed: #{error_message}",
+      error: error_message
     }
     write_status(task_id, failed_payload)
     broadcast(task_id, failed_payload)
-    mark_fu_failed(fu_id, e.message)
-    record_failure_safely(task_id, e, schema_id, original_filename, fu_id, fragments) unless recorded
+    mark_fu_failed(fu_id, error_message)
+    record_failure_safely(task_id, error_message, schema_id, original_filename, fu_id, fragments) unless recorded
     Rails.logger.error("[IsolatedComplianceValidationJob] #{e.class}: #{e.message}")
     Rails.logger.error(e.backtrace.join("\n")) if e.backtrace
   ensure
@@ -139,7 +140,7 @@ class IsolatedComplianceValidationJob < ApplicationJob
     fu = fu_id.present? ? Fu.find_by(id: fu_id) : nil
     StandaloneComplianceCheckRecorder.record_failed!(
       task_id: task_id,
-      error_message: error.message,
+      error_message: error.to_s,
       filename: fu&.name.presence || fu&.upload_file_name.presence || original_filename,
       schema_id: schema_id,
       user_id: fu&.user_id,

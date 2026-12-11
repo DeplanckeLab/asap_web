@@ -2237,6 +2237,9 @@ checks:
     - var index gene identifiers must exist for the organism at ensembl_release (SARS-CoV-2 genes in the SARS-CoV-2 annotation)
     - 'raw.var (H5AD): index identical to var, no feature_is_filtered, the other feature_* columns
       present; without a raw matrix, feature_is_filtered must be False for every feature'
+    - 'feature_is_filtered with raw.X (H5AD, and mod[''atac''] of a .h5mu): a feature flagged True has only zeros in X;
+      a feature with only zeros in X but not in raw.X is flagged True (the extractor lists the all-zero features of X
+      and raw.X while streaming them; not verified, a warning, for an extract without that summary)'
     - 'ATAC features (unpaired scATAC-seq): index CHROM:START-END and feature_chromosome its CHROM part;
       the gene rules above do not apply'
     - 'raw.var values (H5AD, and mod[''atac''] of a .h5mu): each raw.var feature column follows the value rules

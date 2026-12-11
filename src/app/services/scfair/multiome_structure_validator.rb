@@ -309,7 +309,8 @@ module Scfair
       @extract.merge(
         'file_inventory' => inventory,
         'var' => var.slice('columns', 'index'),
-        'raw' => block['raw'].is_a?(Hash) ? block['raw'] : { 'present' => false }
+        'raw' => block['raw'].is_a?(Hash) ? block['raw'] : { 'present' => false },
+        'matrices' => block['matrices']
       )
     end
 

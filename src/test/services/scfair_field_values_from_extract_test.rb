@@ -256,4 +256,13 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal %w[libB], Scfair::SpatialStructureParser.new(field_values: out, format: 'h5ad').parse[:library_ids]
   end
 
+
+  test 'the all-zero features of X and raw.X are kept for the feature_is_filtered rules' do
+    extract = { 'matrices' => { 'X' => { 'zero_feature_indices' => [1, 3] }, 'raw/X' => { 'zero_feature_indices' => [3] },
+                                'layers/counts' => { 'zero_feature_indices' => [0] } } }
+    values = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+
+    assert_equal({ 'X' => [1, 3], 'raw/X' => [3] }, values[Scfair::FieldValuesFromExtract::ZERO_FEATURES_KEY])
+    refute Scfair::FieldValuesFromExtract.persistable(values).key?(Scfair::FieldValuesFromExtract::ZERO_FEATURES_KEY)
+  end
 end

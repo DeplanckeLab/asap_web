@@ -19,8 +19,11 @@ module Scfair
     OBS_COLUMNS_KEY = 'obs#columns'
     # Per schema var column: dtype; present only for extracts that record it.
     VAR_COLUMNS_KEY = 'var#columns'
+    # 0-based indices of the all-zero features of X and raw/X ({ 'X' => [...], 'raw/X' => [...] }), recorded when
+    # raw.X exists (feature_is_filtered rules, VarCrossFieldValidator).
+    ZERO_FEATURES_KEY = 'matrices#zero_features'
     INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY, SEGMENTATION_KEY, OBS_COLUMNS_KEY,
-                     VAR_COLUMNS_KEY].freeze
+                     VAR_COLUMNS_KEY, ZERO_FEATURES_KEY].freeze
     # Validators get every value (row-level var checks pair the full series). Stored reports
     # only need display values: see .persistable.
     PERSISTED_VALUES_LIMIT = 200
@@ -171,6 +174,15 @@ module Scfair
     def merge_raw!(out)
       raw = @extract['raw']
       out[RAW_KEY] = raw if raw.is_a?(Hash)
+
+      matrices = @extract['matrices']
+      return unless matrices.is_a?(Hash)
+
+      zeros = %w[X raw/X].each_with_object({}) do |path, found|
+        indices = matrices.dig(path, 'zero_feature_indices')
+        found[path] = indices.map(&:to_i) if indices.is_a?(Array)
+      end
+      out[ZERO_FEATURES_KEY] = zeros if zeros.any?
     end
 
     def merge_paired_fields!(out)

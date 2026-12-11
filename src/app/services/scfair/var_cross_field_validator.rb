@@ -102,6 +102,8 @@ module Scfair
         record_pass(valid_checks, raw_check, "raw.var matches var (#{raw_var['n_vars']} features) and carries the required feature columns")
       end
 
+      validate_filtered_against_matrices(errors, valid_checks, filtered_check)
+
       values = RawVarValueValidator.new(field_values: @field_values, format: @format, lookup: @lookup, atac_features: @atac,
                                         var_checks: valid_checks).call
       errors.concat(values[:errors])
@@ -679,6 +681,54 @@ module Scfair
 
       suffix = failed_count > EXAMPLE_LIMIT ? '; ...' : ''
       "#{message} (examples: #{sample.join('; ')}#{suffix})"
+    end
+
+    # schema.md feature_is_filtered, with raw.X: a feature flagged True MUST have only zeros in X; a feature with
+    # only zeros in X but not in raw.X MUST be flagged True. The extractor lists the all-zero features of X and raw.X.
+    def validate_filtered_against_matrices(errors, valid_checks, check_id)
+      values = series_values(FILTERED_FIELD)
+      if values.empty?
+        record_skip(valid_checks, check_id, "#{FILTERED_FIELD} values not available")
+        return
+      end
+
+      zeros = @field_values[FieldValuesFromExtract::ZERO_FEATURES_KEY]
+      unless zeros.is_a?(Hash) && zeros['X'].is_a?(Array) && zeros['raw/X'].is_a?(Array)
+        record_warning(valid_checks, check_id,
+                       "Not verified: #{FILTERED_FIELD} against X and raw.X (the extract holds no all-zero feature " \
+                       'summary, or a matrix was unreadable); re-run the check to verify it')
+        return
+      end
+
+      x_zero = zeros['X'].to_set
+      raw_zero = zeros['raw/X'].to_set
+      ids = series_values(INDEX_FIELD)
+      label = ->(row) { ids[row].presence || "feature #{row}" }
+      flagged_nonzero = []
+      unflagged_zero = []
+      values.each_with_index do |value, row|
+        if SpatialAssayHelper.truthy?(value)
+          flagged_nonzero << row unless x_zero.include?(row)
+        elsif x_zero.include?(row) && !raw_zero.include?(row)
+          unflagged_zero << row
+        end
+      end
+
+      issues = []
+      if flagged_nonzero.any?
+        issues << "#{flagged_nonzero.size} features with #{FILTERED_FIELD} True have non-zero values in X " \
+                  "(e.g. #{flagged_nonzero.first(3).map(&label).join(', ')}): a filtered feature MUST be 0 in every cell of X"
+      end
+      if unflagged_zero.any?
+        issues << "#{unflagged_zero.size} features are all zeros in X but not in raw.X and have #{FILTERED_FIELD} False " \
+                  "(e.g. #{unflagged_zero.first(3).map(&label).join(', ')}): such a feature MUST be flagged True"
+      end
+      if issues.any?
+        record_failure(errors, valid_checks, check_id: check_id, message: issues.join('; '))
+      else
+        record_pass(valid_checks, check_id,
+                    "#{FILTERED_FIELD} matches X and raw.X (#{values.count { |v| SpatialAssayHelper.truthy?(v) }} of #{values.size} features filtered)")
+      end
     end
 
     def var_index_ids

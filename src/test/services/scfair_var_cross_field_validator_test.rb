@@ -464,6 +464,32 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_includes message, 'raw.var is missing required columns: feature_length'
   end
 
+  test 'with raw.X, feature_is_filtered must match the all-zero features of X and raw.X' do
+    raw = { 'present' => true, 'x_present' => true,
+            'var' => { 'column_names' => %w[feature_biotype], 'n_vars' => 4, 'index_matches_var' => true } }
+    run = lambda do |flags, zeros|
+      values = { Scfair::FieldValuesFromExtract::RAW_KEY => raw,
+                 'var/_index#series' => %w[G1 G2 G3 G4],
+                 'var/feature_is_filtered#series' => flags }
+      values[Scfair::FieldValuesFromExtract::ZERO_FEATURES_KEY] = zeros if zeros
+      result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: Object.new).call
+      result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_is_filtered' }
+    end
+
+    # G2 is filtered (zero in X, not in raw.X); G4 is zero in both matrices.
+    ok = run.call(%w[False True False False], { 'X' => [1, 3], 'raw/X' => [3] })
+    assert_equal 'passed', ok[:status]
+
+    bad = run.call(%w[True False False False], { 'X' => [1, 3], 'raw/X' => [3] })
+    assert_equal 'failed', bad[:status]
+    assert_includes bad[:message], '1 features with feature_is_filtered True have non-zero values in X (e.g. G1)'
+    assert_includes bad[:message], '1 features are all zeros in X but not in raw.X and have feature_is_filtered False (e.g. G2)'
+
+    stale = run.call(%w[True False False False], nil)
+    assert_equal 'warning', stale[:status]
+    assert_match(/\ANot verified: feature_is_filtered against X and raw.X/, stale[:message])
+  end
+
   # Spike-in features: their checks need no gene tables nor NCBITaxon lineage.
   def spike_in_field_values(raw_columns)
     columns = %w[feature_biotype feature_length feature_name feature_reference feature_type feature_chromosome]

@@ -153,6 +153,16 @@ class ScfairFragmentsFileValidatorTest < TestBaseWithoutFixtures
     assert_equal 'warning', check(result, 'extension.atac.fragments.barcodes')[:status], 'No dataset given'
   end
 
+  test 'a fragments file too large to check within the limits fails the format check' do
+    result, = validate(error: Scfair::FragmentsCheckRunner::LimitExceeded.new(
+      'the file is too large or took too long to check: the check stopped after 4 hours'
+    ))
+    assert_equal ['extension.atac.fragments.format'], result[:errors].map { |e| e[:field] }
+    assert_equal 'The fragments file could not be checked: the file is too large or took too long to check: ' \
+                 'the check stopped after 4 hours', check(result, 'extension.atac.fragments.format')[:message]
+    assert_equal 'skipped', check(result, 'extension.atac.fragments.barcodes')[:status]
+  end
+
   test 'a failed run gives a warning, not a failure' do
     result, = validate(error: Scfair::FragmentsCheckRunner::Error.new('ASAP_RUN_CONTAINER is not set'))
     assert_empty result[:errors]

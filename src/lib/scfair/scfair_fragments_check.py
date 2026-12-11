@@ -757,5 +757,26 @@ def main() -> int:
     return 0
 
 
+def main_safe() -> int:
+    """main() with failures reported for FragmentsCheckRunner: a memory error prints "SCFAIR_ERROR: ..." (exit 4),
+    any other error its traceback then "SCFAIR_ERROR: <error>" without server paths (exit 1)."""
+    try:
+        return main()
+    except MemoryError:
+        print("SCFAIR_ERROR: the file needs more memory than the check allows", file=sys.stderr)
+        return 4
+    except Exception as exc:  # noqa: BLE001 (reported to the caller)
+        import traceback  # noqa: PLC0415
+
+        traceback.print_exc()
+        try:
+            text = extractor_module().scrub_paths(str(exc))
+        except Exception:  # noqa: BLE001
+            text = ""
+        lines = text.strip().splitlines()
+        print(f"SCFAIR_ERROR: {type(exc).__name__}: {(lines[0] if lines else '')[:300]}", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main_safe())

@@ -16,12 +16,19 @@ module Scfair
   # file (<fragments>.scfair_check.json) and reused while the fragments file, the dataset and the script are unchanged.
   class FragmentsCheckRunner
     class Error < StandardError; end
+    # The run hit its time or memory limit: the fragments file is too large to check (FragmentsFileValidator fails
+    # the format check), unlike other errors (the check could not run: a warning).
+    class LimitExceeded < Error; end
 
     SCRIPT = AsapRunScripts::FRAGMENTS_CHECK
     # The script imports the extractor (input guard, obs index decoder): both are installed, and a change to either
     # invalidates the cached summaries.
     SCRIPTS = [SCRIPT, AsapRunScripts::EXTRACTOR].freeze
     CACHE_SUFFIX = '.scfair_check.json'
+    # SCFAIR_FRAGMENTS_TIMEOUT_SECONDS, SCFAIR_FRAGMENTS_MEMORY_GB. Memory holds the obs index and the distinct
+    # barcodes; time follows the rows (about 1.3 million per second: 5 billion rows in about an hour).
+    DEFAULT_TIMEOUT_SECONDS = 4 * 3600
+    DEFAULT_MEMORY_GB = 16
 
     def initialize(logger: Rails.logger)
       @logger = logger
@@ -45,12 +52,14 @@ module Scfair
       script = AsapRunScripts.install!(SCRIPTS, File.join(repo_root, 'scripts')).first
       output = File.join(repo_root, 'tmp', "fragments_check_#{SecureRandom.hex(8)}.json")
       FileUtils.mkdir_p(File.dirname(output))
-      command = ['docker', 'exec', '-i', docker_container, 'python3', script, container_path(fragments_path)]
-      command += ['--dataset', container_path(dataset_path)] if dataset_path.present?
-      command += ['--output', output]
+      argv = ['python3', script, container_path(fragments_path)]
+      argv += ['--dataset', container_path(dataset_path)] if dataset_path.present?
+      argv += ['--output', output]
+      limits = AsapRunScripts.limits('SCFAIR_FRAGMENTS', timeout_seconds: DEFAULT_TIMEOUT_SECONDS, memory_gb: DEFAULT_MEMORY_GB)
+      command = AsapRunScripts.docker_exec(docker_container, argv, limits)
       @logger&.info("[Scfair::FragmentsCheckRunner] #{command.join(' ')}")
       stdout, stderr, status = Open3.capture3(*command)
-      raise Error, (stderr.presence || stdout.presence || 'fragments check failed').strip.lines.last(3).join unless status.success?
+      raise failure_error(status, stdout, stderr, limits) unless status.success?
       raise Error, 'fragments check wrote no summary' unless File.exist?(output)
 
       JSON.parse(File.read(output))
@@ -62,6 +71,15 @@ module Scfair
 
     def container
       ENV['ASAP_RUN_CONTAINER'].presence || raise(Error, 'ASAP_RUN_CONTAINER is not set')
+    end
+
+    # A short message for the report; the script's traceback goes to the log.
+    def failure_error(status, stdout, stderr, limits)
+      @logger&.warn("[Scfair::FragmentsCheckRunner] exit #{status.exitstatus.inspect}:\n#{(stderr.presence || stdout).to_s.last(20_000)}")
+      limit = AsapRunScripts.limit_hit(status, stderr)
+      return LimitExceeded.new(AsapRunScripts.limit_message(limit, limits)) if limit
+
+      Error.new(AsapRunScripts.reported_error(stderr) || 'the fragments check script failed (details in the server log)')
     end
 
     # Shared host path visible to both the website container and asap_run (as for the extractor).

@@ -947,6 +947,8 @@ atac_extension:
     # Fragments file content (project validation; Scfair::FragmentsFileValidator over lib/scfair/scfair_fragments_check.py).
     fragments_not_checked: 'Fragments file content not verified: the fragments check could not run (%{reason})'
     fragments_unreadable_skip: 'Not checked: the fragments file could not be read as bgzip (see extension.atac.fragments.format)'
+    fragments_limit_exceeded: 'The fragments file could not be checked: %{reason}'
+    fragments_limit_exceeded_skip: 'Not checked: the fragments file could not be checked (see extension.atac.fragments.format)'
     fragments_format_failed: 'The fragments file does not follow schema_atac.md: %{issues}'
     fragments_format_passed: 'Fragments file is bgzip-compressed with %{rows} rows of five header-less tab-separated columns, the rows of each chromosome contiguous and sorted by start, start < end, read counts >= 1, each row a unique fragment'
     fragments_eof_missing: 'Fragments file rows follow schema_atac.md (%{rows} rows), but the file SHOULD end with the bgzip end-of-file block and does not: it may be truncated (compress it again with bgzip)'

@@ -13,6 +13,8 @@ class ComplianceFileCheckQueueService
   ZIP_MAGIC = "PK\x03\x04".b.freeze
   UNSUPPORTED_FORMAT_ERROR_CODE = 'unsupported_file_format'
   ASAP_RUN_CONTAINER = ENV.fetch('ASAP_RUN_CONTAINER').freeze
+  # Format detection opens the file and lists its root: bounded like the extractor, with small limits.
+  DETECT_LIMITS = Scfair::AsapRunScripts::Limits.new(300, 4.gigabytes).freeze
   REPO_ROOT = ENV.fetch('SCFAIR_EXTRACT_REPO_ROOT', '/data/asap2_test').freeze
 
   FORMAT_DETECT_PY = <<~'PYTHON'
@@ -78,7 +80,7 @@ class ComplianceFileCheckQueueService
       return nil unless Basic.hdf5_file?(path) || zip_file?(path) # .h5mu: HDF5 signature after a 512-byte user block
 
       container_path = resolve_container_path(path)
-      cmd = ['docker', 'exec', '-i', ASAP_RUN_CONTAINER, 'python3', '-', container_path]
+      cmd = Scfair::AsapRunScripts.docker_exec(ASAP_RUN_CONTAINER, ['python3', '-', container_path], DETECT_LIMITS)
       stdout, _stderr, status = Open3.capture3(*cmd, stdin_data: FORMAT_DETECT_PY)
       return nil unless status.success?
 

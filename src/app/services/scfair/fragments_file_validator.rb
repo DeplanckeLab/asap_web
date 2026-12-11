@@ -36,6 +36,11 @@ module Scfair
       @result = { errors: [], warnings: [], valid_checks: [] }
       summary = begin
         @runner.summary(fragments_path: @fragments_path, dataset_path: @dataset_path)
+      rescue FragmentsCheckRunner::LimitExceeded => e
+        fail_check(FORMAT_CHECK, Rules.atac_message(:fragments_limit_exceeded, reason: e.message))
+        skip_check(CHROMOSOMES_CHECK, Rules.atac_message(:fragments_limit_exceeded_skip))
+        skip_check(BARCODES_CHECK, Rules.atac_message(:fragments_limit_exceeded_skip))
+        return @result
       rescue StandardError => e
         warn_check(FORMAT_CHECK, Rules.atac_message(:fragments_not_checked, reason: e.message))
         return @result

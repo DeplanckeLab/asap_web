@@ -156,7 +156,7 @@ _ZARR: Any = None
 
 
 def zarr_module() -> Any:
-    """The zarr package. The asap_run image (v8.11 and later) installs zarr-python 3 outside site-packages, in
+    """The zarr package. The asap_run image (v8.12 and later) installs zarr-python 3 outside site-packages, in
     $ASAP_ZARR_PATH (default /opt/zarr3), because anndata 0.11 fails to import when zarr 3 is importable."""
     global _ZARR
     if _ZARR is None:

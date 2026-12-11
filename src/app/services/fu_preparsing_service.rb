@@ -187,7 +187,7 @@ class FuPreparsingService
     legacy_java_preparsing?
   end
 
-  # Upload formats only preparse.v8.py / parse.v8.py read (asap_run image v8.11 and later for .zarr.zip).
+  # Upload formats only preparse.v8.py / parse.v8.py read (asap_run image v8.12 and later for .zarr.zip).
   V8_ONLY_UPLOAD_FORMATS = {
     '.zarr.zip' => 'AnnData-Zarr stores (.zarr.zip)',
     '.h5mu' => 'MuData files (.h5mu)'

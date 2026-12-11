@@ -230,7 +230,11 @@ as that checkout is pulled.
 
 The gene-set scores of the visualization run `java -jar $LOCAL_ASAP_RUN_DIR/ASAP.jar -T
 ModuleScore` in the website container, so they use the jar of that asap_run checkout:
-pull it too (ModuleScore now runs on 1 million cells; it ran out of memory there).
+pull it too, before deploying this asap_web (ModuleScore now runs on 1 million cells; it
+ran out of memory there). The scores of the project's own gene sets (local collections
+and manual sets) now call `ModuleScore -m mean -indexes_file` from that jar instead of
+`ExtractRow` in the asap_run container: with an older jar they fail with "The entered
+model, mean, does not exist".
 
 Then, still on dev, refresh the method definitions and open the methods that now
 scale to datasets of 100,000 cells or more:

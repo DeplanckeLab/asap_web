@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
+require 'open3'
 require 'set'
+require 'tempfile'
 
+# Score of a gene set of the project (local collection or manual set): the mean expression of its rows in each cell.
+# ASAP.jar computes it while reading the dataset (ModuleScore -m mean): at 1 million cells, the rows themselves are
+# too large to pass through Ruby.
 class LocalGeneSetExpressionScores
   LOCAL_COLLECTION_PREFIX = 'local_collection'
   MANUAL_COLLECTION_ID = 'manual_local'
@@ -10,7 +15,39 @@ class LocalGeneSetExpressionScores
     @project = project
   end
 
-  def call(item_id_raw:, loom_path:, dataset_path:)
+  # run_command: called with the java command line, returns its stdout and raises when it fails
+  # (GeneSetItemModuleScore passes the runner that records the pid, so that the request can be canceled).
+  def call(item_id_raw:, loom_path:, dataset_path:, run_command: nil)
+    row_indexes = row_indexes_for(item_id_raw, loom_path)
+    dataset = dataset_path.to_s.strip
+    dataset = "/#{dataset}" unless dataset.start_with?('/')
+    run_command ||= method(:capture_command)
+
+    stdout = Tempfile.create(['gene_set_rows', '.txt']) do |file|
+      file.write(row_indexes.join(','))
+      file.flush
+      run_command.call([
+        'java', '-jar', File.join(ENV.fetch('LOCAL_ASAP_RUN_DIR'), 'ASAP.jar'),
+        '-T', 'ModuleScore', '-m', 'mean',
+        '-loom', loom_path.to_s,
+        '-indexes_file', file.path,
+        '-dataset', dataset
+      ])
+    end
+
+    parsed = Basic.safe_parse_json(stdout, {})
+    raise ArgumentError, "Gene set score failed: #{parsed['displayed_error']}" if parsed['displayed_error'].present?
+
+    scores = parsed['scores']
+    raise ArgumentError, 'Failed to compute expression values for gene set' unless scores.is_a?(Array) && scores.any?
+
+    scores
+  end
+
+  private
+
+  # Loom rows (0-based, sorted) of every member of the gene set
+  def row_indexes_for(item_id_raw, loom_path)
     item = find_local_or_manual_gene_set_item(item_id_raw)
     raise ArgumentError, 'Gene set item not found' unless item
 
@@ -41,28 +78,16 @@ class LocalGeneSetExpressionScores
     end
     raise ArgumentError, 'No matching gene rows found in the loom for this gene set' if row_indexes.empty?
 
-    sums = nil
-    gene_count = 0
-    row_indexes.each_slice(50) do |slice|
-      extracted = H5DataService.extract_row_by_indexes(loom_path.to_s, dataset_path, slice)
-      rows = extracted['rows'] || extracted['values'] || []
-      rows.each do |row|
-        next unless row.is_a?(Array)
-
-        gene_count += 1
-        if sums.nil?
-          sums = row.map(&:to_f)
-        else
-          row.each_with_index { |v, i| sums[i] = sums[i].to_f + v.to_f }
-        end
-      end
-    end
-    raise ArgumentError, 'Failed to extract expression values for gene set' if sums.nil? || gene_count <= 0
-
-    sums.map { |total| total.to_f / gene_count }
+    row_indexes
   end
 
-  private
+  def capture_command(cmd)
+    stdout, stderr, status = Open3.capture3(*cmd)
+    return stdout if status.success?
+
+    message = Basic.safe_parse_json(stdout, {})['displayed_error'].presence || stderr.to_s.strip[0..500]
+    raise ArgumentError, "Gene set score failed: #{message.presence || "exit status #{status.exitstatus}"}"
+  end
 
   def find_local_or_manual_gene_set_item(item_id_raw)
     local_collection_id = parse_local_collection_id_from_item_id(item_id_raw)

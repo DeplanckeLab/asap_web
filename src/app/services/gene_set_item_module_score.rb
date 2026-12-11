@@ -21,7 +21,8 @@ class GeneSetItemModuleScore
       return LocalGeneSetExpressionScores.new(@project).call(
         item_id_raw: @request.item_id,
         loom_path: loom_path,
-        dataset_path: @request.dataset
+        dataset_path: @request.dataset,
+        run_command: ->(cmd) { run_tracked_command(cmd) }
       )
     end
 
@@ -58,6 +59,16 @@ class GeneSetItemModuleScore
       '-m', 'seurat'
     ]
 
+    parsed = Basic.safe_parse_json(run_tracked_command(cmd), {})
+    scores = parsed['scores']
+    raise ArgumentError, 'ModuleScore output is invalid' unless scores.is_a?(Array)
+
+    scores
+  end
+
+  # Runs an ASAP.jar command, recording its pid on the request so that canceling the request stops it.
+  # Returns stdout; raises with ASAP.jar's own message (displayed_error) when it fails.
+  def run_tracked_command(cmd)
     stdout = ''
     stderr = ''
     status = nil
@@ -84,16 +95,11 @@ class GeneSetItemModuleScore
     raise ArgumentError, 'ModuleScore request was canceled' if @request.reload.canceled?
     raise ArgumentError, 'ModuleScore execution did not complete' if status.nil?
     unless status.success?
-      stderr_msg = stderr.to_s.strip
-      stderr_msg = stderr_msg[0..500] if stderr_msg.length > 500
-      raise ArgumentError, stderr_msg.present? ? "ModuleScore execution failed: #{stderr_msg}" : "ModuleScore execution failed (exit status #{status.exitstatus})"
+      message = Basic.safe_parse_json(stdout, {})['displayed_error'].to_s.strip.presence || stderr.to_s.strip[0..500]
+      raise ArgumentError, message.present? ? "ModuleScore execution failed: #{message}" : "ModuleScore execution failed (exit status #{status.exitstatus})"
     end
 
-    parsed = Basic.safe_parse_json(stdout, {})
-    scores = parsed['scores']
-    raise ArgumentError, 'ModuleScore output is invalid' unless scores.is_a?(Array)
-
-    scores
+    stdout
   ensure
     @request.update_column(:pid, nil) if @request&.persisted?
   end

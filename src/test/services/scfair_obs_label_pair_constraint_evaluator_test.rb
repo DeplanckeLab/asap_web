@@ -105,6 +105,27 @@ class ScfairObsLabelPairConstraintEvaluatorTest < TestBaseWithoutFixtures
     end
   end
 
+  # load_ontologies stored Cellosaurus names with the space after "name:" (" HeLa") until it was fixed.
+  test 'compares Cellosaurus labels with the stored name stripped' do
+    field_values = {
+      'obs/tissue_ontology_term_id' => ['CVCL_0030'],
+      'obs/tissue_ontology_term_id#label_pairs' => ['CVCL_0030 || HeLa']
+    }
+    term = Struct.new(:name).new(' HeLa')
+
+    CellOntologyTerm.stub(:active_original_by_identifier, ->(_identifier) { term }) do
+      result = Scfair::ObsLabelPairConstraintEvaluator.new(field_values: field_values, format: 'h5ad').call
+      label_pair = result[:valid_checks].find { |check| check[:field] == 'obs.label_pairs.tissue_ontology_term_id' }
+      assert_equal 'passed', label_pair[:status]
+
+      field_values['obs/tissue_ontology_term_id#label_pairs'] = ['CVCL_0030 || Hela']
+      result = Scfair::ObsLabelPairConstraintEvaluator.new(field_values: field_values, format: 'h5ad').call
+      message = result[:errors].map { |entry| entry[:message] }.join(' ')
+      assert_includes message, "'HeLa'"
+      refute_includes message, "' HeLa'"
+    end
+  end
+
   test 'fails multi-value label pairs whose labels are in the wrong order' do
     field_values = {
       'obs/tissue_ontology_term_id' => ['FBbt:00000015 || FBbt:00000020'],

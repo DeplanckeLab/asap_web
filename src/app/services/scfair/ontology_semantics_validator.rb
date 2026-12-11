@@ -404,12 +404,13 @@ module Scfair
       end
 
       term = CellOntologyTerm.active_original_by_identifier(identifier)
-      return nil if term && term.name.to_s == label
+      # strip: Cellosaurus names loaded before the load_ontologies fix carry a leading space.
+      return nil if term && term.name.to_s.strip == label
 
       if term.nil?
         successor = CellOntologyTerm.active_original_or_successor(identifier)
         if successor
-          expected = successor.name
+          expected = successor.name.to_s.strip
           return {
             error: {
               field: "ontology.semantics.#{field_name}.label_pair",
@@ -419,7 +420,7 @@ module Scfair
         end
       end
 
-      expected = term&.name || 'n/a'
+      expected = term&.name.to_s.strip.presence || 'n/a'
       {
         error: {
           field: "ontology.semantics.#{field_name}.label_pair",

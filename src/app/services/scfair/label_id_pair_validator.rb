@@ -124,12 +124,13 @@ module Scfair
       end
 
       term = CellOntologyTerm.active_original_by_identifier(identifier)
-      return nil if term && term.name.to_s == label
+      # strip: Cellosaurus names loaded before the load_ontologies fix carry a leading space.
+      return nil if term && term.name.to_s.strip == label
 
       if term.nil?
         successor = CellOntologyTerm.active_original_or_successor(identifier)
         if successor
-          message = "ID/label mismatch for obsolete #{identifier}: replace with #{successor.identifier} ('#{successor.name}'), got '#{label}'"
+          message = "ID/label mismatch for obsolete #{identifier}: replace with #{successor.identifier} ('#{successor.name.to_s.strip}'), got '#{label}'"
           return result(status: 'failed', message: message, errors: [{ field: @check_field, message: message }])
         end
 
@@ -140,7 +141,7 @@ module Scfair
         end
       end
 
-      expected = term&.name || 'n/a'
+      expected = term&.name.to_s.strip.presence || 'n/a'
       message = Rules.label_pair_mismatch_message(identifier, expected, label)
       result(status: 'failed', message: message, errors: [{ field: @check_field, message: message }])
     end

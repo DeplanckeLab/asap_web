@@ -36,6 +36,18 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     resolver.verify
   end
 
+  test 'label pairs compare with the stored term name stripped' do
+    validator = Scfair::OntologySemanticsValidator.new(field_values: {}, format: 'h5ad')
+    term = Struct.new(:name).new(' HeLa')
+
+    CellOntologyTerm.stub(:active_original_by_identifier, ->(_identifier) { term }) do
+      assert_nil validator.send(:validate_label_for_identifier, 'tissue_ontology_term_id', 'CVCL_0030', 'HeLa', [])
+      error = validator.send(:validate_label_for_identifier, 'tissue_ontology_term_id', 'CVCL_0030', 'Hela', [])
+      refute_nil error
+      refute_includes error[:error][:message], ' HeLa'
+    end
+  end
+
   test 'skips banned and descendant subchecks when rules do not define them' do
     result = semantic_result({ 'obs/disease_ontology_term_id' => ['MONDO:0005015'] }, edges: [%w[MONDO:0005015 MONDO:0000001]])
     fields = result[:valid_checks].map { |check| check[:field] }

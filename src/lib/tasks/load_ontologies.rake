@@ -232,8 +232,10 @@ task load_ontologies: :environment do
       while (l = f.gets)
         l.chomp!
         t = l.split(/\: /)
+        # Cellosaurus names may contain ": ", so the whole rest of the line is the name; strip the space after
+        # "name:" (it was stored as " HeLa", so no label matched).
         if co.tag == 'CVCL' && (m = l.match(/^name:(.+)/))
-          t = ['name', m[1]]
+          t = ['name', m[1].strip]
         end
 
         if potential_date_fields.include?(t[0]) && !h_new_tool_versions[co.tag] && (m = t[1].match(/(\d+)[\:\-](\d+)[\:\-](\d+)/))

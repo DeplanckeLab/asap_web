@@ -7413,7 +7413,8 @@ class ProjectsController < ApplicationController
       Rails.logger.info "Loom file path: #{loom_path}"
       
       # Use metadata name directly (it should already include the correct path)
-      coordinates = H5DataService.get_metadata_vector(loom_path.to_s, metadata.name, dim_x: dim_x, dim_y: dim_y)
+      # Reads only the two plotted components (h5py); ExtractMetadata would return all of them as JSON.
+      coordinates = H5DataService.get_embedding_coordinates_with_fallback(loom_path.to_s, metadata.name, dim_x: dim_x, dim_y: dim_y)
       
       Rails.logger.info "Raw coordinates retrieved: #{coordinates.length} coordinate pairs"
       Rails.logger.info "First 5 coordinates: #{coordinates.first(5).inspect}"
@@ -7481,7 +7482,7 @@ class ProjectsController < ApplicationController
       return
     end
 
-    coordinates = H5DataService.get_metadata_vector(loom_path.to_s, metadata.name)
+    coordinates = H5DataService.get_embedding_coordinates_with_fallback(loom_path.to_s, metadata.name)
     if coordinates.blank?
       render json: { error: 'No spatial coordinates found' }, status: :not_found
       return

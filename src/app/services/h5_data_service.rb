@@ -653,6 +653,88 @@ class H5DataService
     vx.zip(vy)
   end
 
+  # Reads two components of a cell embedding (/col_attrs/<name>, cells x k or k x cells) with h5py, and prints
+  # {"k": k, "x": [...], "y": [...]}: values rounded to 3 decimals and NaN/Inf as null, like ASAP.jar ExtractMetadata.
+  # ExtractMetadata returns every component as JSON: 345 MB and a 24 GB JVM for 50 components of 1 million cells.
+  EMBEDDING_COORDINATES_SCRIPT = <<~PYTHON
+    import json
+    import sys
+
+    import h5py
+    import numpy as np
+
+    loom, meta, dim_x, dim_y = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+
+    def fail(message):
+        print(json.dumps({"error": message}))
+        sys.exit(0)
+
+    def values(v):
+        v = np.round(np.asarray(v, dtype=np.float64), 3)
+        out = v.tolist()
+        if not np.isfinite(v).all():
+            out = [x if np.isfinite(x) else None for x in out]
+        return out
+
+    with h5py.File(loom, "r") as f:
+        name = meta.lstrip("/")
+        node = f.get(name)
+        if not isinstance(node, h5py.Dataset) or node.ndim != 2:
+            fail(f"{meta} is not a 2D dataset")
+        n_cells = None
+        m = f.get("matrix")
+        if isinstance(m, h5py.Dataset) and m.ndim == 2:
+            n_cells = m.shape[1]
+        elif isinstance(f.get("col_attrs/CellID"), h5py.Dataset):
+            n_cells = f["col_attrs/CellID"].shape[0]
+        rows, cols = node.shape
+        # cells x k (loompy, Python writers, what ExtractMetadata assumes) unless only the other axis is the cell axis
+        cells_first = not (n_cells is not None and rows != n_cells and cols == n_cells)
+        k = cols if cells_first else rows
+        if not (1 <= dim_x <= k and 1 <= dim_y <= k) or dim_x == dim_y:
+            fail(f"dim_x/dim_y out of range for embedding with {k} dimensions (got dim_x={dim_x}, dim_y={dim_y})")
+        idx = sorted({dim_x - 1, dim_y - 1})
+        block = node[:, idx] if cells_first else node[idx, :].T
+        col = {j: block[:, n] for n, j in enumerate(idx)}
+        print(json.dumps({"k": k, "x": values(col[dim_x - 1]), "y": values(col[dim_y - 1])}, separators=(",", ":")))
+  PYTHON
+
+  # [[x, y], ...] for two 1-based components of a cell embedding, reading only those two components.
+  # Raises ArgumentError for invalid dims, RuntimeError when the h5py read fails.
+  def self.get_embedding_coordinates(h5_file, metadata_path, dim_x: 1, dim_y: 2)
+    stdout, stderr, status = docker_exec_h5_python3!(
+      h5_file.to_s, metadata_path.to_s, dim_x.to_i.to_s, dim_y.to_i.to_s,
+      stdin_data: EMBEDDING_COORDINATES_SCRIPT
+    )
+    raise "Embedding read failed for #{metadata_path}: #{stderr.presence || stdout.to_s[0, 500]}" unless status.success?
+
+    data = JSON.parse(stdout)
+    if data['error'].present?
+      raise ArgumentError, data['error'] if data['error'].start_with?('dim_x/dim_y')
+
+      raise "Embedding read failed for #{metadata_path}: #{data['error']}"
+    end
+    xs = data['x']
+    ys = data['y']
+    unless xs.is_a?(Array) && ys.is_a?(Array) && xs.length == ys.length
+      raise "Embedding read failed for #{metadata_path}: invalid output"
+    end
+
+    xs.zip(ys)
+  rescue JSON::ParserError => e
+    raise "Embedding read failed for #{metadata_path}: invalid JSON (#{e.message})"
+  end
+
+  # get_embedding_coordinates, or the ASAP.jar ExtractMetadata read if the h5py read fails (e.g. a layout it does not know).
+  def self.get_embedding_coordinates_with_fallback(h5_file, metadata_path, dim_x: 1, dim_y: 2)
+    get_embedding_coordinates(h5_file, metadata_path, dim_x: dim_x, dim_y: dim_y)
+  rescue ArgumentError
+    raise
+  rescue StandardError => e
+    Rails.logger.warn("[H5DataService] h5py embedding read failed for #{metadata_path} (#{e.message}); using ExtractMetadata")
+    get_metadata_vector(h5_file, metadata_path, dim_x: dim_x, dim_y: dim_y)
+  end
+
   def self.get_metadata_vector(h5_file, metadata_path, dim_x: 1, dim_y: 2)
     error_details = {}
     begin

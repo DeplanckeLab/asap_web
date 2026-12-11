@@ -486,6 +486,9 @@ experimental_condition_rules:
   # entry it was merged into), a descendant of chemical_root, and outside the excluded terms and branches.
   # Where ChEBI is not loaded yet (code deployed before the data load), CHEBI terms are checked for
   # format and the excluded terms only, and the rest is not verified (decision 8 below).
+  # EFO and PECO terms follow the same rule (user decision, 11 Dec 2026): an ID missing from the EFO or
+  # PECO loaded in ASAP is an error (obsolete terms name their replacement, secondary IDs the entry they
+  # were merged into); it is not verified only when that ontology is not loaded in ASAP at all.
   # UniProt accessions (uniprot: / anti-uniprot:) are looked up at rest.uniprot.org (round 3, decision
   # 5; Scfair::UniprotAccessionLookup, batched, cached per accession in Rails.cache): an unknown or
   # inactive (deleted, merged into another entry = secondary, demerged) accession is an error.
@@ -496,8 +499,8 @@ experimental_condition_rules:
   # Maintainer decision 8: what ASAP cannot verify for lack of data is a "not verified" warning: CHEBI
   # terms where ChEBI is not loaded (existence, lineage, excluded branches, names) or its is_a lineage
   # is not computed (descent from chemical_root), UniProt accessions and names when rest.uniprot.org cannot
-  # be reached (format only), EFO and PECO terms not in ASAP (diet lineage, PECO:0001001 lineage), and
-  # the names of terms not in ASAP.
+  # be reached (format only), EFO and PECO terms where EFO or PECO is not loaded (existence, diet lineage,
+  # PECO:0001001 lineage), and the names of terms of an ontology not loaded in ASAP.
   terms:
     chemical_prefix: CHEBI
     protein_prefixes: [uniprot, anti-uniprot]
@@ -2053,6 +2056,9 @@ checks:
     - Multi-values must be unique and sorted lexically with " || " delimiter
     - PECO terms only for Viridiplantae, under PECO:0001001, with a matching perturbation_types
       value (chemical, diet, temperature or environmental; never "no perturbations")
+    - 'CHEBI, EFO and PECO IDs missing from the release of their ontology loaded in ASAP are rejected:
+      unknown, obsolete (the message names the replacement) or secondary (the message names the entry
+      it was merged into)'
     - 'Terms limited to CHEBI chemicals (descendants of CHEBI:24431 chemical entity in the ChEBI
       release loaded in ASAP; unknown, obsolete and secondary ChEBI IDs, the excluded CHEBI terms and the
       role and subatomic particle branches rejected), UniProt proteins (uniprot: / anti-uniprot:), EFO
@@ -2064,9 +2070,9 @@ checks:
       anti-IL4_HUMAN), the ontology name for terms loaded in ASAP (ChEBI, EFO, PECO)'
     - 'Not verified (a warning): CHEBI terms where ChEBI is not loaded in ASAP (format and excluded
       terms checked only) or its is_a lineage is not computed (descent from CHEBI:24431), EFO and PECO
-      terms not in the ontology tables loaded in ASAP (diet and PECO:0001001 lineage), UniProt
+      terms where EFO or PECO is not loaded in ASAP (existence, diet and PECO:0001001 lineage), UniProt
       accessions and names when rest.uniprot.org cannot be reached (format only), and the names of
-      terms ASAP does not hold'
+      terms of an ontology not loaded in ASAP'
     - perturbation_types of each observation must match its condition terms (CHEBI chemical,
       EFO diet or fasting, UniProt protein, EFO:0001702 temperature)
     - perturbation_types contains "genetic" only where genetic_perturbation_id is present and not

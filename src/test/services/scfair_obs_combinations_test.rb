@@ -213,6 +213,7 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
     # PECO:0007189 is loaded in ASAP, under PECO:0001001.
     peco = Object.new
     def peco.exists?(_term) = true
+    def peco.ontology_loaded_for?(_term) = true
     def peco.descendant_of?(_term, _root) = true
     peco_check = lambda do |rows|
       NcbiTaxonomyLineageResolver.stub(:shared, LineageStub.new(PLANT_LINEAGE)) do

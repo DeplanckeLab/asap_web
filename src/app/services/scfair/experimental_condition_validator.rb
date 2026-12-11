@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Validates scFAIR experimental_condition_* and perturbation_types obs fields. What ASAP cannot verify for lack
-  # of data (a term not in the ontology tables loaded in ASAP, CHEBI terms where ChEBI is not loaded; UniProt
-  # accessions and names when rest.uniprot.org cannot be reached) is reported as a "not verified" warning
-  # (maintainer decision 8); an error on the same check takes precedence. CHEBI terms are checked against the ChEBI
-  # release loaded in ASAP (chebi_lite.obo); UniProt accessions are looked up at rest.uniprot.org
-  # (UniprotAccessionLookup, round 3).
+  # Validates scFAIR experimental_condition_* and perturbation_types obs fields. CHEBI, EFO and PECO terms are
+  # checked against the releases loaded in ASAP (ChEBI from chebi_lite.obo): a term missing from its loaded
+  # ontology is an error. What ASAP cannot verify for lack of data (terms of an ontology not loaded in ASAP at all;
+  # UniProt accessions and names when rest.uniprot.org cannot be reached) is reported as a "not verified" warning
+  # (maintainer decision 8); an error on the same check takes precedence. UniProt accessions are looked up at
+  # rest.uniprot.org (UniprotAccessionLookup, round 3).
   class ExperimentalConditionValidator
     CHECK_PREFIX = 'obs.experimental_condition'
     EXAMPLE_LIMIT = 3
@@ -196,7 +196,7 @@ module Scfair
       chemical_lineage: 'ChEBI is_a lineage not computed in ASAP (rake extract_ids_from_ontologies), descent from ' \
                         '%<root>s not checked',
       protein: 'UniProt accessions checked for format only (rest.uniprot.org could not be reached)',
-      efo: 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked'
+      efo: 'EFO not loaded in ASAP, EFO terms other than the diet and temperature terms named by the schema not checked'
     }.freeze
 
     def unverified_term_notes
@@ -226,8 +226,11 @@ module Scfair
       when :diet, :temperature, :plant
         nil
       when :efo_other
-        # Not in ASAP's EFO: whether it is a diet term cannot be checked.
+        # Not an active term of the EFO loaded in ASAP: an error. EFO not loaded at all: whether it is a diet term
+        # cannot be checked (not verified).
         unless @resolver.exists?(term)
+          return missing_term_issue(term) if ontology_loaded?(term)
+
           @unverified_terms[:efo] << term
           return nil
         end
@@ -242,13 +245,14 @@ module Scfair
     # schema.md experimental_condition_ontology_term_id: a chemical perturbation is "one or more descendants of
     # CHEBI:24431 for chemical entity" (strict: CHEBI:24431 is excluded), never one of the excluded terms nor under
     # CHEBI:36342 or CHEBI:50906 ("and its descendants"). With ChEBI loaded in ASAP the term must be an active ChEBI
-    # term: an unknown, obsolete or secondary ID is an error. Where ChEBI is not loaded (code deployed before the data
-    # load), only the format and the excluded terms are checked, the rest is not verified (maintainer decision 8).
+    # term: an unknown, obsolete or secondary ID is an error (missing_term_issue). Where ChEBI is not loaded (code
+    # deployed before the data load), only the format and the excluded terms are checked, the rest is not verified
+    # (maintainer decision 8).
     def chemical_term_issue(term)
       return "#{term} is a CHEBI term that MUST NOT be used" if @term_rules[:chemical_forbidden_exact].include?(term)
 
       unless @resolver.exists?(term)
-        return missing_chemical_term_issue(term) if chebi_loaded?(term)
+        return missing_term_issue(term) if ontology_loaded?(term)
 
         @unverified_terms[:chemical] << term
         return nil
@@ -272,43 +276,59 @@ module Scfair
       end
     end
 
-    # A CHEBI term that is not an active term of the loaded ChEBI: obsolete (named with its replacement, as for the
-    # other ontologies), a secondary ID (an alt_id of the entry it was merged into, which is how ChEBI retires
-    # IDs), or unknown.
-    def missing_chemical_term_issue(term)
-      if CellOntologyTerm.original.where(identifier: term, obsolete: true).exists?
+    # Names of the condition ontologies in messages (the tag otherwise).
+    ONTOLOGY_NAMES = { 'CHEBI' => 'ChEBI' }.freeze
+
+    # A CHEBI, EFO or PECO term whose ontology is loaded in ASAP but that is not one of its active terms (an error,
+    # user decision of 11 Dec 2026): obsolete (named with its replacement, as for the other ontologies), a secondary
+    # ID (an alt_id of the entry it was merged into, which is how ChEBI retires IDs), or unknown.
+    def missing_term_issue(term)
+      prefix = Rules.ontology_term_prefix(term).to_s
+      name = ONTOLOGY_NAMES.fetch(prefix, prefix)
+      ontology = condition_ontology(prefix)
+      obsolete = CellOntologyTerm.original.where(identifier: term, obsolete: true)
+      obsolete = obsolete.where(cell_ontology_id: ontology.id) if ontology
+      if obsolete.exists?
         successor = CellOntologyTerm.successor_identifier(term)
-        return "#{term} is an obsolete ChEBI term#{successor.present? ? " (replaced by #{successor})" : ''}"
+        return "#{term} is an obsolete #{name} term#{successor.present? ? " (replaced by #{successor})" : ''}"
       end
 
-      primary = chebi_primary_identifier(term)
-      return "#{term} is a secondary ChEBI ID, merged into #{primary} (use #{primary})" if primary
+      primary = primary_identifier(term, ontology)
+      return "#{term} is a secondary #{name} ID, merged into #{primary} (use #{primary})" if primary
 
-      release = chebi_ontology&.latest_version.presence
-      "#{term} is not a ChEBI term#{release ? " (ChEBI release #{release} loaded in ASAP)" : ''}"
+      release = ontology&.latest_version.presence
+      article = name.match?(/\A[AEIOU]/i) ? 'an' : 'a'
+      "#{term} is not #{article} #{name} term#{release ? " (#{name} release #{release} loaded in ASAP)" : ''}"
     end
 
-    # True when ASAP holds ChEBI terms (cell_ontologies tag CHEBI with terms).
-    def chebi_loaded?(term)
+    # True when ASAP holds terms of the ontology of term (cell_ontologies tag = its prefix, with terms).
+    def ontology_loaded?(term)
       @resolver.ontology_loaded_for?(term)
     end
 
-    def chebi_ontology
-      return @chebi_ontology if defined?(@chebi_ontology)
+    # The active cell_ontologies row of prefix (CHEBI, EFO, PECO), or nil.
+    def condition_ontology(prefix)
+      @condition_ontologies ||= {}
+      return @condition_ontologies[prefix] if @condition_ontologies.key?(prefix)
 
-      @chebi_ontology = CellOntology.where(obsolete: false).find_by(tag: @term_rules[:chemical_prefix])
+      active = CellOntology.where(obsolete: false)
+      @condition_ontologies[prefix] = active.find_by(tag: prefix) || active.where('LOWER(tag) = ?', prefix.downcase).first
     end
 
-    # The entry a secondary ChEBI ID was merged into. Every CHEBI term of the dataset missing from ChEBI is looked
-    # up in one query on first use.
-    def chebi_primary_identifier(term)
-      @chebi_primary_by_secondary ||= begin
+    # The entry a secondary ID was merged into. The terms of the dataset missing from that ontology are looked up
+    # in one query per ontology on first use.
+    def primary_identifier(term, ontology)
+      return nil unless ontology
+
+      @primary_by_secondary ||= {}
+      @primary_by_secondary[ontology.id] ||= begin
+        prefix = Rules.ontology_term_prefix(term)
         missing = values_for_obs(@rules[:id_field]).flat_map { |value| split_multi(value) }.uniq
-                                                   .select { |id| condition_term_family(id) == :chemical }
+                                                   .select { |id| Rules.ontology_term_prefix(id) == prefix }
                                                    .reject { |id| @resolver.exists?(id) }
-        chebi_ontology ? CellOntologyTerm.primary_identifiers_by_alt_identifier(missing, cell_ontology_id: chebi_ontology.id) : {}
+        CellOntologyTerm.primary_identifiers_by_alt_identifier(missing, cell_ontology_id: ontology.id)
       end
-      @chebi_primary_by_secondary[term]
+      @primary_by_secondary[ontology.id][term]
     end
 
     # schema.md experimental_condition_ontology_term_id: "uniprot:" + a UniProtKB accession (round 3: verified at
@@ -429,8 +449,9 @@ module Scfair
 
       allowed_extra = [GENETIC_TYPE]
       allowed_extra += Rules.organism_plant_perturbation_types if terms.any? { |term| condition_term_family(term) == :plant }
-      # An EFO term not in ASAP's EFO may be a diet term (reported "not verified" by the terms check).
-      allowed_extra << TYPE_BY_FAMILY[:diet] if terms.any? { |term| efo_not_loaded?(term) }
+      # The type of an EFO term missing from ASAP cannot be derived: it may be a diet term. The terms check reports
+      # it (an error when EFO is loaded, not verified otherwise), so "diet" is not reported a second time here.
+      allowed_extra << TYPE_BY_FAMILY[:diet] if terms.any? { |term| efo_term_missing?(term) }
       missing = required - types
       extra = types - required - allowed_extra
       return nil if missing.empty? && extra.empty?
@@ -441,7 +462,7 @@ module Scfair
       "#{id_value} with #{types_value.inspect} (#{parts.join('; ')})"
     end
 
-    def efo_not_loaded?(term)
+    def efo_term_missing?(term)
       condition_term_family(term) == :efo_other && !@resolver.exists?(term)
     end
 
@@ -458,7 +479,7 @@ module Scfair
     # (extract combinations): the "na" pairing, the number of names, the "anti-" prefix of
     # anti-uniprot terms, the UniProtKB entry name (uniProtkbId, e.g. IL4_HUMAN) of uniprot terms
     # (round 3), and the name of each term found in the ASAP ontology database (ChEBI, EFO, PECO). The
-    # name of a CHEBI term missing from a loaded ChEBI is not compared (the terms check reports the term).
+    # name of a term missing from its loaded ontology is not compared (the terms checks report the term).
     def validate_label_values(errors, valid_checks, label_present:)
       return unless label_present
 
@@ -502,8 +523,7 @@ module Scfair
       elsif @unverified_names.any?
         record_warning(valid_checks, check_field:,
                        message: "#{@rules[:label_field]} matches \"#{@na_value}\" where required; names not verified " \
-                                "(term not in the ontology tables loaded in ASAP, ChEBI not loaded, or rest.uniprot.org " \
-                                "not reachable): " \
+                                "(ontology not loaded in ASAP, or rest.uniprot.org not reachable): " \
                                 "#{example_list(@unverified_names.uniq)}")
       else
         valid_checks << {
@@ -532,7 +552,8 @@ module Scfair
 
         expected = condition_term_name(term)
         if expected.nil?
-          next if condition_term_family(term) == :chemical && chebi_loaded?(term)
+          # Ontology loaded: the term is missing (reported by the terms checks) or has no name to compare.
+          next if ontology_loaded?(term)
 
           @unverified_names << term
           next
@@ -613,6 +634,8 @@ module Scfair
     # scFAIR Appendix B: PECO (plant experimental conditions) is Viridiplantae-only. A PECO term
     # must be a descendant of the PECO root and its observation must carry a matching
     # perturbation type (chemical, diet, temperature or environmental), never "no perturbations".
+    # A PECO term missing from the PECO loaded in ASAP is an error (missing_term_issue); with PECO not
+    # loaded at all, existence and descent are not verified (maintainer decision 8).
     def validate_plant_condition_terms(errors, valid_checks, id_values, perturb_present:)
       check_field = "#{CHECK_PREFIX}.plant_condition_terms"
       prefixes = Rules.organism_plant_experimental_condition_prefixes
@@ -632,12 +655,16 @@ module Scfair
                   "and its descendants; organism is #{organism.presence || 'not set'} (found: #{peco_terms.first(3).join(', ')})"
       end
 
+      missing = peco_terms.reject { |term| @resolver.exists?(term) }
+      unknown, not_loaded = missing.partition { |term| ontology_loaded?(term) }
+      if unknown.any?
+        more = unknown.size > EXAMPLE_LIMIT ? " (and #{unknown.size - EXAMPLE_LIMIT} more)" : ''
+        issues << "#{unknown.first(EXAMPLE_LIMIT).map { |term| missing_term_issue(term) }.join('; ')}#{more}"
+      end
+
       root = Rules.organism_plant_experimental_condition_root
-      not_loaded = []
       if root
-        resolver = OntologyLineageResolver.new
-        not_loaded = peco_terms.reject { |term| resolver.exists?(term) }
-        outside = (peco_terms - not_loaded).reject { |term| resolver.descendant_of?(term, root) }
+        outside = (peco_terms - missing).reject { |term| @resolver.descendant_of?(term, root) }
         issues << "#{outside.first(3).join(', ')}: must be under #{root}" if outside.any?
       end
 
@@ -669,9 +696,10 @@ module Scfair
       if issues.any?
         record_failure(errors, valid_checks, check_field:, message: issues.join('; '))
       elsif not_loaded.any?
+        checked = ['existence', (root ? "descent from #{root}" : nil)].compact.join(' and ')
         record_warning(valid_checks, check_field:,
-                       message: "#{message}; not verified under #{root} (not in the ontology tables loaded in ASAP): " \
-                                "#{example_list(not_loaded)}")
+                       message: "#{message}; not verified (#{prefixes.join('/')} not loaded in ASAP, #{checked} " \
+                                "not checked): #{example_list(not_loaded)}")
       else
         valid_checks << { field: check_field, status: 'passed', message: message }
       end

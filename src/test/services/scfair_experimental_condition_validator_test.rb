@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'test_base_without_fixtures'
+require 'minitest/mock'
 
 class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
   test 'passes when experimental condition columns are absent' do
@@ -88,9 +89,10 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
     [result, result[:valid_checks].find { |entry| entry[:field] == 'obs.experimental_condition.plant_condition_terms' }]
   end
 
-  # PECO terms loaded in ASAP, all under PECO:0001001 (plant exposure).
+  # PECO terms loaded in ASAP, all under PECO:0001001 (plant exposure); none loaded = PECO not loaded in ASAP.
   PecoLoaded = Struct.new(:loaded) do
     def exists?(term) = loaded.include?(term)
+    def ontology_loaded_for?(_term) = loaded.any?
     def descendant_of?(_term, _root) = true
   end
 
@@ -107,14 +109,16 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
     assert_empty result[:errors]
   end
 
-  # Maintainer decision 8: a PECO term not in the ontology tables loaded in ASAP is not verified (a warning).
+  # Maintainer decision 8: with PECO not loaded in ASAP, PECO terms are not verified (a warning). With PECO loaded, a
+  # term missing from it is an error (ScfairExperimentalConditionLoadedOntologiesTest).
   test 'PECO terms not loaded in ASAP are not verified' do
     result, check = Scfair::OntologyLineageResolver.stub(:new, PecoLoaded.new([])) do
       plant_condition_check(organism: 'NCBITaxon:33090', ids: ['PECO:0007183'], types: ['environmental'])
     end
 
     assert_equal 'warning', check[:status]
-    assert_match(/not verified under PECO:0001001 \(not in the ontology tables loaded in ASAP\): PECO:0007183/, check[:message])
+    assert_includes check[:message], 'not verified (PECO not loaded in ASAP, existence and descent from PECO:0001001 not ' \
+                                     'checked): PECO:0007183'
     assert_empty result[:errors]
   end
 
@@ -149,6 +153,7 @@ class ScfairExperimentalConditionValidatorTest < TestBaseWithoutFixtures
     # Strict like the real resolver: "one or more descendants of PECO:0001001" excludes the root itself.
     resolver = Struct.new(:edges) do
       def exists?(_term) = true
+      def ontology_loaded_for?(_term) = true
       def descendant_of?(term, root, include_self: false) = (include_self && term == root) || edges.include?([term, root])
     end
     edges = [%w[PECO:0007183 PECO:0001001], %w[PECO:0007183 PECO:0007359], %w[PECO:0001001 PECO:0007359]]

@@ -208,7 +208,7 @@ class ScfairExperimentalConditionChebiTest < TestBaseWithoutFixtures
                                      'CHEBI:16412, CHEBI:99999999'
     labels = check(result, 'label_values')
     assert_equal 'warning', labels[:status]
-    assert_includes labels[:message], 'ChEBI not loaded'
+    assert_includes labels[:message], 'ontology not loaded in ASAP'
     assert_empty result[:errors]
 
     excluded = validate([['CHEBI:24431', 'chemical entity', 'chemical', 1]])

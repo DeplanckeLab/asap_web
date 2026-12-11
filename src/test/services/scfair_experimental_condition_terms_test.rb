@@ -77,9 +77,8 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     refute result[:errors].any? { |entry| entry[:field] == 'obs.experimental_condition.terms' }
   end
 
-  # Maintainer decision 8: CHEBI terms where ChEBI is not loaded in ASAP and EFO terms absent from the ontology tables
-  # loaded in ASAP are not verified (warning); an EFO term ASAP does not know may be a diet term, so "diet" is
-  # accepted for it.
+  # Maintainer decision 8: CHEBI terms where ChEBI is not loaded in ASAP and EFO terms where EFO is not loaded are not
+  # verified (warning); an EFO term ASAP does not know may be a diet term, so "diet" is accepted for it.
   test 'CHEBI and EFO terms not loaded in ASAP are not verified' do
     partial = Struct.new(:loaded) do
       def exists?(term) = loaded.include?(term)
@@ -109,7 +108,8 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     terms = check(result, 'terms')
     assert_equal 'warning', terms[:status]
     assert_includes terms[:message], 'ChEBI not loaded in ASAP, CHEBI terms checked for format and excluded terms only: CHEBI:16412'
-    assert_includes terms[:message], 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked: EFO:9999999'
+    assert_includes terms[:message], 'EFO not loaded in ASAP, EFO terms other than the diet and temperature terms named by ' \
+                                     'the schema not checked: EFO:9999999'
     assert_equal 'passed', check(result, 'perturbation_type_derivation')[:status], result[:errors].inspect
     assert_empty result[:errors]
   end
@@ -196,8 +196,8 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     unverified = validate_labels(rows, chebi_loaded: false)
     label_values = check(unverified, 'label_values')
     assert_equal 'warning', label_values[:status], unverified[:errors].inspect
-    assert_includes label_values[:message], 'names not verified (term not in the ontology tables loaded in ASAP, ' \
-                                            'ChEBI not loaded, or rest.uniprot.org not reachable): CHEBI:16412'
+    assert_includes label_values[:message], 'names not verified (ontology not loaded in ASAP, or rest.uniprot.org not ' \
+                                            'reachable): CHEBI:16412'
     refute_match(/uniprot:/, label_values[:message])
 
     # UniProt unreachable: the UniProt names are not verified either.

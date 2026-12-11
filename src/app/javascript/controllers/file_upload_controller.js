@@ -560,7 +560,9 @@ export default class extends Controller {
       }
     }
     
-    // Upload chunks sequentially
+    // Upload chunks sequentially. A 409 with resume_chunk_index (a chunk lost in transit) restarts from that chunk,
+    // a few times at most.
+    let resyncs = 0
     for (let chunkIndex = startChunkIndex; chunkIndex < totalChunks; chunkIndex++) {
       if (this.currentUpload && this.currentUpload.aborted) {
         throw new Error('Upload cancelled')
@@ -570,7 +572,16 @@ export default class extends Controller {
       const end = Math.min(start + chunkSize, file.size)
       const chunk = file.slice(start, end)
       
-      const result = await this.uploadChunk(chunk, chunkIndex, totalChunks, file.size)
+      let result
+      try {
+        result = await this.uploadChunk(chunk, chunkIndex, totalChunks, file.size)
+      } catch (error) {
+        if (!Number.isInteger(error.resumeChunkIndex) || error.resumeChunkIndex < 0 || resyncs >= 5) throw error
+        resyncs += 1
+        if (error.fuId) this.fuId = error.fuId
+        chunkIndex = error.resumeChunkIndex - 1
+        continue
+      }
       
       if (result.fu_id) {
         const fuChanged = this.fuId !== result.fu_id
@@ -644,7 +655,12 @@ export default class extends Controller {
     
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Upload failed' }))
-      throw new Error(error.error || 'Upload failed')
+      const err = new Error(error.error || 'Upload failed')
+      if (response.status === 409 && Number.isInteger(error.resume_chunk_index)) {
+        err.resumeChunkIndex = error.resume_chunk_index
+        err.fuId = error.fu_id
+      }
+      throw err
     }
     
     return await response.json()

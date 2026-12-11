@@ -11,6 +11,7 @@ require_relative '../services/compliance_fragments_test_helpers'
 # type inside a transaction rolled back in teardown.
 class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
   include ActiveJob::TestHelper
+  include Devise::Test::IntegrationHelpers
   include ComplianceFragmentsTestHelpers
 
   # FusController#upload_chunk resumes at chunk_index * 5 MiB, the page's chunk size.
@@ -195,5 +196,175 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
     assert finished['task_id'].present?
     assert_equal started['fu_id'], finished['fu_id']
     assert_equal content, File.binread(Fu.find(finished['fu_id']).file_path.to_s)
+  end
+
+  # ----------------------------------------------------------------------------------------- chunk positions
+
+  test 'a chunk that would make the file larger than its declared size is refused' do
+    content = two_chunk_content('d')
+    started = post_chunk!(filename: 'atac.h5ad', data: content.byteslice(0, CHUNK_SIZE), chunk_index: 0,
+                          total_chunks: 2, file_size: content.bytesize)
+    assert_response :success
+    path = Fu.find(started['fu_id']).file_path.to_s
+
+    body = post_chunk!(filename: 'atac.h5ad', data: 'x' * 100, chunk_index: 1, total_chunks: 2,
+                       file_size: content.bytesize, fu_id: started['fu_id'])
+    assert_response :unprocessable_entity
+    assert_equal "Invalid chunk: it would make the file larger than its declared size (#{content.bytesize} bytes)",
+                 body['error']
+    assert_equal CHUNK_SIZE, File.size(path)
+
+    # A chunk past the declared end, or longer than a chunk, is refused before an upload is created.
+    assert_no_difference -> { Fu.count } do
+      post_chunk!(filename: 'other.h5ad', data: 'x', chunk_index: 3, total_chunks: 2, file_size: content.bytesize)
+      assert_response :unprocessable_entity
+      body = post_chunk!(filename: 'other.h5ad', data: 'x' * (CHUNK_SIZE + 1), chunk_index: 0, total_chunks: 2,
+                         file_size: (2 * CHUNK_SIZE) + 10)
+      assert_response :unprocessable_entity
+      assert_equal "Invalid chunk: a chunk is at most #{CHUNK_SIZE} bytes", body['error']
+    end
+  end
+
+  test 'a chunk sent after a lost one is refused with the chunk to resend from' do
+    content = ('a' * CHUNK_SIZE) + ('b' * CHUNK_SIZE) + 'tail'
+    started = post_chunk!(filename: 'atac.h5ad', data: content.byteslice(0, CHUNK_SIZE), chunk_index: 0,
+                          total_chunks: 3, file_size: content.bytesize)
+    fu = Fu.find(started['fu_id'])
+    path = fu.file_path.to_s
+    send_last = lambda do
+      post_chunk!(filename: 'atac.h5ad', data: 'tail', chunk_index: 2, total_chunks: 3, file_size: content.bytesize,
+                  fu_id: fu.id)
+    end
+
+    # Chunk 1 was lost: chunk 2 used to be appended where chunk 1 goes.
+    body = send_last.call
+    assert_response :conflict
+    assert_equal [fu.id, 1, CHUNK_SIZE, false],
+                 body.values_at('fu_id', 'resume_chunk_index', 'uploaded_size', 'complete')
+    assert_equal 'Upload out of sync: resend the file from chunk 1', body['error']
+    assert_equal CHUNK_SIZE, File.size(path)
+
+    # A file that ends inside a chunk is cut back to its last whole chunk.
+    File.open(path, 'ab') { |f| f.write('b' * 100) }
+    body = send_last.call
+    assert_response :conflict
+    assert_equal [1, CHUNK_SIZE], body.values_at('resume_chunk_index', 'uploaded_size')
+    assert_equal CHUNK_SIZE, File.size(path)
+
+    # The page resends from there.
+    finished = upload_in_chunks!('atac.h5ad', content, fu_id: fu.id, from_chunk: 1)
+    assert finished['task_id'].present?
+    assert_equal content, File.binread(path)
+    assert_equal Digest::SHA256.hexdigest(content), fu.reload.content_sha256
+  end
+
+  test 'a chunk written in part is written again when resent' do
+    content = two_chunk_content('e')
+    started = post_chunk!(filename: 'atac.h5ad', data: content.byteslice(0, CHUNK_SIZE), chunk_index: 0,
+                          total_chunks: 2, file_size: content.bytesize)
+    fu = Fu.find(started['fu_id'])
+    File.open(fu.file_path.to_s, 'ab') { |f| f.write('last-') } # the connection dropped inside the last chunk
+    assert_equal CHUNK_SIZE + 5, resume_lookup('atac.h5ad')['size']
+
+    # It used to be skipped (the file was "ahead"), and the upload never completed.
+    finished = upload_in_chunks!('atac.h5ad', content, fu_id: fu.id, from_chunk: 1)
+    assert finished['task_id'].present?
+    assert_equal content, File.binread(fu.file_path.to_s)
+    assert_equal Digest::SHA256.hexdigest(content), fu.reload.content_sha256
+  end
+
+  # ---------------------------------------------------------------------------------------- unfinished uploads
+
+  # The first chunk of a two-chunk upload, left unfinished.
+  def start_upload!(filename)
+    post_chunk!(filename: filename, data: 'x' * 10, chunk_index: 0, total_chunks: 2, file_size: CHUNK_SIZE + 10)
+  end
+
+  def make_idle!(fu, since)
+    fu.update_columns(updated_at: since)
+    File.utime(since.to_time, since.to_time, fu.file_path.to_s)
+  end
+
+  test 'a guest session or a user has at most three unfinished uploads' do
+    max = ComplianceUnfinishedUploads::MAX_PER_ACTOR
+    started = (1..max).map do |i|
+      start_upload!("data#{i}.h5ad").tap { assert_response :success }
+    end
+    assert_no_difference -> { Fu.count } do
+      body = start_upload!('one_more.h5ad')
+      assert_response :unprocessable_entity
+      assert_equal "You already have #{max} unfinished file-check uploads: finish one of them (run the check " \
+                   'again on the same file to resume it) or start again in an hour', body['error']
+    end
+
+    # Resuming one of them is not a new upload.
+    post_chunk!(filename: 'data1.h5ad', data: 'x' * 10, chunk_index: 0, total_chunks: 2, file_size: CHUNK_SIZE + 10,
+                fu_id: started.first['fu_id'])
+    assert_response :success
+
+    # One of its uploads idle for an hour makes room, and is deleted with its file.
+    idle = Fu.find(started.last['fu_id'])
+    make_idle!(idle, 2.hours.ago)
+    start_upload!('one_more.h5ad')
+    assert_response :success
+    refute Fu.exists?(idle.id)
+    refute File.exist?(idle.global_upload_dir.to_s)
+
+    # Another guest session and a signed-in user have their own.
+    reset!
+    start_upload!('data1.h5ad')
+    assert_response :success
+    sign_in User.create!(email: "cfu_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
+    max.times do |i|
+      start_upload!("user#{i}.h5ad")
+      assert_response :success
+    end
+    start_upload!('user_more.h5ad')
+    assert_response :unprocessable_entity
+  end
+
+  test 'guest sessions from one address have at most ten unfinished uploads together' do
+    first = Fu.find(start_upload!('atac.h5ad')['fu_id'])
+    assert first.creator_ip.present?
+    (ComplianceUnfinishedUploads::MAX_PER_GUEST_IP - 1).times do |i|
+      Fu.create!(upload_file_name: 'input_file.h5ad', upload_file_size: CHUNK_SIZE + 10, name: "d#{i}.h5ad",
+                 status: 'uploading', upload_type: @upload_type_id, user_id: nil, project_key: "other-session-#{i}",
+                 creator_ip: first.creator_ip)
+    end
+    body = start_upload!('other.h5ad')
+    assert_response :unprocessable_entity
+    assert_equal 'Too many unfinished file-check uploads from this address: finish one of them or try again later',
+                 body['error']
+
+    sign_in User.create!(email: "cfu_#{SecureRandom.hex(4)}@example.com", password: 'password1234')
+    start_upload!('other.h5ad')
+    assert_response :success, 'A signed-in user is counted on their own'
+  end
+
+  test 'unfinished uploads idle for a day are deleted with their files every hour' do
+    old = Fu.find(start_upload!('old.h5ad')['fu_id'])
+    recent = Fu.find(start_upload!('recent.h5ad')['fu_id'])
+    written_recently = Fu.find(start_upload!('slow.h5ad')['fu_id'])
+    finished = Fu.create!(upload_file_name: 'input_file.h5ad', upload_file_size: 1, name: 'done.h5ad',
+                          status: 'validated', upload_type: @upload_type_id, user_id: nil, project_key: 'some-session')
+    two_days_ago = 2.days.ago
+    make_idle!(old, two_days_ago)
+    # A chunk appends to the file without saving the Fu: the file was written a minute ago.
+    written_recently.update_columns(updated_at: two_days_ago)
+    finished.update_columns(updated_at: two_days_ago)
+
+    assert_equal 1, ComplianceUnfinishedUploads.expire!
+    refute Fu.exists?(old.id)
+    refute File.exist?(old.global_upload_dir.to_s)
+    assert Fu.exists?(recent.id)
+    assert File.exist?(recent.file_path.to_s)
+    assert Fu.exists?(written_recently.id)
+    assert Fu.exists?(finished.id)
+
+    recurring = YAML.load_file(Rails.root.join('config/recurring.yml'))
+    %w[production development].each do |env|
+      assert_equal 'ComplianceUnfinishedUploads.expire!',
+                   recurring.dig(env, 'expire_unfinished_compliance_uploads', 'command')
+    end
   end
 end

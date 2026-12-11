@@ -1,4 +1,7 @@
 class FusController < ApplicationController
+  # Size of every chunk but the last (the upload pages' chunkSize): chunk i is written at offset i * CHUNK_SIZE.
+  CHUNK_SIZE = 5 * 1024 * 1024
+
   # POST /fus/upload_chunk
   def upload_chunk
     filename = params[:filename].presence || 'uploaded_file'
@@ -28,6 +31,12 @@ class FusController < ApplicationController
         filename,
         upload_type_name: UploadType.name_for(upload_type)
       )
+    end
+    check_chunk_bounds!(chunk_index: chunk_index, total_chunks: total_chunks, file_size: file_size,
+                        chunk_bytes: uploaded_chunk_bytesize(chunk))
+    if compliance_upload && fu_id.blank?
+      ComplianceUnfinishedUploads.check_new_upload!(user: current_user, sandbox_key: session[:sandbox],
+                                                    ip: request_creator_ip, admin: admin?)
     end
     
     # Extract file extension and create input filename.
@@ -89,41 +98,38 @@ class FusController < ApplicationController
     begin
       chunk_data = chunk.respond_to?(:read) ? chunk.read : chunk
       
-      chunk_size = 5 * 1024 * 1024 # 5MB (matches JavaScript CHUNK_SIZE)
-      
-      # Check if we're resuming - verify the file exists and get current size
-      current_size = 0
-      if File.exist?(upload_file_path)
-        current_size = File.size(upload_file_path)
-        
-        # Calculate expected position for this chunk
-        expected_position = chunk_index * chunk_size
-        
-        # If resuming, verify we're at the right position
-        if chunk_index > 0 && current_size != expected_position
-          if current_size > expected_position
-            # File is ahead of where we should be - something wrong, skip this chunk
-            Rails.logger.warn "Upload size mismatch. File is #{current_size} bytes, expected #{expected_position} for chunk #{chunk_index}. Skipping chunk."
-            # Return current status without writing
-            progress = file_size > 0 ? ((current_size.to_f / file_size) * 100).round(2) : 0.0
-            render json: {
-              fu_id: fu.id,
-              chunk_index: chunk_index,
-              uploaded_size: current_size,
-              complete: false,
-              progress: progress,
-              skipped: true
-            }
-            return
-          elsif current_size < expected_position
-            # File is behind - something was lost, truncate and restart from this chunk
-            Rails.logger.warn "Upload size mismatch. File is #{current_size} bytes, expected #{expected_position} for chunk #{chunk_index}. Restarting from this chunk."
-            File.truncate(upload_file_path, current_size) if current_size > 0
-            current_size = 0
-          end
+      chunk_size = CHUNK_SIZE
+      chunk_data_size = chunk_data.bytesize
+
+      # Chunk i goes at offset i * chunk_size. A chunk already on disk (a request sent again after a lost answer) is
+      # skipped; one written in part is cut off and written again; a chunk after a gap (an earlier one was lost) is
+      # refused with the chunk to resend from (409), after the file is cut back to its last whole chunk.
+      expected_position = chunk_index * chunk_size
+      current_size = File.exist?(upload_file_path) ? File.size(upload_file_path) : 0
+      if chunk_index.positive? && current_size != expected_position
+        if current_size < expected_position
+          Rails.logger.warn "Upload size mismatch. File is #{current_size} bytes, expected #{expected_position} for chunk #{chunk_index}. Asking to resume."
+          render_upload_resync(fu, upload_file_path, current_size)
+          return
+        elsif current_size >= expected_position + chunk_data_size
+          Rails.logger.warn "Upload size mismatch. File is #{current_size} bytes, expected #{expected_position} for chunk #{chunk_index}. Skipping chunk."
+          progress = file_size > 0 ? ((current_size.to_f / file_size) * 100).round(2) : 0.0
+          render json: {
+            fu_id: fu.id,
+            chunk_index: chunk_index,
+            uploaded_size: current_size,
+            complete: false,
+            progress: progress,
+            skipped: true
+          }
+          return
+        else
+          Rails.logger.warn "Upload size mismatch. File is #{current_size} bytes, chunk #{chunk_index} was written in part. Writing it again."
+          File.truncate(upload_file_path, expected_position)
+          InputFileSha256.clear_state!(fu.id)
         end
       end
-      
+
       # Write chunk
       # For single-chunk uploads (total_chunks == 1), always overwrite the file
       # For multi-chunk uploads, overwrite on first chunk, append on subsequent chunks
@@ -148,8 +154,7 @@ class FusController < ApplicationController
       )
       
       current_size = File.size(upload_file_path)
-      chunk_data_size = chunk_data.respond_to?(:bytesize) ? chunk_data.bytesize : chunk_data.size
-      
+
       # Check if this is the last chunk
       is_last_chunk = (chunk_index + 1 == total_chunks)
       
@@ -1005,6 +1010,41 @@ class FusController < ApplicationController
 
   def dna_accessibility_upload?(upload_type_id)
     DnaAccessibilityFinalizeService.dna_accessibility_upload_type?(UploadType.name_for(upload_type_id))
+  end
+
+  # Refuses (422) a chunk that does not fit the declared file: longer than CHUNK_SIZE, or ending past file_size, so
+  # an upload never grows past the size checked against the upload limit. A one-chunk upload may still be up to
+  # CHUNK_SIZE whatever file_size says (its completion takes the bytes written).
+  def check_chunk_bounds!(chunk_index:, total_chunks:, chunk_bytes:, file_size:)
+    raise ArgumentError, 'Invalid chunk index' if chunk_index.negative?
+    return if total_chunks == 1 && chunk_index.zero? && chunk_bytes <= CHUNK_SIZE
+    raise ArgumentError, "Invalid chunk: a chunk is at most #{CHUNK_SIZE} bytes" if chunk_bytes > CHUNK_SIZE
+    return if (chunk_index * CHUNK_SIZE) + chunk_bytes <= file_size
+
+    raise ArgumentError, "Invalid chunk: it would make the file larger than its declared size (#{file_size} bytes)"
+  end
+
+  def uploaded_chunk_bytesize(chunk)
+    return chunk.size if chunk.respond_to?(:tempfile) || chunk.respond_to?(:path)
+    return chunk.bytesize if chunk.is_a?(String)
+
+    raise ArgumentError, 'Missing chunk data'
+  end
+
+  # The file is cut back to its last whole chunk and the page told to resend from there (the upload pages restart
+  # at resume_chunk_index; an older page shows the error, and a new run resumes from the size on disk).
+  def render_upload_resync(fu, upload_file_path, current_size)
+    boundary = (current_size / CHUNK_SIZE) * CHUNK_SIZE
+    File.truncate(upload_file_path, boundary) if File.exist?(upload_file_path) && File.size(upload_file_path) != boundary
+    InputFileSha256.clear_state!(fu.id)
+    resume = boundary / CHUNK_SIZE
+    render json: {
+      error: "Upload out of sync: resend the file from chunk #{resume}",
+      fu_id: fu.id,
+      uploaded_size: boundary,
+      resume_chunk_index: resume,
+      complete: false
+    }, status: :conflict
   end
 
   # 422 JSON for a refused upload chunk; an unsupported dataset format carries the error_code the file-check page

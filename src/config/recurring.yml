@@ -17,6 +17,10 @@ production:
   release_expired_catalog_matrix_choices:
     command: "ExternalCatalogCandidate.release_expired_matrix_choices!"
     schedule: every hour at minute 27
+  # File-check browser uploads with no chunk for 24 hours: delete the Fu and its partial file.
+  expire_unfinished_compliance_uploads:
+    command: "ComplianceUnfinishedUploads.expire!"
+    schedule: every hour at minute 37
 
 development:
   clear_solid_queue_finished_jobs:
@@ -29,3 +33,6 @@ development:
   release_expired_catalog_matrix_choices:
     command: "ExternalCatalogCandidate.release_expired_matrix_choices!"
     schedule: every hour at minute 27
+  expire_unfinished_compliance_uploads:
+    command: "ComplianceUnfinishedUploads.expire!"
+    schedule: every hour at minute 37

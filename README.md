@@ -205,6 +205,10 @@ A stored check is reused only for the same `source_url` and `fragments_url`.
 A stored check is looked up by `source_url` (public, `GET /api/compliance/checks` and `/compliance/checks`) or, on
 the web route only, by `filename`: that lookup returns only the asker's own checks (signed-in user, or guest browser
 session through the sandbox key recorded with the check) and the admin catalog checks.
+Browser uploads (`/fus/upload_chunk`, 5 MB chunks, up to 200 GB) are refused when a chunk would pass the declared
+size, and answered 409 with the chunk to resend from when one was lost. A user or guest session has at most 3
+unfinished file-check uploads (10 per guest address); `ComplianceUnfinishedUploads.expire!` deletes those idle for
+24 hours, every hour (Solid Queue, `src/config/recurring.yml`).
 
 ---
 

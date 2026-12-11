@@ -2,6 +2,9 @@ import { Controller } from "@hotwired/stimulus"
 import consumer from "channels/consumer"
 import { complianceCheckReportMixin } from "controllers/concerns/compliance_check_report_mixin"
 
+// Resends from the chunk the server names (409, a chunk lost in transit) allowed per file before the upload fails.
+const MAX_UPLOAD_RESYNCS = 5
+
 class IsolatedComplianceController extends Controller {
   static targets = [
     "schemaSelect",
@@ -471,11 +474,21 @@ class IsolatedComplianceController extends Controller {
       this.fuId = null
     }
 
+    let resyncs = 0
     for (let chunkIndex = startChunkIndex; chunkIndex < totalChunks; chunkIndex += 1) {
       const start = chunkIndex * chunkSize
       const end = Math.min(start + chunkSize, file.size)
       const chunk = file.slice(start, end)
-      const result = await this.uploadChunk(chunk, chunkIndex, totalChunks, file.size)
+      let result
+      try {
+        result = await this.uploadChunk(chunk, chunkIndex, totalChunks, file.size)
+      } catch (error) {
+        if (!this.canResendFrom(error, resyncs)) throw error
+        resyncs += 1
+        if (error.fuId) this.fuId = error.fuId
+        chunkIndex = error.resumeChunkIndex - 1
+        continue
+      }
 
       if (result.fu_id) this.fuId = result.fu_id
 
@@ -520,14 +533,24 @@ class IsolatedComplianceController extends Controller {
       startChunkIndex = Math.min(Math.floor((resumeInfo.size || 0) / chunkSize), totalChunks - 1)
     }
 
+    let resyncs = 0
     for (let chunkIndex = startChunkIndex; chunkIndex < totalChunks; chunkIndex += 1) {
       const start = chunkIndex * chunkSize
       const end = Math.min(start + chunkSize, file.size)
-      const result = await this.uploadChunk(file.slice(start, end), chunkIndex, totalChunks, file.size, {
-        file,
-        fuId,
-        extra: { compliance_input: "fragments" }
-      })
+      let result
+      try {
+        result = await this.uploadChunk(file.slice(start, end), chunkIndex, totalChunks, file.size, {
+          file,
+          fuId,
+          extra: { compliance_input: "fragments" }
+        })
+      } catch (error) {
+        if (!this.canResendFrom(error, resyncs)) throw error
+        resyncs += 1
+        if (error.fuId) fuId = error.fuId
+        chunkIndex = error.resumeChunkIndex - 1
+        continue
+      }
       if (result.fu_id) fuId = result.fu_id
 
       const uploadedSize = result.uploaded_size || end
@@ -538,6 +561,12 @@ class IsolatedComplianceController extends Controller {
     }
 
     throw new Error("Fragments file upload did not complete")
+  }
+
+  // The server answers 409 with resume_chunk_index when a chunk arrives after a gap (an earlier one was lost): the
+  // upload goes on from that chunk, a few times at most.
+  canResendFrom(error, resyncs) {
+    return Number.isInteger(error.resumeChunkIndex) && error.resumeChunkIndex >= 0 && resyncs < MAX_UPLOAD_RESYNCS
   }
 
   // The name the server keeps for an upload (FusController#upload_chunk strips these characters).
@@ -612,6 +641,12 @@ class IsolatedComplianceController extends Controller {
 
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
+      if (response.status === 409 && Number.isInteger(payload.resume_chunk_index)) {
+        const err = new Error(payload.error || "Upload out of sync")
+        err.resumeChunkIndex = payload.resume_chunk_index
+        err.fuId = payload.fu_id
+        throw err
+      }
       if (payload.error_code === "unsupported_file_format") {
         const err = new Error(payload.error || "Unsupported file format")
         err.unsupportedFormat = true

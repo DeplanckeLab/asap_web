@@ -233,11 +233,10 @@ Migrations from 20261205120000 on:
 | 20261210120000 | add_scfair_gene_policy_to_projects | Adds `projects.scfair_gene_policy` (genes sharing an Ensembl ID in the scFAIR H5AD export) |
 | 20261210160000 | add_isa_lineage_to_cell_ontology_terms | Adds `cell_ontology_terms.isa_lineage`, `cell_ontologies.obo_format_version` and `isa_lineage_version`, and an index on (`identifier`, `cell_ontology_id`); filled by steps 16-17 |
 | 20261210200000 | set_wbls_tax_ids_to_nematoda_and_platyhelminthes | Sets WBls `tax_ids` to Nematoda and Platyhelminthes (6231,6157) instead of C. elegans |
+| 20261211120000 | add_chebi_cell_ontology | Registers ChEBI (tag `CHEBI`, chebi_lite.obo) in `cell_ontologies`; terms loaded by step 18 |
 
 `db:migrate` also applies the 88 migrations dated between 20260218201000 and
 20261205120000 that this file does not list (see `src/db/migrate`).
-
-ChEBI migration: see step 18.
 
 ---
 
@@ -314,11 +313,48 @@ Must run after step 16.
 
 ---
 
-## Step 18 -- ChEBI load (to be added)
+## Step 18 -- Load ChEBI
 
-> **TO BE FILLED IN.** A separate change adds a ChEBI migration and its load
-> step (ChEBI terms and names for `experimental_condition_ontology_term_id`).
-> Its commands, and its row in the step 14 table, go here.
+Migration 20261211120000 (step 14) registers ChEBI in `cell_ontologies`
+(tag `CHEBI`, format obo, file
+`http://purl.obolibrary.org/obo/chebi/chebi_lite.obo`, no `tax_ids`). Its
+terms are needed by `experimental_condition_ontology_term_id`: once ChEBI is
+loaded, a CHEBI ID that is missing, obsolete or secondary (an `alt_id`) is an
+error, the term must descend from CHEBI:24431 (*chemical entity*), and its
+label is compared. Until then CHEBI IDs are reported as not verified.
+
+If `sync_from_dev` is used, run it before this step, so the CHEBI row id is
+final. Check there is exactly one row (expect 1):
+
+```bash
+docker-compose exec website bin/rails runner 'p CellOntology.where(tag: "CHEBI").count'
+```
+
+Load the terms, then compute their lineage:
+
+```bash
+docker-compose exec website bin/rake load_ontologies ONTOLOGY_TAG=CHEBI
+docker-compose exec website bin/rake extract_ids_from_ontologies ONTOLOGY_TAG=CHEBI
+```
+
+`load_ontologies` downloads the file to
+`<data_dir>/ontologies/<cell_ontology id>.obo` (55.5 MB, release 258 of
+2026-12-04, 219,229 terms). The https address on ftp.ebi.ac.uk was refused
+from our servers; the http purl above works. If the download fails, place the
+file there by hand and add `SKIP_DOWNLOAD=1`. Measured on dev: load 46 s and
+160 MB, lineage 132 s with a 1.5 GB peak, table 128 MB. The lineage log ends
+with "CHEBI: is_a lineage computed for 219229 terms".
+
+Check (expect `:yes`; CHEBI:28262 is *dimethyl sulfoxide*):
+
+```bash
+docker-compose exec website bin/rails runner 'p Scfair::OntologyLineageResolver.new.descent("CHEBI:28262","CHEBI:24431")'
+```
+
+ChEBI publishes a release every month: repeat the two rake commands to update
+it. Categories are never mapped to ChEBI terms by name
+(`Basic::CAT_LABEL_EXCLUDED_ONTOLOGY_TAGS`), so a cluster named "glucose" is
+not annotated with CHEBI:17234.
 
 ---
 

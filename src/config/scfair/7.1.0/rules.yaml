@@ -1831,16 +1831,16 @@ cross_field:
       CF-2f:
         slug: cell-line-tissue-id
         title: 'CF-2f: Cell line tissue identifier'
-        summary: 'When tissue_type is "cell line", tissue_ontology_term_id should be a Cellosaurus term (CVCL_*).'
+        summary: 'When tissue_type is "cell line", tissue_ontology_term_id must be one or more Cellosaurus terms (CVCL_*).'
         token: tissue_ontology_term_id
         messages:
-          skip_detail: 'tissue_ontology_term_id should be a Cellosaurus ID (CVCL_*) naming the line'
+          skip_detail: 'tissue_ontology_term_id MUST be a Cellosaurus ID (CVCL_*) naming the line'
           pass: 'tissue_ontology_term_id is a Cellosaurus term (CVCL_*)'
-          fail: 'tissue_ontology_term_id should be a Cellosaurus term (CVCL_*) for cell lines'
+          fail: 'tissue_ontology_term_id must be a Cellosaurus term (CVCL_*) for cell lines'
         violation:
           field: tissue_ontology_term_id
-          severity: warning
-          template: 'tissue_type is "cell line" -- tissue_ontology_term_id SHOULD be a Cellosaurus term (CVCL_*), got "%{value}".'
+          severity: error
+          template: 'tissue_type is "cell line" -- tissue_ontology_term_id MUST be a Cellosaurus term (CVCL_*), got "%{value}".'
       CF-3:
         slug: donor-id
         title: 'CF-3: donor_id consistency'

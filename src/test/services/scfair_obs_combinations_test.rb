@@ -97,6 +97,19 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
     assert_equal 'failed', check(bad, Scfair::Rules.cross_field_rule_field('CF-3'))[:status]
   end
 
+  test 'CF-2f: a non-Cellosaurus tissue on cell line cells is an error (schema MUST)' do
+    values = { 'obs/tissue_type' => ['tissue', 'cell line'] }.merge(combos('tissue_context' => [
+      %w[tissue_type tissue_ontology_term_id cell_type_ontology_term_id],
+      [['tissue', 'UBERON:0002048', 'CL:0000057', 8], ['cell line', 'UBERON:0002048', 'CL:0000057', 2]]
+    ]))
+    result = cross_field(values)
+    field = Scfair::Rules.cross_field_rule_field('CF-2f')
+
+    assert_equal 'failed', check(result, field)[:status]
+    assert(result[:errors].any? { |e| e[:field] == field && e[:message].include?('MUST be a Cellosaurus term') }, result.inspect)
+    assert(result[:warnings].none? { |w| w[:field] == field })
+  end
+
   test 'CF-8 checks out-of-tissue spots when in_tissue mixes 0 and 1' do
     base = {
       'obs/assay_ontology_term_id' => ['EFO:0022857'],

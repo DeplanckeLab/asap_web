@@ -262,6 +262,13 @@ module Scfair
       end.freeze
     end
 
+    # { combination group => [check categories whose rules read it] } (obs_combination_groups).
+    def obs_combination_groups
+      (data[:obs_combination_groups] || {}).each_with_object({}) do |(group, categories), out|
+        out[group.to_s] = Array(categories).map(&:to_s).freeze
+      end.freeze
+    end
+
     # The storage type a schema column must have (a column_types entry with its name), or nil.
     def column_type_for(layer, field_name)
       column_types.each do |type, cfg|

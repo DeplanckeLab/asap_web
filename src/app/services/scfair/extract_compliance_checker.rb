@@ -43,6 +43,7 @@ module Scfair
       errors.concat(obs_values[:errors])
       warnings.concat(obs_values[:warnings])
       valid_checks.concat(obs_values[:valid_checks])
+      warnings.concat(ObsCombinationsCoverageValidator.new(field_values: field_values, format: @format).call[:warnings])
 
       tick('ontology', 'Checking ontology term formats', 55)
       ontology = ExtractOntologyFormatValidator.new(field_values: field_values, format: @format).call

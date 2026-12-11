@@ -306,6 +306,18 @@ column_values:
       dtypes: [str, 'categorical[str]']
       obs: [strain_or_genetic_background]
 
+# Per-cell combination groups of the extract (obs.combinations, OBS_COMBINATIONS in the extractor) and the check
+# categories whose rules read them. A group with more distinct tuples than the extract keeps (100,000) is
+# truncated: each of these categories then reports the rules as not fully verified (a warning), since the cells
+# of the tuples left out were not checked. Read by ObsCombinationsCoverageValidator.
+obs_combination_groups:
+  assay_suspension: [cross-field.constraints]
+  tissue_context: [cross-field.constraints, ontology.format, ontology.semantics, ontology.organism_specific]
+  donor_context: [cross-field.constraints, ontology.organism_specific]
+  spatial_spots: [cross-field.constraints]
+  experimental_condition: [obs.experimental_condition]
+  genetic_perturbation: [obs.experimental_condition, extension.perturb]
+
 # Per-field metadata for auto-generated presence check entries.
 # Only fields that need custom summary or extra checks_performed lines beyond the
 # default presence template need an entry here. Fields omitted get the default.
@@ -2101,6 +2113,15 @@ checks:
       unreadable: '%{path} is present but could not be read as a column (stored as %{found})'
       invalid_value: 'Invalid value(s) in %{path}: %{values}. Allowed (exact, case-sensitive): %{allowed}'
       invalid_value_case: 'Invalid value(s) in %{path}: %{values}. Values are case-sensitive: %{hints}'
+  obs.combinations:
+    label: Per-cell value combinations
+    summary: 'Rules that compare obs values of the same cell read the distinct per-cell combinations the extractor
+      lists (obs.combinations); a group with more than 100,000 distinct combinations is truncated.'
+    messages:
+      truncated: 'Not fully verified: the obs columns %{columns} hold %{total} distinct per-cell combinations, more
+        than the %{kept} the extract keeps; the rules that compare them on the same cell did not see %{cells} cells'
+      truncated_uncounted: 'Not fully verified: the obs columns %{columns} hold more than the %{kept} distinct per-cell
+        combinations the extract keeps; the rules that compare them on the same cell did not see every cell'
   obs.missing_values:
     label: Missing values in obs columns
     summary: 'Every observation has a value in each REQUIRED obs column, and in each conditionally REQUIRED

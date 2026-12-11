@@ -272,4 +272,43 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
     # schema_perturb.md: a cell whose perturbations all have role "control" MUST have strategy "control".
     assert(bad.any? { |m| m.include?('must be "control" for observations whose perturbations all have role "control" (found: guide_c ("CRISPR knockout screen"))') }, bad.inspect)
   end
+
+  test 'a truncated combination group warns each category that reads it as not fully verified' do
+    values = combos('tissue_context' => [%w[tissue_type tissue_ontology_term_id cell_type_ontology_term_id],
+                                         [['tissue', 'UBERON:0002048', 'CL:0000057', 5]]],
+                    'assay_suspension' => [%w[assay_ontology_term_id suspension_type], [['EFO:0009899', 'cell', 4]]])
+    values[KEY]['tissue_context'].merge!('truncated' => true, 'n_rows_total' => 250_000, 'n_cells_not_listed' => 1234)
+    warnings = Scfair::ObsCombinationsCoverageValidator.new(field_values: values).call[:warnings]
+
+    assert_equal %w[cross-field.constraints ontology.format ontology.organism_specific ontology.semantics],
+                 warnings.map { |w| w[:check_id] }.sort
+    assert(warnings.all? { |w| w[:field] == 'obs.combinations.tissue_context' })
+    assert_includes warnings.first[:message], 'Not fully verified'
+    assert_includes warnings.first[:message], 'hold 250,000 distinct per-cell combinations'
+    assert_includes warnings.first[:message], 'did not see 1,234 cells'
+  end
+
+  test 'a truncated group from an older extract warns without counts; complete groups are silent' do
+    values = combos('donor_context' => [%w[tissue_type donor_id], [['tissue', 'd1', 3]]],
+                    'assay_suspension' => [%w[assay_ontology_term_id suspension_type], [['EFO:0009899', 'cell', 4]]])
+    assert_empty Scfair::ObsCombinationsCoverageValidator.new(field_values: values).call[:warnings]
+
+    values[KEY]['donor_context']['truncated'] = true
+    warnings = Scfair::ObsCombinationsCoverageValidator.new(field_values: values).call[:warnings]
+
+    assert_equal %w[cross-field.constraints ontology.organism_specific], warnings.map { |w| w[:check_id] }.sort
+    assert_includes warnings.first[:message], 'did not see every cell'
+  end
+
+  test 'the compliance checker reports a truncated group from the extract' do
+    doc = { 'obs' => { 'combinations' => { 'genetic_perturbation' => {
+      'columns' => %w[genetic_perturbation_id genetic_perturbation_strategy perturbation_types],
+      'rows' => [['g1', 'CRISPRi', 'genetic', 2]], 'truncated' => true, 'n_rows_total' => 100_001,
+      'n_cells_not_listed' => 1
+    } } } }
+    result = Scfair::ExtractComplianceChecker.new(extract: doc, format: 'h5ad').call
+    flagged = result.warnings.select { |w| w[:field] == 'obs.combinations.genetic_perturbation' }
+
+    assert_equal %w[extension.perturb obs.experimental_condition], flagged.map { |w| w[:check_id] }.sort
+  end
 end

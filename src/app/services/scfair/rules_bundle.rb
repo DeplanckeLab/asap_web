@@ -1879,34 +1879,6 @@ module Scfair
       "metadata/#{layer}/columns"
     end
 
-    def compliance_field_value_paths(format)
-      fmt = format.to_s
-      spatial_obs = %w[in_tissue array_row array_col spatial_library_id]
-      perturb_obs = perturb_extension_rules[:obs_fields]
-      experimental_obs = experimental_condition_obs_fields
-      cross_field_obs = %w[tissue_type suspension_type donor_id is_primary_data] + spatial_obs + perturb_obs + experimental_obs
-      var_fields = required_var_fields
-
-      if fmt == 'loom'
-        (
-          required_uns_fields.map { |name| field_path('loom', :uns, name) } +
-          optional_uns_fields.map { |name| field_path('loom', :uns, name) } +
-          required_obs_fields.map { |name| field_path('loom', :obs, name) } +
-          cross_field_obs.map { |name| field_path('loom', :obs, name) } +
-          var_fields.map { |name| field_path('loom', :var, name) } +
-          [field_path('loom', :uns, 'spatial/is_single')]
-        ).uniq
-      elsif fmt == 'h5ad'
-        (
-          cross_field_obs.map { |name| field_path('h5ad', :obs, name) } +
-          var_fields.map { |name| field_path('h5ad', :var, name) } +
-          [field_path('h5ad', :uns, 'spatial/is_single')]
-        ).uniq
-      else
-        []
-      end
-    end
-
     def experimental_condition_obs_fields
       rules = experimental_condition_rules
       [

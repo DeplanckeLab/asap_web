@@ -15,7 +15,7 @@ rows that break it with a few examples, and per chromosome its number of rows an
 declared assembly and turns the summary into compliance checks.
 
 Usage:
-  python3 scfair_fragments_check.py FRAGMENTS.tsv.bgz --dataset DATASET.(h5ad|h5mu|loom|zarr) [--output out.json]
+  python3 scfair_fragments_check.py FRAGMENTS.tsv.bgz --dataset DATASET.(h5ad|h5mu|loom|zarr|zarr.zip) [--output out.json]
   python3 scfair_fragments_check.py test
 """
 
@@ -383,13 +383,22 @@ def decode(value: Any) -> str:
 
 
 def read_obs_index(dataset: Path) -> tuple[list[str], str]:
-    """obs index values of the dataset: AnnData/MuData obs (MuData: the global obs), Loom /col_attrs/CellID."""
-    if dataset.is_dir() or dataset.suffix.lower() == ".zarr":
+    """obs index values of the dataset: AnnData/MuData obs (MuData: the global obs), Loom /col_attrs/CellID.
+
+    An AnnData-Zarr store is read as a .zarr directory or as the .zarr.zip archive the web file check takes.
+    """
+    zip_archive = dataset.name.lower().endswith(".zarr.zip")
+    if dataset.is_dir() or dataset.suffix.lower() == ".zarr" or zip_archive:
         import zarr  # noqa: PLC0415 (only for AnnData-Zarr)
 
-        obs = zarr.open(str(dataset), mode="r")["obs"]
-        key = decode(obs.attrs.get("_index", "_index"))
-        return [decode(v) for v in obs[key][:]], f"obs/{key}"
+        store = zarr.storage.ZipStore(str(dataset), mode="r") if zip_archive else str(dataset)
+        try:
+            obs = zarr.open(store, mode="r")["obs"]
+            key = decode(obs.attrs.get("_index", "_index"))
+            return [decode(v) for v in obs[key][:]], f"obs/{key}"
+        finally:
+            if zip_archive:
+                store.close()
 
     import h5py  # noqa: PLC0415
 
@@ -499,6 +508,34 @@ def write_h5ad_obs(path: Path, names: list[str]) -> None:
         obs.create_dataset("_index", data=names, dtype=h5py.string_dtype())
 
 
+def run_zarr_self_tests(tmpdir: Path, fragments: Path, assert_equal: Any) -> None:
+    """obs index of an AnnData-Zarr store, as a .zarr directory and as a .zarr.zip archive (ZIP_STORED)."""
+    try:
+        import numcodecs  # noqa: PLC0415
+        import zarr  # noqa: PLC0415
+    except ImportError:
+        print("Skipping AnnData-Zarr obs index tests (zarr not installed)")
+        return
+    import zipfile  # noqa: PLC0415
+
+    store_dir = tmpdir / "d.zarr"
+    obs = zarr.open_group(str(store_dir), mode="w").create_group("obs")
+    obs.attrs["_index"] = "_index"
+    names = ["AAA-1", "CCC-1", "GGG-1"]
+    obs.create_dataset("_index", data=np.array(names, dtype=object), dtype=object, object_codec=numcodecs.VLenUTF8())
+    archive_path = tmpdir / "d.zarr.zip"
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_STORED) as archive:
+        for path in sorted(store_dir.rglob("*")):
+            if path.is_file():
+                archive.write(path, str(path.relative_to(store_dir)))
+
+    assert_equal((names, "obs/_index"), read_obs_index(store_dir), "zarr directory obs index")
+    assert_equal((names, "obs/_index"), read_obs_index(archive_path), "zarr.zip obs index")
+    s = check_fragments(fragments, archive_path)
+    assert_equal(3, s["obs"].get("n_obs"), "zarr.zip dataset: obs read")
+    assert_equal(0, s["obs"].get("missing_count"), "zarr.zip dataset: every obs value has a fragment")
+
+
 def run_self_tests() -> None:
     global CHUNK_BYTES  # noqa: PLW0603 (small chunks exercise the carried state)
     print("Running scfair_fragments_check self-tests...")
@@ -583,6 +620,8 @@ def run_self_tests() -> None:
         with h5py.File(loom, "w") as f:
             f.create_group("col_attrs").create_dataset("CellID", data=["AAA-1"], dtype=h5py.string_dtype())
         assert_equal((["AAA-1"], "/col_attrs/CellID"), read_obs_index(loom), "loom obs index")
+
+        run_zarr_self_tests(tmpdir, good, assert_equal)
 
     if errors:
         print(f"FAILED ({len(errors)}):")

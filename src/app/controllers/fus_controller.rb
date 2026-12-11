@@ -17,13 +17,9 @@ class FusController < ApplicationController
     # Clean filename
     filename.gsub!(/[()\[\]#?$]/, '')
 
+    # A refused name, size or project is answered by the rescue at the end of this method (422 JSON).
     if compliance_fragments
-      begin
-        ComplianceFragmentsInput.validate_upload!(filename: filename, file_size: file_size)
-      rescue ArgumentError => e
-        render json: { error: e.message }, status: :unprocessable_entity
-        return
-      end
+      ComplianceFragmentsInput.validate_upload!(filename: filename, file_size: file_size)
     elsif compliance_upload
       ComplianceFileCheckQueueService.validate_upload!(filename: filename, file_size: file_size)
     end
@@ -291,18 +287,17 @@ class FusController < ApplicationController
         complete: is_complete,
         progress: progress
       }
-    rescue ComplianceFileCheckQueueService::UnsupportedFormatError => e
-      render json: {
-        error: e.message,
-        error_code: ComplianceFileCheckQueueService::UNSUPPORTED_FORMAT_ERROR_CODE
-      }, status: :unprocessable_entity
     rescue ArgumentError, DnaAccessibilityFinalizeService::Error => e
-      render json: { error: e.message }, status: :unprocessable_entity
+      render_upload_chunk_refusal(e)
     rescue => e
       Rails.logger.error "Upload error: #{e.message}"
       Rails.logger.error e.backtrace.join("\n")
       render json: { error: "Upload failed: #{e.message}" }, status: :internal_server_error
     end
+  # Checks made before the chunk is written (file name and size, upload type, project of a DNA accessibility
+  # asset): the same 422 JSON as a refusal after it, which the upload pages display.
+  rescue ArgumentError, DnaAccessibilityFinalizeService::Error => e
+    render_upload_chunk_refusal(e)
   end
   
   # GET /fus/upload_status
@@ -967,6 +962,16 @@ class FusController < ApplicationController
 
   def dna_accessibility_upload?(upload_type_id)
     DnaAccessibilityFinalizeService.dna_accessibility_upload_type?(UploadType.name_for(upload_type_id))
+  end
+
+  # 422 JSON for a refused upload chunk; an unsupported dataset format carries the error_code the file-check page
+  # shows its format help for (ComplianceFileCheckQueueService::UnsupportedFormatError is an ArgumentError).
+  def render_upload_chunk_refusal(error)
+    payload = { error: error.message }
+    if error.is_a?(ComplianceFileCheckQueueService::UnsupportedFormatError)
+      payload[:error_code] = ComplianceFileCheckQueueService::UNSUPPORTED_FORMAT_ERROR_CODE
+    end
+    render json: payload, status: :unprocessable_entity
   end
 
   def resolve_dna_accessibility_project!(request_body = nil)

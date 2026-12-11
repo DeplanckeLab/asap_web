@@ -36,7 +36,7 @@ class DnaAccessibilityUploadExtensionsTest < ActionDispatch::IntegrationTest
     FileUtils.rm_rf(@tmp_root) if @tmp_root.present?
   end
 
-  def upload_asset!(filename:, content:, upload_type_name:)
+  def upload_asset!(filename:, content:, upload_type_name:, project_id: @project.id)
     file = Tempfile.new('chunk')
     file.binmode
     file.write(content)
@@ -49,8 +49,8 @@ class DnaAccessibilityUploadExtensionsTest < ActionDispatch::IntegrationTest
            total_chunks: 1,
            file_size: content.bytesize,
            upload_type_name: upload_type_name,
-           project_id: @project.id
-         }
+           project_id: project_id
+         }.compact
     JSON.parse(response.body)
   ensure
     file&.close!
@@ -91,6 +91,26 @@ class DnaAccessibilityUploadExtensionsTest < ActionDispatch::IntegrationTest
                       %(data-dna-accessibility-upload-accept-extensions-value="#{ERB::Util.html_escape(extensions.to_json)}")
     end
     assert_includes html, 'Accepted format: <code>.tsv.bgz or .tsv.gz</code>'
+  end
+
+  # These checks run before the chunk is written; they used to escape upload_chunk as unhandled errors (500).
+  test 'a refused asset name or project gets a 422 JSON error' do
+    assert_no_difference -> { Fu.count } do
+      body = upload_asset!(filename: 'atac_fragments.tsv', content: 'x', upload_type_name: 'dna_accessibility')
+      assert_response :unprocessable_entity
+      assert_equal 'DNA accessibility fragments (.tsv.bgz or .tsv.gz) must be a .tsv.bgz or .tsv.gz file', body['error']
+
+      body = upload_asset!(filename: 'atac_fragments.tsv.gz', content: 'x', upload_type_name: 'dna_accessibility_tbi')
+      assert_response :unprocessable_entity
+      assert_equal 'DNA accessibility tabix index (.tsv.bgz.tbi or .tsv.gz.tbi) must be a .tsv.bgz.tbi or .tsv.gz.tbi file',
+                   body['error']
+
+      body = upload_asset!(filename: 'atac_fragments.tsv.gz', content: 'x', upload_type_name: 'dna_accessibility',
+                           project_id: nil)
+      assert_response :unprocessable_entity
+      assert_equal 'project_id is required for DNA accessibility upload', body['error']
+    end
+    refute @project.data_dir.join('parsing').exist?
   end
 
   test 'a .tsv.bgz fragments file is stored as before' do

@@ -414,7 +414,7 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
   test 'ensembl uns field check shows field-specific constraints' do
     detail = Scfair::CheckDetailBuilder.call(
       field: 'uns/ensembl_database',
-      message: 'ensembl_database must be one of: Ensembl, EnsemblMetazoa, EnsemblCOVID-19',
+      message: 'ensembl_database is no longer part of the scFAIR schema; its value ("OtherDB") is not checked',
       format: 'h5ad',
       category_id: 'uns.ensembl'
     )
@@ -422,8 +422,8 @@ class ScfairCheckDetailBuilderTest < TestBaseWithoutFixtures
     assert_equal 'ensembl_database', detail[:title]
     assert_match(/Ensembl database/, detail[:summary])
     refute detail[:checks_performed].any? { |check| check_text(check).include?('ensembl_release must be') }
-    allowed = detail[:constraints].find { |row| row[:label] == 'Allowed values' }
-    assert_includes allowed[:value], 'EnsemblMetazoa'
+    validation = detail[:constraints].find { |row| row[:label] == 'Validation' }
+    assert_includes validation[:value], 'Not checked'
     refute detail[:constraints].any? { |row| row[:label] == 'ensembl_release' }
   end
 

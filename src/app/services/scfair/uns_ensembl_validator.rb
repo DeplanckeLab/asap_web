@@ -3,8 +3,8 @@
 module Scfair
   # Validates uns Ensembl metadata: ensembl_release (required: a positive release number, stored as an int or as
   # its digits in a str such as "115", or the genebuild date "YYYY_MM" of a species only on the new Ensembl
-  # platform, a str), ensembl_database (enum,
-  # optional since scFAIR removed it from schema.md; checked only when present), and ensembl_assembly
+  # platform, a str), ensembl_database (removed from schema.md: never checked, a value found is only
+  # noted), and ensembl_assembly
   # (required non-empty string; the GCA/GCF assembly accession with its version when ensembl_release is
   # a genebuild date).
   #
@@ -38,7 +38,6 @@ module Scfair
     def initialize(field_values:, format:)
       @field_values = field_values || {}
       @format = format.to_s
-      @allowed_databases = Rules.ensembl_database_values
     end
 
     def call
@@ -89,28 +88,19 @@ module Scfair
       record_pass(valid_checks, value_check:, message: "ensembl_release is a valid integer (#{release})")
     end
 
-    def validate_database(errors, valid_checks)
+    # ensembl_database is no longer part of the scFAIR schema: it is never checked and never fails,
+    # whatever its value; a value found is only noted (status skipped).
+    def validate_database(_errors, valid_checks)
       metadata_name = 'ensembl_database'
-      field = uns_path(metadata_name)
       value_check = value_check_id(metadata_name)
-      raw = first_value(field)
+      raw = first_value(uns_path(metadata_name))
 
-      if raw.blank?
-        valid_checks << check_entry(
-          value_check:,
-          status: 'skipped',
-          message: 'ensembl_database not set (optional; no longer part of the scFAIR schema)'
-        )
-        return
-      end
-
-      unless @allowed_databases.include?(raw)
-        message = "ensembl_database must be one of: #{@allowed_databases.join(', ')} (found #{raw.inspect})"
-        record_value_failure(errors, valid_checks, value_check:, message:)
-        return
-      end
-
-      record_pass(valid_checks, value_check:, message: "ensembl_database is valid (#{raw})")
+      message = if raw.blank?
+                  'ensembl_database not set (no longer part of the scFAIR schema)'
+                else
+                  "ensembl_database is no longer part of the scFAIR schema; its value (#{raw.inspect}) is not checked"
+                end
+      valid_checks << check_entry(value_check:, status: 'skipped', message:)
     end
 
     def validate_assembly(errors, valid_checks)

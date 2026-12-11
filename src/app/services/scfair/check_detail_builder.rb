@@ -1580,11 +1580,12 @@ module Scfair
     def append_ensembl_uns_constraints(rows, field_name)
       case field_name
       when 'ensembl_database'
+        # Removed from schema.md: never checked (UnsEnsemblValidator#validate_database).
         rows << constraint_row(
-          'Allowed values',
-          Rules.ensembl_database_values.join(', '),
+          'Validation',
+          'Not checked: no longer part of the scFAIR schema',
           from_rules: true,
-          rules_path: 'constants.ensembl_database_values'
+          rules_path: 'optional.uns'
         )
       else
         append_field_constraint_rows(rows, :uns, field_name) if Rules.field_constraint_entries(:uns, field_name).any?

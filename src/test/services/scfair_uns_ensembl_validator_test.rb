@@ -3,7 +3,7 @@
 require_relative 'test_base_without_fixtures'
 
 class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
-  test 'passes when release and database are valid' do
+  test 'passes when release is valid; ensembl_database is only noted' do
     result = Scfair::UnsEnsemblValidator.new(
       field_values: {
         'uns/ensembl_release' => ['115'],
@@ -17,7 +17,7 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     release = result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.release' }
     database = result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.database' }
     assert_equal 'passed', release[:status]
-    assert_equal 'passed', database[:status]
+    assert_equal 'skipped', database[:status]
   end
 
   test 'fails on metadata path when ensembl_release is missing' do
@@ -106,17 +106,22 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     end
   end
 
-  test 'fails when ensembl_database is not allowed' do
-    result = Scfair::UnsEnsemblValidator.new(
-      field_values: {
-        'uns/ensembl_release' => ['110'],
-        'uns/ensembl_database' => ['OtherDB'],
-        'uns/ensembl_assembly' => ['GRCh38.p14']
-      },
-      format: 'h5ad'
-    ).call
+  test 'ensembl_database is never checked: any value is only noted' do
+    ['OtherDB', 'Ensembl', ''].each do |database|
+      result = Scfair::UnsEnsemblValidator.new(
+        field_values: {
+          'uns/ensembl_release' => ['110'],
+          'uns/ensembl_database' => [database],
+          'uns/ensembl_assembly' => ['GRCh38.p14']
+        },
+        format: 'h5ad'
+      ).call
 
-    assert result[:errors].any? { |entry| entry[:message].include?('ensembl_database') }
+      assert_empty result[:errors], database
+      check = result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.database' }
+      assert_equal 'skipped', check[:status], database
+      assert_includes check[:message], 'no longer part of the scFAIR schema'
+    end
   end
 
   test 'fails when ensembl_assembly is missing' do
@@ -187,7 +192,8 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     ).call
 
     assert_empty result[:errors]
-    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.database' }[:status]
+    assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.release' }[:status]
+    assert_equal 'skipped', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.database' }[:status]
   end
 
   test 'ensembl_database is optional (removed from the scFAIR schema)' do

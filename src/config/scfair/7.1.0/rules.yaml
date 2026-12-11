@@ -232,8 +232,8 @@ required:
     - feature_chromosome
 
 # Fields recognised by the validators but not required by the schema.
-# ensembl_database was removed from scFAIR schema.md (uns); it is still accepted
-# (and value-checked when present) for files produced before that change.
+# ensembl_database was removed from scFAIR schema.md (uns); files produced before that change may still
+# carry it: it is never checked (uns.ensembl.database is always skipped, with a note of the value found).
 optional:
   uns:
     - ensembl_database
@@ -355,9 +355,9 @@ presence_field_metadata:
       - 'Or a genebuild date "YYYY_MM" (e.g. "2023_03") for a species only on the new Ensembl platform'
       - 'A release number may be stored as an int or as its digits in a str ("115"); a genebuild date is a str'
     ensembl_database:
-      summary: Optional Ensembl database source used for gene annotation (Ensembl, EnsemblMetazoa, EnsemblPlants, or EnsemblCOVID-19); no longer required by scFAIR.
+      summary: Ensembl database source used for gene annotation; no longer part of the scFAIR schema.
       extra_checks:
-      - Optional; when present must be one of the Ensembl database enum values
+      - Not checked, whatever its value (skipped with a note of the value found)
     ensembl_assembly:
       summary: Ensembl assembly name of the annotation (e.g. GRCh38.p14), or the GCA/GCF assembly accession for a species only on the new Ensembl platform.
       extra_checks:
@@ -725,7 +725,7 @@ ontology_fields:
 #   (schema_spatial.md Scope), detected by SpatialAssayHelper.
 # slide_seq_assay: Slide-seqV2 term, kept for readers of this file (scfairio); the validator uses
 #   the bead-based family (bead_based_assay_root) instead.
-# ensembl_database_values: allowed uns/ensembl_database strings (optional legacy key, checked only when present).
+# ensembl_database_values: uns/ensembl_database strings offered by the fix form (legacy key, never checked).
 # feature_reference_policy: allowed NCBITaxon lineages for var/feature_reference (gene biotype).
 # feature_reference_taxa: non-exhaustive examples for documentation and UI hints.
 constants:
@@ -2172,7 +2172,7 @@ checks:
     label: Ensembl assembly metadata
   uns.ensembl:
     label: Ensembl gene annotation metadata
-    summary: Ensembl release and assembly used for gene annotation (ensembl_database is optional).
+    summary: Ensembl release and assembly used for gene annotation (ensembl_database is no longer checked).
     rollup:
     - Each Ensembl metadata field is validated individually
     - Open a specific field check for presence and value constraints

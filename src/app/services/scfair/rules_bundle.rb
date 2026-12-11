@@ -239,6 +239,37 @@ module Scfair
       Array(data.dig(:optional, :uns)).map(&:to_s).freeze
     end
 
+    # column_values (schema.md "Missing values" and Type rows): :required, :conditional or :optional for a schema obs
+    # column, nil for another column.
+    def obs_column_requirement(field_name)
+      name = field_name.to_s
+      return :required if required_obs_fields.include?(name)
+      return :conditional if Array(data.dig(:column_values, :conditionally_required_obs)).map(&:to_s).include?(name)
+      return :optional if Array(data.dig(:column_values, :optional_obs)).map(&:to_s).include?(name)
+
+      nil
+    end
+
+    # Storage types of the schema columns: { 'bool' => { label:, dtypes: [...], obs: [...], var: [...] }, ... }.
+    def column_types
+      (data.dig(:column_values, :types) || {}).each_with_object({}) do |(type, cfg), out|
+        out[type.to_s] = {
+          label: cfg[:label].to_s,
+          dtypes: Array(cfg[:dtypes]).map(&:to_s),
+          obs: Array(cfg[:obs]).map(&:to_s),
+          var: Array(cfg[:var]).map(&:to_s)
+        }.freeze
+      end.freeze
+    end
+
+    # The storage type a schema column must have (a column_types entry with its name), or nil.
+    def column_type_for(layer, field_name)
+      column_types.each do |type, cfg|
+        return cfg.merge(type: type) if cfg[layer.to_sym].include?(field_name.to_s)
+      end
+      nil
+    end
+
     def required_var_fields
       Array(data.dig(:required, :var)).map(&:to_s).freeze
     end

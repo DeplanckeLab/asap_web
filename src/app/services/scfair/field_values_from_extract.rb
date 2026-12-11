@@ -14,7 +14,13 @@ module Scfair
     # Segmentation summary per spatial library (extract extensions.spatial.segmentation), read by
     # SpatialStructureValidator.
     SEGMENTATION_KEY = 'spatial#segmentation'
-    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY, SEGMENTATION_KEY].freeze
+    # Per schema obs column (extract obs.columns without the values): n_missing, missing_examples, dtype, unused
+    # categories, readable; present only for extracts that count missing values (ObsValuesValidator).
+    OBS_COLUMNS_KEY = 'obs#columns'
+    # Per schema var column: dtype; present only for extracts that record it.
+    VAR_COLUMNS_KEY = 'var#columns'
+    INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY, SEGMENTATION_KEY, OBS_COLUMNS_KEY,
+                     VAR_COLUMNS_KEY].freeze
     # Validators get every value (row-level var checks pair the full series). Stored reports
     # only need display values: see .persistable.
     PERSISTED_VALUES_LIMIT = 200
@@ -203,16 +209,26 @@ module Scfair
       end
     end
 
+    # Every schema obs column the extract lists. Extracts since the release review list the ID and label columns of
+    # pairs too, with every value as stored: an ID is then validated on every observation that holds it, label or
+    # not (merge_paired_fields! fills it from the pairs alone for older extracts).
     def merge_obs_columns!(out)
       columns = @extract.dig('obs', 'columns') || {}
+      info = {}
       columns.each do |name, block|
+        next unless block.is_a?(Hash)
+
+        if block.key?('n_missing') || block.key?('readable')
+          info[name.to_s] = block.except('distinct_values', 'value_counts', 'truncated')
+        end
         values = Array(block['distinct_values']).map(&:to_s).reject(&:blank?)
         next if values.empty?
 
         out[field_path(:obs, name)] = values
-        # Storage dtype of the int-typed spatial columns (array_row, array_col, in_tissue).
+        # Storage dtype (the int-typed spatial columns read it as "<path>#dtype").
         out["#{field_path(:obs, name)}#dtype"] = [block['dtype'].to_s] if block['dtype'].present?
       end
+      out[OBS_COLUMNS_KEY] = info if info.any?
     end
 
     def merge_obs_combinations!(out)
@@ -232,6 +248,11 @@ module Scfair
         # Keep the full ordered index series: uniqueness/format/release checks need all rows.
         out["#{index_path}#series"] = index_values
       end
+
+      dtypes = (var['columns'] || {}).each_with_object({}) do |(name, block), info|
+        info[name.to_s] = { 'dtype' => block['dtype'].to_s } if block.is_a?(Hash) && block['dtype'].present?
+      end
+      out[VAR_COLUMNS_KEY] = dtypes if dtypes.any?
 
       (var['columns'] || {}).each do |name, block|
         series = Array(block['per_feature_values']).map(&:to_s)

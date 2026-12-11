@@ -34,9 +34,15 @@ module Scfair
       valid_checks.concat(structure[:valid_checks])
 
       tick('presence', 'Checking required metadata fields', 45)
-      presence = ExtractPresenceValidator.new(field_values: field_values, format: @format).call
+      presence = ExtractPresenceValidator.new(field_values: field_values, format: @format, extract: @extract).call
       errors.concat(presence[:errors])
+      warnings.concat(presence[:warnings] || [])
       valid_checks.concat(presence[:valid_checks])
+
+      obs_values = ObsValuesValidator.new(field_values: field_values, format: @format, extract: @extract).call
+      errors.concat(obs_values[:errors])
+      warnings.concat(obs_values[:warnings])
+      valid_checks.concat(obs_values[:valid_checks])
 
       tick('ontology', 'Checking ontology term formats', 55)
       ontology = ExtractOntologyFormatValidator.new(field_values: field_values, format: @format).call

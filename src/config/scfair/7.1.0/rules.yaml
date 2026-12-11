@@ -238,6 +238,74 @@ optional:
   uns:
     - ensembl_database
 
+# Values and storage of the schema obs and var columns (schema.md General Requirements "Missing values", and the
+# Type row of each field). Read by ObsValuesValidator: checks obs.missing_values and h5ad.column_types.
+column_values:
+  # Every observation MUST have a value in each REQUIRED obs column (required.obs) and in each conditionally
+  # REQUIRED obs column whose condition is met. A conditionally REQUIRED column MUST NOT be present when its
+  # condition is not met (checked in its own category), so a missing value in a present column listed here
+  # fails as in a REQUIRED column. A value is missing when it is NaN, None or null, a categorical code of -1, an
+  # empty string or a string of only whitespace (the extractor counts them per column).
+  conditionally_required_obs:
+    - experimental_condition_ontology_term_id
+    - experimental_condition
+    - perturbation_types
+    - array_row
+    - array_col
+    - in_tissue
+    - spatial_library_id
+    - segment_id
+    - genetic_perturbation_id
+    - genetic_perturbation_strategy
+  # OPTIONAL obs columns are not covered by the MUST: a missing value is a warning.
+  optional_obs:
+    - strain_or_genetic_background_term_id
+    - strain_or_genetic_background
+  # Storage type of the schema columns (extract dtype), from their Type rows; .h5ad, AnnData-Zarr and .h5mu only
+  # (Loom stores plain arrays). The int columns of the spatial schema (array_row, array_col, in_tissue) are
+  # checked under extension.spatial.obs.
+  types:
+    bool:
+      # numpy bool: a nullable-boolean (pandas "boolean") column fails.
+      label: bool (numpy bool)
+      dtypes: [bool]
+      obs: [is_primary_data]
+      var: [feature_is_filtered]
+    categorical_str:
+      label: categorical with str categories
+      dtypes: ['categorical[str]']
+      obs:
+        - assay_ontology_term_id
+        - assay
+        - tissue_type
+        - tissue_ontology_term_id
+        - tissue
+        - cell_type_ontology_term_id
+        - cell_type
+        - development_stage_ontology_term_id
+        - development_stage
+        - sex_ontology_term_id
+        - sex
+        - self_reported_ethnicity_ontology_term_id
+        - self_reported_ethnicity
+        - strain_or_genetic_background_term_id
+        - disease_ontology_term_id
+        - disease
+        - experimental_condition_ontology_term_id
+        - experimental_condition
+        - perturbation_types
+        - donor_id
+        - suspension_type
+        - spatial_library_id
+        - segment_id
+        - genetic_perturbation_id
+        - genetic_perturbation_strategy
+    str:
+      # AnnData may write a str column as a categorical (strings_to_categoricals): both are accepted.
+      label: str
+      dtypes: [str, 'categorical[str]']
+      obs: [strain_or_genetic_background]
+
 # Per-field metadata for auto-generated presence check entries.
 # Only fields that need custom summary or extra checks_performed lines beyond the
 # default presence template need an entry here. Fields omitted get the default.
@@ -1965,6 +2033,7 @@ checks:
     common:
     - obs.label_pairs
     - obs.required_presence
+    - obs.missing_values
     - uns.required_presence
     - schema.version
     - schema.reference
@@ -1997,6 +2066,7 @@ checks:
     - h5mu.structure
     - h5ad.embeddings
     - h5ad.matrix_encoding
+    - h5ad.column_types
   obs.label_pairs:
     label: Observation label / ontology ID pairs
     summary: Observation ontology term IDs must have consistent paired label columns
@@ -2019,6 +2089,36 @@ checks:
       skipped_pre_analysis: Skipped (pre-analysis dataset)
       missing_visium: Missing %{path} metadata (required for Visium spatial data with
         is_single=true)
+      no_values: '%{path} is present but has no value on any of the %{total} observations (required by schema)'
+      unreadable: '%{path} is present but could not be read as a column (stored as %{found})'
+      invalid_value: 'Invalid value(s) in %{path}: %{values}. Allowed (exact, case-sensitive): %{allowed}'
+      invalid_value_case: 'Invalid value(s) in %{path}: %{values}. Values are case-sensitive: %{hints}'
+  obs.missing_values:
+    label: Missing values in obs columns
+    summary: 'Every observation has a value in each REQUIRED obs column, and in each conditionally REQUIRED
+      obs column whose condition is met (schema.md General Requirements "Missing values").'
+    rollup:
+    - 'A value is missing when it is NaN, None or null, a categorical code of -1, an empty string "" or a string
+      of only whitespace; the extractor counts them per column over every observation'
+    - 'REQUIRED obs columns (required.obs) and present conditionally REQUIRED columns (column_values.conditionally_required_obs):
+      any missing value fails, one error per column with the number of observations and a few of their names'
+    - 'OPTIONAL obs columns (column_values.optional_obs): a missing value is a warning'
+    - 'An ontology ID is validated on every observation that holds it, whether its label is present or not; a
+      missing label is reported on the label column'
+    - 'Where the information is not available, the field''s special value ("unknown", "na") is used, never a
+      missing value'
+    - 'Extracts made before this check: not verified (a warning)'
+    messages:
+      complete: '%{path} has a value on every observation'
+      missing: '%{path} has no value on %{count} of %{total} observations (e.g. %{examples}): every observation
+        MUST have a value in a %{requirement} obs column (use the field''s special value, such as "unknown" or
+        "na", where the field defines one)'
+      missing_optional: '%{path} has no value on %{count} of %{total} observations (e.g. %{examples}); the column
+        is OPTIONAL, but a present column should have a value on every observation'
+      requirement_required: REQUIRED
+      requirement_conditional: conditionally REQUIRED
+      not_extracted: 'Not verified: the extract predates the missing-value check (no per-column counts); re-run
+        the check to verify that every observation has a value'
   uns.required_presence:
     label: Required dataset metadata fields
     summary: Required dataset-level metadata fields in uns/attrs.
@@ -2663,6 +2763,27 @@ checks:
       family_other_spatial: 'other spatial assay rules'
       family_unpaired_atac: 'unpaired scATAC-seq rules'
       family_visium_spot_based: 'Visium spot-based rules'
+  h5ad.column_types:
+    label: Storage type of schema columns
+    formats:
+    - h5ad
+    summary: 'Each schema obs and var column is stored with the type of its Type row (.h5ad, AnnData-Zarr and
+      the global obs and mod[''rna''] / mod[''atac''] var of a .h5mu).'
+    rollup:
+    - 'bool (is_primary_data, feature_is_filtered): numpy bool; a nullable-boolean (pandas "boolean") column fails'
+    - 'categorical with str categories: the ontology ID and label columns and the other categorical fields
+      (column_values.types.categorical_str)'
+    - 'str (strain_or_genetic_background): str, or categorical with str categories'
+    - 'The int columns of the spatial schema (array_row, array_col, in_tissue) are checked under extension.spatial.obs'
+    - 'Declared categories that no observation uses are listed (a warning)'
+    - 'Loom: not checked (no typed storage); extracts made before this check: not verified (a warning)'
+    messages:
+      passed: '%{path} is stored as %{found}'
+      wrong_type: '%{path} MUST be %{expected}, found %{found}'
+      unused_categories: '%{path} declares %{count} categories that no observation uses (e.g. %{examples});
+        remove them (pandas remove_unused_categories)'
+      not_extracted: 'Not verified: the extract predates the storage type check (%{paths}); re-run the check to
+        verify the column types'
   extension.atac:
     label: ATAC schema extension checks
     summary: 'scATAC-seq extension (schema_atac.md): applies when any assay is sc/snATAC-seq (EFO:0920117) or a descendant.'

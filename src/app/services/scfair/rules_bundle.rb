@@ -195,6 +195,7 @@ module Scfair
       end.freeze
       {
         requirement: raw[:requirement].to_s,
+        label_requirement: raw[:label_requirement].to_s,
         schema_reference: raw[:schema_reference].to_s,
         fields: fields
       }.freeze

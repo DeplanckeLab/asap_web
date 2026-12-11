@@ -110,6 +110,7 @@ class ScfairFixFormCrossFieldConstraintsTest < TestBaseWithoutFixtures
     assert_equal Scfair::Rules.multi_value_delimiter, multi['delimiter']
     assert_equal ' || ', multi['delimiter']
     assert multi['requirement'].present?
+    assert_equal 'The label lists the names joined with "||", in the order of the IDs.', multi['label_requirement']
     assert multi['by_group_id']['self_reported_ethnicity'].present?
     assert_equal 'self_reported_ethnicity_ontology_term_id', multi['by_group_id']['self_reported_ethnicity']['obs_field']
     assert multi['by_group_id']['self_reported_ethnicity']['sorted']

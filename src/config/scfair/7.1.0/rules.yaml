@@ -52,6 +52,9 @@ multi_value_delimiter: &multi_value_delimiter " || "
 # ontology ID column (see label_pairs).
 multi_value_fields:
   requirement: 'Values must be unique and sorted lexically, joined with "%{delimiter}".'
+  # Label fields (paired_id): the names follow the order of the IDs, not their own lexical order (schema.md: the
+  # label field lists the names in the same order). Shown by the fix form next to a label field.
+  label_requirement: 'The label lists the names joined with "%{delimiter}", in the order of the IDs.'
   fields:
     cell_type_ontology_term_id:
       layer: obs

@@ -47,6 +47,7 @@ module Scfair
       {
         'delimiter' => Rules.multi_value_delimiter,
         'requirement' => format(cfg[:requirement], delimiter: Rules.multi_value_delimiter.strip),
+        'label_requirement' => format(cfg[:label_requirement], delimiter: Rules.multi_value_delimiter.strip),
         'by_group_id' => by_group_id
       }
     end

@@ -4,6 +4,7 @@
   mv_config = (fix_form_config || {})['multi_value'] || {}
   multi_value_delimiter = mv_config['delimiter'].to_s
   multi_value_requirement = mv_config['requirement'].to_s
+  multi_value_label_requirement = mv_config['label_requirement'].to_s
   obs_field_name = Scfair::Rules.obs_field_name_from_path(group[:term_path])
   field_multi_value = Scfair::Rules.multi_value_field?(obs_field_name)
   field_multi_value_sorted = field_multi_value && Scfair::Rules.multi_value_sorted_field?(obs_field_name)
@@ -803,9 +804,14 @@
           <p class="text-xs text-gray-400">
             Both fields must be coherent: the label should be the human-readable name for the ontology term ID.
             <% if field_multi_value %>
-              Multiple values must use <code><%= multi_value_delimiter.strip %></code> in both fields, in the same order.
+              Multiple values must use <code><%= multi_value_delimiter.strip %></code> in both fields.
               <% if field_multi_value_sorted && multi_value_requirement.present? %>
-                <%= multi_value_requirement %>
+                IDs: <%= multi_value_requirement %>
+              <% end %>
+              <% if multi_value_label_requirement.present? %>
+                <span data-multi-value-label-hint><%= multi_value_label_requirement %></span>
+              <% else %>
+                The label lists the names in the order of the IDs.
               <% end %>
             <% end %>
           </p>

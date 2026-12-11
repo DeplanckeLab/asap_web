@@ -2913,9 +2913,11 @@ def run_input_guard_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(message is not None and "symbolic link" in message, f"guard: a symlink in a .zarr directory is refused ({message!r})")
 
 
-def write_test_anndata(root: Any, string_dataset: Any) -> None:
+def write_test_anndata(root: Any, string_dataset: Any, array_dataset: Any = None) -> None:
     """A small AnnData layout written through h5py or zarr: obs with a categorical and an index, var,
-    CSR X, uns scalars and a string list."""
+    CSR X, uns scalars and a string list. array_dataset(group, key, value) writes a numeric array or scalar
+    (default: group.create_dataset, as h5py and zarr 2 take it)."""
+    put = array_dataset or (lambda group, key, value: group.create_dataset(key, data=value))
     root.attrs["encoding-type"] = "anndata"
     root.attrs["encoding-version"] = "0.1.0"
     obs = root.create_group("obs")
@@ -2924,20 +2926,20 @@ def write_test_anndata(root: Any, string_dataset: Any) -> None:
     assay = obs.create_group("assay_ontology_term_id")
     assay.attrs["encoding-type"] = "categorical"
     string_dataset(assay, "categories", ["EFO:0920126"])
-    assay.create_dataset("codes", data=np.array([0, 0, 0], dtype=np.int8))
+    put(assay, "codes", np.array([0, 0, 0], dtype=np.int8))
     string_dataset(obs, "donor_id", ["d1", "d1", "d2"])
     var = root.create_group("var")
     var.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": ["feature_is_filtered"]})
     string_dataset(var, "_index", ["ENSG00000000001", "ENSG00000000002"])
-    var.create_dataset("feature_is_filtered", data=np.array([False, False]))
+    put(var, "feature_is_filtered", np.array([False, False]))
     x = root.create_group("X")
     x.attrs.update({"encoding-type": "csr_matrix", "shape": [3, 2]})
-    x.create_dataset("data", data=np.array([1, 2, 5], dtype=np.float32))
-    x.create_dataset("indices", data=np.array([0, 1, 1], dtype=np.int32))
-    x.create_dataset("indptr", data=np.array([0, 1, 2, 3], dtype=np.int64))
+    put(x, "data", np.array([1, 2, 5], dtype=np.float32))
+    put(x, "indices", np.array([0, 1, 1], dtype=np.int32))
+    put(x, "indptr", np.array([0, 1, 2, 3], dtype=np.int64))
     uns = root.create_group("uns")
     string_dataset(uns, "title", "A title")
-    uns.create_dataset("ensembl_release", data=np.int64(110))
+    put(uns, "ensembl_release", np.int64(110))
     string_dataset(uns, "batch_condition", ["donor_id"])
 
 
@@ -2953,11 +2955,26 @@ def run_zarr_self_tests(tmp: Path, assert_true: Any) -> None:
     def h5_strings(group: Any, key: str, values: Any) -> None:
         group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
 
+    zarr3 = int(str(zarr.__version__).split(".")[0]) >= 3
+
     def zarr_strings(group: Any, key: str, values: Any) -> None:
-        if isinstance(values, str):
+        if zarr3:  # zarr 3: Group.create_dataset needs a shape and takes no object_codec
+            value = np.array(values, dtype=object)
+            group.create_array(key, shape=value.shape, dtype=str)[...] = value
+        elif isinstance(values, str):
             group.create_dataset(key, data=np.array(values), shape=())
         else:
             group.create_dataset(key, data=np.array(values, dtype=object), dtype=object, object_codec=zarr_codec_vlen())
+
+    def zarr_arrays(group: Any, key: str, values: Any) -> None:
+        value = np.asarray(values)
+        if zarr3:
+            group.create_array(key, shape=value.shape, dtype=value.dtype)[...] = value
+        else:
+            group.create_dataset(key, data=value)
+
+    def zarr_group_v2(path: Path) -> Any:  # the Zarr format 2 layout anndata writes by default
+        return zarr.open_group(str(path), mode="w", zarr_format=2) if zarr3 else zarr.open_group(str(path), mode="w")
 
     def zarr_codec_vlen() -> Any:
         import numcodecs  # noqa: PLC0415
@@ -2968,7 +2985,7 @@ def run_zarr_self_tests(tmp: Path, assert_true: Any) -> None:
     with h5py.File(h5_path, "w") as h:
         write_test_anndata(h, h5_strings)
     zarr_path = tmp / "same.zarr"
-    write_test_anndata(zarr.open_group(str(zarr_path), mode="w"), zarr_strings)
+    write_test_anndata(zarr_group_v2(zarr_path), zarr_strings, zarr_arrays)
     from_h5 = parse_file(h5_path)
     from_zarr = parse_file(zarr_path)
     keep = lambda ex: {k: v for k, v in ex.items() if k not in ("source_url", "extracted_at", "container")}  # noqa: E731
@@ -3001,9 +3018,9 @@ def run_zarr_self_tests(tmp: Path, assert_true: Any) -> None:
                 ".zarr.zip with the store in a sub-folder is not read")
 
     sdata_path = tmp / "sdata.zarr"
-    sdata = zarr.open_group(str(sdata_path), mode="w")
+    sdata = zarr_group_v2(sdata_path)
     sdata.attrs["spatialdata_attrs"] = {"version": "0.2"}
-    write_test_anndata(sdata.create_group("tables/table"), zarr_strings)
+    write_test_anndata(sdata.create_group("tables/table"), zarr_strings, zarr_arrays)
     sdata.create_group("shapes")
     from_sdata = parse_file(sdata_path)
     assert_true(from_sdata["container"]["spatialdata"] and from_sdata["container"]["root_encoding_type"] is None,

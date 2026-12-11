@@ -607,18 +607,23 @@ def run_obs_index_self_tests(tmpdir: Path, fragments: Path, assert_equal: Any) -
 def run_zarr_self_tests(tmpdir: Path, fragments: Path, assert_equal: Any) -> None:
     """obs index of an AnnData-Zarr store, as a .zarr directory and as a .zarr.zip archive (ZIP_STORED)."""
     try:
-        import numcodecs  # noqa: PLC0415
-        import zarr  # noqa: PLC0415
-    except ImportError:
+        zarr = extractor_module().zarr_module()  # site-packages, else $ASAP_ZARR_PATH (asap_run image)
+    except RuntimeError:
         print("Skipping AnnData-Zarr obs index tests (zarr not installed)")
         return
     import zipfile  # noqa: PLC0415
 
     store_dir = tmpdir / "d.zarr"
-    obs = zarr.open_group(str(store_dir), mode="w").create_group("obs")
-    obs.attrs["_index"] = "_index"
     names = ["AAA-1", "CCC-1", "GGG-1"]
-    obs.create_dataset("_index", data=np.array(names, dtype=object), dtype=object, object_codec=numcodecs.VLenUTF8())
+    if int(str(zarr.__version__).split(".")[0]) >= 3:
+        obs = zarr.open_group(str(store_dir), mode="w", zarr_format=2).create_group("obs")
+        obs.create_array("_index", shape=(len(names),), dtype=str)[...] = np.array(names, dtype=object)
+    else:
+        import numcodecs  # noqa: PLC0415
+
+        obs = zarr.open_group(str(store_dir), mode="w").create_group("obs")
+        obs.create_dataset("_index", data=np.array(names, dtype=object), dtype=object, object_codec=numcodecs.VLenUTF8())
+    obs.attrs["_index"] = "_index"
     archive_path = tmpdir / "d.zarr.zip"
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_STORED) as archive:
         for path in sorted(store_dir.rglob("*")):

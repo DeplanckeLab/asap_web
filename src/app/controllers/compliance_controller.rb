@@ -1131,7 +1131,7 @@ class ComplianceController < ApplicationController
           next if value.blank?
           if field_path.start_with?('/attrs/')
             attr_name = field_path.sub(%r{\A/attrs/}, '')
-            ops << { op: 'set_global_attr', attr_name: attr_name, value: value }
+            ops << set_global_attr_op(attr_name, value)
           else
             ops << { op: 'set_value', target: field_hdf5, value: value }
           end
@@ -1874,7 +1874,7 @@ class ComplianceController < ApplicationController
 
       if field_path.start_with?('/attrs/')
         attr_name = field_path.sub(%r{\A/attrs/}, '')
-        ops << { op: 'set_global_attr', attr_name: attr_name, value: value }
+        ops << set_global_attr_op(attr_name, value)
       else
         ops << { op: 'set_value', target: field_hdf5, value: value }
       end
@@ -2408,6 +2408,16 @@ class ComplianceController < ApplicationController
     end
   end
 
+  # The op writing a Loom global attribute (/attrs/<attr_name>). Values are written as str, except a numbered
+  # ensembl_release, written as an int64 scalar like parse.v8.py writes it: schema.md ensembl_release is the release
+  # number "as an int" (only a "YYYY_MM" genebuild date is a str), and the H5AD export copies the attribute's type
+  # to uns, where Scfair::UnsEnsemblValidator checks it.
+  def set_global_attr_op(attr_name, value)
+    op = { op: 'set_global_attr', attr_name: attr_name, value: value }
+    op[:dtype] = 'int' if attr_name.to_s == 'ensembl_release' && Scfair::UnsEnsemblValidator.release_number?(value)
+    op
+  end
+
   # Execute a batch of LOOM operations in a single Docker/Python invocation.
   # All operations share one h5py.File open, one Python startup, and one Docker exec.
   #
@@ -2418,6 +2428,7 @@ class ComplianceController < ApplicationController
   #   { op: 'resolve_paired', source: 'col_attrs/X', target: 'col_attrs/Y', map: { ... } }
   #   { op: 'set_value', target: 'col_attrs/sex', value: 'female' }
   #   { op: 'set_global_attr', attr_name: 'title', value: 'My Dataset' }
+  #   { op: 'set_global_attr', attr_name: 'ensembl_release', value: '115', dtype: 'int' }  (see set_global_attr_op)
   #
   # Returns a hash with results per operation index: { 0 => { "status" => "ok" }, ... }
   # On total failure returns nil.
@@ -2514,11 +2525,17 @@ class ComplianceController < ApplicationController
                   elif kind == 'set_global_attr':
                       attr_name = op['attr_name']
                       value = op['value']
+                      as_int = op.get('dtype') == 'int'
+                      if as_int:
+                          value = np.int64(int(value))
                       f.attrs[attr_name] = value
                       attrs_path = 'attrs/' + attr_name
                       if attrs_path in f:
                           del f[attrs_path]
-                      f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
+                      if as_int:
+                          f.create_dataset(attrs_path, data=value)
+                      else:
+                          f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
                       results[key] = {'status': 'ok'}
 
                   elif kind == 'read_categories':
@@ -2676,11 +2693,17 @@ class ComplianceController < ApplicationController
                           elif kind == 'set_global_attr':
                               attr_name = op['attr_name']
                               value = op['value']
+                              as_int = op.get('dtype') == 'int'
+                              if as_int:
+                                  value = np.int64(int(value))
                               f.attrs[attr_name] = value
                               attrs_path = 'attrs/' + attr_name
                               if attrs_path in f:
                                   del f[attrs_path]
-                              f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
+                              if as_int:
+                                  f.create_dataset(attrs_path, data=value)
+                              else:
+                                  f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
                               file_results[key] = {'status': 'ok'}
 
                           else:

@@ -2612,6 +2612,24 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
             assert_true(raw["var"]["index_matches_var"] and raw["var"]["column_names"] == ["feature_is_filtered"], "raw.var described")
             assert_true(not raw["x_present"], "raw without X")
             assert_true(describe_raw(h, ["G1", "G3"])["var"]["index_matches_var"] is False, "raw index mismatch detected")
+        # uns scalars keep their stored type ("integer" / "string"), which the validator checks for ensembl_release
+        # (schema.md: a release number "as an int", a genebuild date "as a str"). ASAP's parse writes Loom
+        # /attrs/ensembl_release as an int64 scalar and older fixes wrote a length-1 str dataset.
+        typed_loom = Path(tmp) / "typed.loom"
+        with h5py.File(typed_loom, "w") as h:
+            h.create_dataset("matrix", data=np.zeros((2, 3), dtype=np.float32))
+            h.create_dataset("attrs/ensembl_release", data=np.int64(115))
+            h.create_dataset("attrs/ensembl_assembly", data=np.array(["GRCh38.p14"], dtype=object), dtype=h5py.string_dtype())
+        loom_uns = parse_file(typed_loom)["uns"]
+        assert_true(loom_uns["ensembl_release"] == {"type": "integer", "value": 115}, f"Loom int attr typed: {loom_uns}")
+        assert_true(loom_uns["ensembl_assembly"] == {"type": "string", "value": "GRCh38.p14"}, "Loom str attr typed")
+        typed_h5ad = Path(tmp) / "typed.h5ad"
+        with h5py.File(typed_h5ad, "w") as h:
+            h.create_dataset("uns/ensembl_release", data="115", dtype=h5py.string_dtype())
+            h.create_dataset("uns/genebuild", data="2023_03", dtype=h5py.string_dtype())
+        h5ad_uns = parse_file(typed_h5ad)["uns"]
+        assert_true(h5ad_uns["ensembl_release"] == {"type": "string", "value": "115"}, "a str release stays a str")
+        assert_true(h5ad_uns["genebuild"]["type"] == "string", "a genebuild date is a str")
         spatial_path = Path(tmp) / "spatial.h5ad"
         with h5py.File(spatial_path, "w") as h:
             sp = h.create_group("uns/spatial")

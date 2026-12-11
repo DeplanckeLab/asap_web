@@ -75,6 +75,26 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal %w[donor_id assay assay_ontology_term_id], field_values['metadata/obs/columns']
   end
 
+  # Validators read values as strings; the stored type tells an int 115 from a str "115" (UnsEnsemblValidator).
+  test 'passes the stored type of uns scalars through' do
+    extract = {
+      'uns' => {
+        'ensembl_release' => { 'type' => 'integer', 'value' => 115 },
+        'title' => { 'type' => 'string', 'value' => 'A title' },
+        'untyped' => { 'value' => 'x' }
+      }
+    }
+
+    h5ad = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+    assert_equal ['115'], h5ad['uns/ensembl_release']
+    assert_equal ['integer'], h5ad['uns/ensembl_release#type']
+    assert_equal ['string'], h5ad['uns/title#type']
+    refute h5ad.key?('uns/untyped#type')
+
+    loom = Scfair::FieldValuesFromExtract.call(extract, format: 'loom')
+    assert_equal ['integer'], loom['/attrs/ensembl_release#type']
+  end
+
   test 'does not cap ontology label pairs' do
     pairs = (1..300).map { |i| { 'id' => format('CL:%07d', i), 'label' => "type #{i}", 'n_cells' => 1 } }
     extract = {

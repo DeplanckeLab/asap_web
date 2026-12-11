@@ -122,6 +122,8 @@ module Scfair
       end
     end
 
+    # Scalar uns values, and their stored type ("integer", "string", "boolean") as "<path>#type": validators
+    # read values as strings, so the type tells an int 115 from a str "115" (UnsEnsemblValidator).
     def merge_uns!(out)
       (@extract['uns'] || {}).each do |key, entry|
         next unless entry.is_a?(Hash)
@@ -131,6 +133,7 @@ module Scfair
 
         path = field_path(:uns, key)
         out[path] = [value.to_s]
+        out["#{path}#type"] = [entry['type'].to_s] if entry['type'].present?
       end
     end
 

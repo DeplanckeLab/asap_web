@@ -273,6 +273,7 @@ presence_field_metadata:
       extra_checks:
       - Must be a positive integer Ensembl release number (ftp.ensembl.org, or the Ensembl Plants / Metazoa division)
       - 'Or a genebuild date "YYYY_MM" (e.g. "2023_03") for a species only on the new Ensembl platform'
+      - 'Stored as an int for a release number and as a str for a genebuild date (a str "115" fails)'
     ensembl_database:
       summary: Optional Ensembl database source used for gene annotation (Ensembl, EnsemblMetazoa, EnsemblPlants, or EnsemblCOVID-19); no longer required by scFAIR.
       extra_checks:

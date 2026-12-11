@@ -1120,6 +1120,8 @@ semantic_rules:
     any_roots: [CL:0000000]
     include_roots: false
     allowed_special_values: [na, unknown]
+    # Special values stand alone: "unknown" or "na" is the whole value, never a term of a pooled value.
+    standalone_terms: [na, unknown]
     sorted_multi: true
     organism_overrides:
       # Viridiplantae: no CL fallback; descendant of PO:0009002 (plant cell).
@@ -1172,6 +1174,7 @@ semantic_rules:
       - WBls:0000002
       - XAO:1000000
     allowed_special_values: [na, unknown]
+    standalone_terms: [na, unknown]
     sorted_multi: true
     organism_overrides:
       # Homo sapiens: descendants of HsapDv:0000000 (life cycle stage).
@@ -1230,6 +1233,8 @@ semantic_rules:
       - WBbt:0007850
       - WBbt:0008595
       - ZFA:0001093
+    # The special values of tissue ("unknown" for a primary cell culture, "na") stand alone.
+    standalone_terms: [na, unknown]
     sorted_multi: true
     organism_overrides:
       # Viridiplantae: descendant of PO:0025131 (plant anatomical entity), excluding plant cells
@@ -1263,10 +1268,13 @@ semantic_rules:
     include_roots: false
     sorted_multi: true
     allowed_special_values: [na, unknown]
+    standalone_terms: [na, unknown]
   # Allowed terms (allowed_exact) and special values come from ontology_fields.sex_ontology_term_id
-  # (valid_terms, special_values). Pooled sexes: ascending lexical order, no duplicates.
+  # (valid_terms, special_values). Pooled sexes, for every organism: sex terms only, in ascending lexical
+  # order, no duplicates; "unknown" and "na" stand alone.
   sex_ontology_term_id:
     sorted_multi: true
+    standalone_terms: [na, unknown]
 
 # Maps each *_ontology_term_id column to its human-readable label column.
 # ID/label consistency is validated under obs.label_pairs (and uns for organism).
@@ -2514,6 +2522,11 @@ checks:
     - Banned terms and forbidden branches
     - Allowed exact terms and special placeholder values
     - Multi-value ordering for ethnicity (sorted " || " lists)
+    - 'Terms that stand alone (semantic_rules.<field>.standalone_terms): disease PATO:0000461, and the special values
+      "unknown" and "na" of tissue, cell type, development stage, sex and ethnicity, are the whole value, never a
+      term of a pooled value'
+    - 'Sex: pooled sexes are allowed for every organism (sex terms only, ascending order, no duplicates), within
+      the terms allowed for the organism (C. elegans: PATO:0000384, PATO:0001340)'
     - Label must match ontology ID for special placeholder pairs
     - organism_ontology_term_id must be in the ASAP organisms table; the organism label must be the
       NCBITaxon name (NCBI scientific name from ASAP's NCBI taxonomy, else the organisms table name)
@@ -2568,6 +2581,7 @@ checks:
     - Detects perturbation datasets from uns/genetic_perturbations or obs genetic_perturbation_id
     - Requires genetic_perturbation_strategy when genetic_perturbation_id is present
     - Validates perturbation extension structure per schema_perturb.md
+    - 'genetic_perturbation_id "na" is the whole value, never combined with identifiers'
     - Any organism allowed by the core organism_ontology_term_id rule (no perturb-specific list)
     - 'Strategy "control" exactly when needed: a control strategy references only role "control"
       perturbations, and an observation whose perturbations all have role "control" has strategy "control"'

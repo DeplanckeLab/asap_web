@@ -297,8 +297,9 @@ module Scfair
       end
     end
 
-    # Terms valid only as the whole value (semantic_rules.<field>.standalone_terms, e.g. disease
-    # PATO:0000461 normal): one message per value that combines such a term with others.
+    # Terms valid only as the whole value (semantic_rules.<field>.standalone_terms: disease PATO:0000461 normal,
+    # and the special values "unknown" and "na" of tissue, cell type, development stage, sex and ethnicity): one
+    # message per value that combines such a term with others.
     def standalone_term_failures(raw_values, standalone_terms)
       standalone = Array(standalone_terms).map(&:to_s)
       return [] if standalone.empty?

@@ -448,6 +448,33 @@ class ScfairOntologySemanticsValidatorTest < TestBaseWithoutFixtures
     assert_includes ordering[:message], 'duplicate term PATO:0000383'
   end
 
+  # Special values stand alone (schema clarification, release review B7): "unknown" and "na" are the whole value.
+  test 'special values are never a term of a pooled value' do
+    result = semantic_result({
+                               'obs/sex_ontology_term_id' => ['PATO:0000383 || unknown', 'na || PATO:0000384'],
+                               'obs/cell_type_ontology_term_id' => ['CL:0000540 || unknown'],
+                               'obs/development_stage_ontology_term_id' => ['na || unknown'],
+                               'obs/self_reported_ethnicity_ontology_term_id' => ['HANCESTRO:0005 || unknown'],
+                               'obs/tissue_type' => ['tissue'],
+                               'obs/tissue_ontology_term_id' => ['UBERON:0002048 || unknown']
+                             }, edges: [%w[CL:0000540 CL:0000000], %w[UBERON:0002048 UBERON:0001062], %w[HANCESTRO:0005 HANCESTRO:0601]])
+    %w[sex_ontology_term_id cell_type_ontology_term_id development_stage_ontology_term_id
+       self_reported_ethnicity_ontology_term_id tissue_ontology_term_id].each do |field|
+      assert(field_errors(result, field).any? { |message| message.include?('must be the only term of the value') },
+             "#{field}: #{field_errors(result, field).inspect}")
+    end
+    assert_includes field_errors(result, 'sex_ontology_term_id').join,
+                    'unknown must be the only term of the value, not combined with other terms ("PATO:0000383 || unknown")'
+  end
+
+  test 'pooled sexes of allowed terms pass for any organism; plants pool their PATO terms' do
+    %w[NCBITaxon:9606 NCBITaxon:6239 NCBITaxon:3702].each do |organism|
+      result = semantic_result({ 'uns/organism_ontology_term_id' => [organism],
+                                 'obs/sex_ontology_term_id' => ['PATO:0000384 || PATO:0001340', 'PATO:0000383 || PATO:0000384'] })
+      assert_empty field_errors(result, 'sex_ontology_term_id'), organism
+    end
+  end
+
   # G3: "the most accurate descendant of X" excludes X itself (schema.md "Descendants and
   # cross-referenced terms": X itself is included only where the text says so).
   test 'validation roots are not valid values themselves' do

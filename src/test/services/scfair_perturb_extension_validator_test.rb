@@ -36,6 +36,16 @@ class ScfairPerturbExtensionValidatorTest < TestBaseWithoutFixtures
     assert_empty messages(result, 'extension.perturb.strategy')
   end
 
+  test '"na" stands alone: never combined with identifiers' do
+    values = perturb_field_values(format: 'h5ad').merge(
+      'obs/genetic_perturbation_id' => ['guide_a || na', 'guide_a'],
+      'obs/genetic_perturbation_strategy' => ['CRISPR knockout screen']
+    )
+
+    assert_includes messages(validate(values), 'extension.perturb.obs.id'),
+                    '"na" must be the whole genetic_perturbation_id value, not combined with identifiers ("guide_a || na")'
+  end
+
   test 'rejects na for every cell' do
     values = perturb_field_values(format: 'h5ad').merge(
       'obs/genetic_perturbation_id' => ['na'],

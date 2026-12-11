@@ -210,6 +210,18 @@ class ScfairOrganismSpecificConstraintEvaluatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', sex[:status]
   end
 
+  test 'celegans: pooled sexes of its allowed terms pass; other PATO terms in a pool fail' do
+    run = lambda do |values|
+      Scfair::OrganismSpecificConstraintEvaluator.new(
+        field_values: { 'uns/organism_ontology_term_id' => ['NCBITaxon:6239'], 'obs/sex_ontology_term_id' => values },
+        format: 'h5ad'
+      ).call[:valid_checks].find { |check| check[:field] == "#{CHECK}.sex" }
+    end
+
+    assert_equal 'passed', run.call(['PATO:0000384 || PATO:0001340', 'unknown'])[:status]
+    assert_equal 'failed', run.call(['PATO:0000383 || PATO:0000384'])[:status]
+  end
+
   def ethnicity_check(field_values)
     result = Scfair::OrganismSpecificConstraintEvaluator.new(
       field_values: { 'uns/organism_ontology_term_id' => ['NCBITaxon:9606'] }.merge(field_values),

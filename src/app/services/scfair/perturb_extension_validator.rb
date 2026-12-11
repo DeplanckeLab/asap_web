@@ -138,6 +138,14 @@ module Scfair
           errors << { field: 'extension.perturb.obs.id', message: 'genetic_perturbation_id value must not be empty' }
           next
         end
+        # "na" is the whole value, never one of several identifiers.
+        if ids.include?(NA_VALUE)
+          errors << {
+            field: 'extension.perturb.obs.id',
+            message: %("na" must be the whole genetic_perturbation_id value, not combined with identifiers ("#{value}"))
+          }
+          ids -= [NA_VALUE]
+        end
 
         if ids.uniq.length != ids.length
           errors << {

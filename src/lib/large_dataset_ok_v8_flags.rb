@@ -4,11 +4,16 @@
 # Basic.large_dataset_min_cells (ENV ASAP_LARGE_DATASET_MIN_CELLS).
 #
 # Step.attrs_json / StdMethod.obj_attrs_json key: Basic::LARGE_DATASET_OK_ATTR
+#
+# Tested at 1,074,610 cells (synthetic, asap_run 8.11): t_test_approx 85 min and 4 GB (55 min of it builds the
+# gene-chunked copy, once per loom); Seurat UMAP (umap.v8.R) 30 min and 11 GB on a 50-dimension embedding.
 module LargeDatasetOkV8Flags
   VERSION_ID = 8
   STEP_NAMES = %w[cell_filtering import_metadata].freeze
   STD_METHOD_SPECS = [
-    { step_name: 'de', method_name: 't_test_approx' }
+    { step_name: 'de', method_name: 't_test_approx' },
+    # umap.v8.R from asap_run 8.11 on (before, its unused FindNeighbors call failed above about 500k cells)
+    { step_name: 'umap', method_name: 'seurat' }
   ].freeze
 
   class << self

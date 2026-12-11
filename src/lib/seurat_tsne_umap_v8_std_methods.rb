@@ -75,14 +75,14 @@ module SeuratTsneUmapV8StdMethods
       name: "seurat",
       short_label: "RunUMAP",
       label: "UMAP [Seurat]",
-      description: "UMAP embedding with Seurat v5 FindNeighbors and RunUMAP on PCA cell embeddings.",
+      description: "UMAP embedding with Seurat v5 RunUMAP (uwot) on PCA cell embeddings.",
       link: '[<a href="https://satijalab.org/seurat/reference/runumap">Reference</a>]',
       program: "Rscript --vanilla umap.v8.R",
       output_meta: "/col_attrs/_umap_\#{run_num}_\#{std_method_name}_\#{n_components}D",
       attrs: NBER_PCS_ATTR.merge(N_COMPONENTS_ATTR).merge(SEED_USE_ATTR).merge(
         "n_neighbors" => {
           "label" => "Number of neighbors",
-          "description" => "Number of neighbors for the kNN graph (FindNeighbors).",
+          "description" => "Number of neighbors for the kNN graph (RunUMAP n.neighbors).",
           "widget" => "textfield",
           "type" => "int",
           "default" => "30",
@@ -90,7 +90,7 @@ module SeuratTsneUmapV8StdMethods
         },
         "metric" => {
           "label" => "Distance metric",
-          "description" => "Distance metric for FindNeighbors.",
+          "description" => "Distance metric for the kNN graph (RunUMAP metric).",
           "widget" => "select",
           "default" => "cosine",
           "list" => [

@@ -7615,7 +7615,7 @@ module Basic
       n = large_dataset_min_cells
       "ASAP cannot currently support full analysis of datasets with #{n} or more cells " \
         "(selected input has #{nber_cols.to_i} cells), except visualization and scalable methods " \
-        "such as Approximate t-test. Please upload a dataset with fewer cells, or reduce the " \
+        "such as UMAP [Seurat] and Approximate t-test. Please upload a dataset with fewer cells, or reduce the " \
         "number of cells with a proper selection at the cell filtering step."
     end
 
@@ -7628,7 +7628,7 @@ module Basic
       n = large_dataset_min_cells
       "ASAP cannot currently support full analysis of datasets with #{n} or more cells " \
         "(the current uploaded dataset has #{nber_cols.to_i} cells), except visualization and " \
-        "scalable methods such as Approximate t-test. Please upload a dataset with fewer cells, " \
+        "scalable methods such as UMAP [Seurat] and Approximate t-test. Please upload a dataset with fewer cells, " \
         "or reduce the number of cells with a proper selection at the cell filtering step."
     end
 

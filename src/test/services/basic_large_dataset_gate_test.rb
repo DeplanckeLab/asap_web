@@ -91,6 +91,14 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     assert_match(/selected input/i, msg)
     assert_match(/cell filtering/i, msg)
     assert_match(/Approximate t-test/i, msg)
+    assert_match(/UMAP \[Seurat\]/, msg)
+  end
+
+  test 'Seurat UMAP and t_test_approx are the methods flagged large_dataset_ok' do
+    assert_equal [
+      { step_name: 'de', method_name: 't_test_approx' },
+      { step_name: 'umap', method_name: 'seurat' }
+    ], LargeDatasetOkV8Flags::STD_METHOD_SPECS
   end
 
   test 'large_dataset_analysis_notice refers to current uploaded dataset' do

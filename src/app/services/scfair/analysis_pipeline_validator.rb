@@ -28,11 +28,11 @@ module Scfair
     ISSUE_LIMIT = 10
     # Paths listed per RECOMMENDED-field warning before "and N more".
     PATH_EXAMPLES = 3
-    # A Python-style accessor of an AnnData (or MuData) object: an optional object name ("adata."), an optional
-    # mod['rna']. prefix and raw. , a slot, then ['key'] subscripts, e.g. X, obs['leiden'], obsm['X_pca'],
-    # uns['neighbors']['params'], raw.X, mod['atac'].obsm['X_lsi'].
+    # A Python-style accessor of an AnnData (or MuData) object, without an object name (as the schema examples:
+    # "adata.obsm['X_pca']" gets the warning): an optional mod['rna']. prefix and raw. , a slot, then ['key']
+    # subscripts, e.g. X, obs['leiden'], obsm['X_pca'], uns['neighbors']['params'], raw.X, mod['atac'].obsm['X_lsi'].
     ACCESSOR_KEY = %q{\[(?:'[^']*'|"[^"]*")\]}
-    PYTHON_ACCESSOR = /\A(?:[A-Za-z_]\w*\.)?(?:mod#{ACCESSOR_KEY}\.)?(?:raw\.)?(?:X|obs|var|obsm|obsp|varm|varp|uns|layers|obs_names|var_names)(?:#{ACCESSOR_KEY})*\z/
+    PYTHON_ACCESSOR = /\A(?:mod#{ACCESSOR_KEY}\.)?(?:raw\.)?(?:X|obs|var|obsm|obsp|varm|varp|uns|layers|obs_names|var_names)(?:#{ACCESSOR_KEY})*\z/
     # https://semver.org/ (2.0.0), the suggested regular expression.
     SEMVER = /\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?\z/
     BOM = "﻿"

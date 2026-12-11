@@ -883,6 +883,8 @@ def summarize_matrices(data: Any, obs_series: dict[str, list[str | None]], obs_g
 # (a path used as X or raw.X is not a layer). Without a mapping, the Loom convention (anndata.read_loom and the
 # mapping defaults): /matrix -> X, /layers/<name> -> layers[name], no raw.X.
 LOOM_MAPPING_KEY = "anndata_mapping"
+# Layer names taken as raw.X when the Loom file has no anndata_mapping (AnndataMappingBuilder::RAW_LAYER_NAMES).
+LOOM_RAW_LAYER_NAMES = ("raw_X", "raw.X", "raw")
 LOOM_DEFAULT_X = "/matrix"
 
 
@@ -913,8 +915,11 @@ def loom_matrix_roles(f: h5py.File, mapping: dict[str, Any] | None) -> tuple[str
         declared = mapping.get("layers") if isinstance(mapping.get("layers"), dict) else {}
         layers = {str(name): path for name, value in declared.items() if (path := absolute(value))}
     else:
-        x_path, raw_path = LOOM_DEFAULT_X, None
+        x_path = LOOM_DEFAULT_X
         layers = {key: f"/layers/{key}" for key in sorted(f["layers"].keys())} if "layers" in f and is_group(f["layers"]) else {}
+        # Same inference as ASAP's export (AnndataMappingBuilder::RAW_LAYER_NAMES): a layer named raw_X, raw.X or
+        # raw is raw.X; otherwise /matrix is the only (raw) matrix.
+        raw_path = next((layers[name] for name in LOOM_RAW_LAYER_NAMES if name in layers), None)
     return x_path, raw_path, {name: path for name, path in layers.items() if path not in (x_path, raw_path)}
 
 
@@ -2330,6 +2335,17 @@ def run_loom_matrix_self_tests(tmp: Path, assert_true: Any, counts: np.ndarray, 
     assert_true(matrices["X"]["loom_path"] == "/matrix" and not matrices["X"]["raw_counts"], "relative x_path")
     assert_true(matrices["raw/X"]["readable"] is False and "not found" in matrices["raw/X"]["error"], "missing raw_x_path dataset")
     assert_true("layers/X" not in matrices, "a mapping without layers maps none")
+
+    # Without a mapping, a layer named raw_X, raw.X or raw is raw.X (AnndataMappingBuilder::RAW_LAYER_NAMES).
+    named = write_loom("named_raw.loom", (2, 3))
+    with h5py.File(named, "a") as h:
+        h.create_dataset("layers/raw", data=counts.T, chunks=(2, 3))
+        h["matrix"][...] = np.log1p(np.abs(counts.T))
+    matrices = parse_file(named)["matrices"]
+    assert_true(sorted(matrices) == ["X", "layers/X", "layers/spliced", "raw/X"], f"named raw layer roles: {sorted(matrices)}")
+    assert_true(matrices["raw/X"]["loom_path"] == "/layers/raw" and matrices["raw/X"]["raw_counts"]
+                and matrices["raw/X"]["n_duplicate_rows"] == 2, "a layer named raw is raw.X, with the counts rules")
+    assert_true(matrices["X"]["loom_path"] == "/matrix" and not matrices["X"]["raw_counts"], "/matrix is X when a raw layer exists")
 
 
 def run_segmentation_self_tests(tmp: Path, assert_true: Any) -> None:

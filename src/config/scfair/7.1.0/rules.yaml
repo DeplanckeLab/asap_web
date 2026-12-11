@@ -2428,14 +2428,17 @@ checks:
     - /matrix dataset exists with valid genes x cells shape
     - Matrix dimensions (n_cells, n_genes) are reported
     - 'AnnData role of each Loom matrix as ASAP''s H5AD export applies it: /attrs/anndata_mapping x_path is X,
-      raw_x_path raw.X, layers layers[name]; without a mapping /matrix is X and /layers/<name> layers[name], with no raw.X'
+      raw_x_path raw.X, layers layers[name]; without a mapping /matrix is X, a layer named raw_X, raw.X or raw is raw.X
+      (as the export infers it), and /layers/<name> layers[name]'
     - 'The h5ad.matrix_encoding rules apply: layers and raw.X have the shape of X; the raw matrix (raw.X, or X
       without raw.X) follows the raw counts rules of the assay rows'
-    - 'Skipped: the CSR / implicit-zero rule (Loom stores every matrix dense, genes x cells; the H5AD export writes CSR)'
+    - 'Skipped: the CSR / implicit-zero rule (Loom stores every matrix dense, genes x cells; the H5AD export writes CSR)
+      and the float32 storage rule of raw counts (the H5AD export stores them as float32); the values are checked'
     - 'The raw matrix is read in chunk-aligned tiles of genes x cells (bounded memory); the other matrices are not read'
     messages:
       content_not_verified: 'Not verified: the extract holds no matrix content summary for this Loom file (extracted before Loom matrices were read, or unreadable); re-run the check to verify X, raw.X and layers'
       csr_skipped: '%{matrix}: the CSR / implicit-zero rule does not apply to Loom, which stores every matrix dense (genes x cells); the H5AD export writes CSR'
+      raw_dtype_skipped: '%{matrix}: the numpy.float32 storage rule is not applied to Loom (found %{dtype}); ASAP''s H5AD export stores the raw counts as float32'
   loom.mapping_manifest:
     label: anndata_mapping manifest checks
     formats:
@@ -2572,6 +2575,7 @@ checks:
       visium_in_tissue_not_verified: 'Not verified: obs[''in_tissue''] is not available, so the in_tissue rules of %{matrix} (raw counts) were not checked'
       raw_passed: '%{matrix} holds raw counts (%{family}): %{rules}'
       rule_values: 'non-zero values are positive integers stored as float32'
+      rule_values_loom: 'non-zero values are positive integers (Loom: storage dtype not checked)'
       rule_nonzero: 'each cell has a non-zero value'
       rule_unique: 'no two identical cells'
       rule_visium_single: 'unfiltered matrix row count, in_tissue rules'

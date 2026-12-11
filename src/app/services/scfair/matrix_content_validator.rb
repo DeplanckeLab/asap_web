@@ -189,7 +189,13 @@ module Scfair
         failures += 1
       end
       dtype = summary['dtype'].to_s
-      if dtype != 'float32'
+      # Loom: values only; ASAP's H5AD export stores the raw counts as float32 whatever the Loom dtype.
+      if loom?
+        return failures if dtype == 'float32'
+
+        record(name, 'skipped', Rules.check_message(LOOM_CHECK_ID, 'raw_dtype_skipped', format: 'loom', matrix: matrix,
+                                                                                       dtype: dtype.presence || 'unknown'))
+      elsif dtype != 'float32'
         record(name, 'failed', message('raw_dtype', matrix: matrix, dtype: dtype.presence || 'unknown'))
         failures += 1
       end
@@ -269,7 +275,7 @@ module Scfair
     end
 
     def rules_label(family)
-      parts = [message('rule_values')]
+      parts = [message(loom? ? 'rule_values_loom' : 'rule_values')]
       if family == :visium_spot_based
         parts << message(SpatialAssayHelper.spatial_is_single?(@field_values, fields_format) ? 'rule_visium_single' : 'rule_nonzero')
       else

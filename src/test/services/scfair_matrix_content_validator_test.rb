@@ -235,7 +235,8 @@ class ScfairMatrixContentValidatorTest < TestBaseWithoutFixtures
                   "layers['data'] (Loom /layers/data): the CSR / implicit-zero rule does not apply to Loom, which stores " \
                   'every matrix dense (genes x cells); the H5AD export writes CSR'], skipped
     assert_includes messages(result, :valid_checks), 'X (Loom /matrix) holds raw counts (scRNA-seq rules): non-zero values are ' \
-                                                     'positive integers stored as float32; each cell has a non-zero value; no two identical cells'
+                                                     'positive integers (Loom: storage dtype not checked); each cell has a non-zero value; ' \
+                                                     'no two identical cells'
   end
 
   test 'Loom: the raw rules apply to raw.X from anndata_mapping, or to X, with the assay rows read from col_attrs' do
@@ -244,12 +245,14 @@ class ScfairMatrixContentValidatorTest < TestBaseWithoutFixtures
       'raw/X' => loom_matrix(raw_counts('dtype' => 'float64', 'n_duplicate_rows' => 1, 'duplicate_examples' => [%w[c1 c2]]), '/matrix'),
       'layers/spliced' => loom_matrix(normalized('shape' => [10, 3]), '/layers/spliced')
     )
-    assert_equal ['raw.X (Loom /matrix) (raw counts): values MUST be stored as numpy.float32; found float64',
-                  'raw.X (Loom /matrix) (raw counts): any two cells MUST NOT contain identical values for all their features; ' \
+    assert_equal ['raw.X (Loom /matrix) (raw counts): any two cells MUST NOT contain identical values for all their features; ' \
                   '1 cells repeat another one (e.g. c1 = c2)',
                   "layers['spliced'] (Loom /layers/spliced) has shape 10 x 3 and X 10 x 4: all matrix layers MUST have the same shape"].sort,
                  messages(result).sort
     assert(result[:errors].all? { |entry| entry[:check_id] == 'loom.matrix_encoding' })
+    # Maintainer decision (2026-12-11): Loom raw counts are checked on their values only; the export stores float32.
+    assert_includes messages(result, :valid_checks), "raw.X (Loom /matrix): the numpy.float32 storage rule is not applied to Loom " \
+                                                     "(found float64); ASAP's H5AD export stores the raw counts as float32"
 
     normalized_x = loom_matrix(raw_counts('n_non_integer' => 5, 'non_integer_examples' => [0.5]), '/matrix')
     assert_equal ['X (Loom /matrix) (raw counts): all non-zero values MUST be positive integers; found 5 not integers (e.g. 0.5)'],

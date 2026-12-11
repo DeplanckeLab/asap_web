@@ -690,7 +690,7 @@ constants:
     ensembl_subdomains: [vertebrates, metazoa, plants, viruses]
     requirement: 'NCBITaxon terms for any Ensembl species (Metazoa, Viridiplantae), or Ensembl COVID-19 (NCBITaxon:2697049); spike-ins use NCBITaxon:32630'
   feature_reference_taxa:
-    NCBITaxon:6293: Caenorhabditis elegans
+    NCBITaxon:6239: Caenorhabditis elegans
     NCBITaxon:9483: Callithrix jacchus
     NCBITaxon:7955: Danio rerio
     NCBITaxon:7227: Drosophila melanogaster

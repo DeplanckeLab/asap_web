@@ -156,12 +156,27 @@ _ZARR: Any = None
 
 
 def zarr_module() -> Any:
+    """The zarr package. The asap_run image (v8.11 and later) installs zarr-python 3 outside site-packages, in
+    $ASAP_ZARR_PATH (default /opt/zarr3), because anndata 0.11 fails to import when zarr 3 is importable."""
     global _ZARR
     if _ZARR is None:
         try:
             import zarr  # noqa: PLC0415 - optional, only for AnnData-Zarr stores
-        except ImportError as exc:
-            raise RuntimeError("Reading an AnnData-Zarr store needs the zarr Python package, which is not installed") from exc
+        except ImportError:
+            import os  # noqa: PLC0415
+
+            extra = os.environ.get("ASAP_ZARR_PATH", "/opt/zarr3")
+            if not extra or not os.path.isdir(extra) or extra in sys.path:
+                raise RuntimeError(
+                    "Reading an AnnData-Zarr store needs the zarr Python package, which is not installed"
+                ) from None
+            sys.path.insert(0, extra)
+            try:
+                import zarr  # noqa: PLC0415
+            except ImportError as exc:
+                raise RuntimeError(
+                    f"Reading an AnnData-Zarr store needs the zarr Python package (not found in {extra})"
+                ) from exc
         _ZARR = zarr
     return _ZARR
 

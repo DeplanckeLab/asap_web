@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
 
 class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
@@ -74,10 +75,16 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
         spike_in_feature_name_for_index(index)
       when 'gene'
         normalized_index = normalize_ensembl_id(index)
-        return normalized_index unless remote_available?
+        # As EnsemblReferenceLookup: read release tables without a name give the index; then the gene's name; a
+        # gene in the release's tables (annotations) without one, the index; a gene in no gene table has no name to
+        # compare with (nil, not verified).
+        return normalized_index if respond_to?(:release_tables_read?) &&
+                                   release_tables_read?(feature_reference: feature_reference, ensembl_id: normalized_index,
+                                                        release: release)
+        gene = remote_available? ? gene_for_reference_and_index(feature_reference, index) : nil
+        return gene.name.presence || normalized_index if gene
 
-        gene = gene_for_reference_and_index(feature_reference, index)
-        gene&.name.presence || normalized_index
+        (annotations || {}).key?([feature_reference, normalized_index, release]) ? normalized_index : nil
       end
     end
 
@@ -268,6 +275,72 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
                                          .find { |entry| entry[:field] == 'var.cross_field.index.release' }
     assert_equal 'warning', check[:status]
     assert_match(/ASAP reference gene database unavailable/, check[:message])
+  end
+
+  # scFAIR accepts any Ensembl species: a gene ASAP holds in no gene table (a species it does not hold, or no gene
+  # database) has no reference name, so its feature_name is not verified (a warning), never required to be the index.
+  test 'feature_name of genes ASAP does not hold is not verified, not an error' do
+    field_values = {
+      'uns/organism_ontology_term_id' => ['NCBITaxon:7159'],
+      'uns/ensembl_release' => ['114'],
+      'var/feature_biotype#series' => %w[gene gene spike-in],
+      'var/feature_reference#series' => ['NCBITaxon:7159', 'NCBITaxon:7159', 'NCBITaxon:32630'],
+      'var/feature_name#series' => ['VGSC', 'AAEL000001', 'ERCC-00003 (spike-in control)'],
+      'var/_index#series' => %w[AAEL023266 AAEL000001 ERCC-00003]
+    }
+    [true, false].each do |remote|
+      lookup = LookupStub.new(remote_available: remote, remote_organism: nil, gene_statuses: {}, genes_by_reference_index: {})
+      result = Scfair::VarCrossFieldValidator.new(field_values: field_values, format: 'h5ad', lookup: lookup).call
+
+      check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_name.index' }
+      assert_equal 'warning', check[:status], "remote #{remote}: #{check.inspect}"
+      assert_match(/\(1 features checked\); 2 gene names not verified \(genes not in ASAP's reference genes for NCBITaxon:7159\)/,
+                   check[:message])
+      refute result[:errors].any? { |entry| entry[:field] == 'var.cross_field.feature_name.index' }, "remote #{remote}"
+    end
+  end
+
+  test 'a wrong spike-in feature_name still fails when the gene names are not verified' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene spike-in],
+        'var/feature_reference#series' => ['NCBITaxon:7159', 'NCBITaxon:32630'],
+        'var/feature_name#series' => %w[VGSC ERCC-00003],
+        'var/_index#series' => %w[AAEL023266 ERCC-00003]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    error = result[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_name.index' }
+    assert_match(/ERCC-00003: feature_name must be "ERCC-00003 \(spike-in control\)"/, error[:message])
+  end
+
+  # Without the NCBI taxonomy ASAP cannot tell whether a gene feature_reference descends from Metazoa or
+  # Viridiplantae: not verified, as the clade of organism_ontology_term_id; a mismatch with the organism still fails.
+  test 'feature_reference lineage is not verified when the NCBI taxonomy is not loaded' do
+    no_taxonomy = Object.new
+    no_taxonomy.define_singleton_method(:taxonomy_available?) { false }
+    no_taxonomy.define_singleton_method(:descendant_of?) { |_tax_id, _root| false }
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    fields = lambda do |reference|
+      { 'uns/organism_ontology_term_id' => ['NCBITaxon:6239'], 'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene spike-in], 'var/feature_reference#series' => [reference, 'NCBITaxon:32630'] }
+    end
+
+    NcbiTaxonomyLineageResolver.stub(:shared, no_taxonomy) do
+      result = Scfair::VarCrossFieldValidator.new(field_values: fields.call('NCBITaxon:6239'), format: 'h5ad', lookup: lookup).call
+      check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_reference' }
+      assert_equal 'warning', check[:status], check.inspect
+      assert_match(/1 feature: lineage not verified \(NCBI taxonomy not loaded in ASAP\)/, check[:message])
+      refute result[:errors].any? { |entry| entry[:field] == 'var.cross_field.feature_reference' }
+
+      result = Scfair::VarCrossFieldValidator.new(field_values: fields.call('NCBITaxon:6238'), format: 'h5ad', lookup: lookup).call
+      error = result[:errors].find { |entry| entry[:field] == 'var.cross_field.feature_reference' }
+      assert_match(/must match organism_ontology_term_id \(NCBITaxon:6239\)/, error[:message])
+    end
   end
 
   test 'gene feature_name defaults to var index when gene_name is absent in reference' do

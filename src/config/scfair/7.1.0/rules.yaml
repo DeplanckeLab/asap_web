@@ -2346,6 +2346,7 @@ checks:
         - Spike-in rows must use NCBITaxon:32630
         - Gene rows must use an NCBITaxon term in Metazoa, Vertebrata, or Ensembl COVID-19
         - Gene rows must match organism_ontology_term_id for the dataset, or be NCBITaxon:2697049 for SARS-CoV-2 genes
+        - 'The lineage of a gene reference is not verified (a warning) when the NCBI taxonomy is not loaded in ASAP'
       feature_name.index:
         title: feature_name vs var index
         summary: 'feature_name must follow the gene reference for each var index:
@@ -2358,8 +2359,9 @@ checks:
           index
         - Gene feature_name must match gene_name from the reference for the index,
           or default to the index when gene_name is absent
-        - 'Not verified (a warning) when ensembl_release is a genebuild date "YYYY_MM", and for gene names
-          compared only with ASAP''s current gene names (gene tables of the release not in ASAP)'
+        - 'Not verified (a warning) when ensembl_release is a genebuild date "YYYY_MM", for gene names
+          compared only with ASAP''s current gene names (gene tables of the release not in ASAP), and for
+          genes ASAP holds in no gene table (an Ensembl species ASAP does not hold, or no gene database)'
       feature_type:
         title: feature_type vs gene annotation
         summary: 'feature_type must be the gene type of the var index in its gene annotation;

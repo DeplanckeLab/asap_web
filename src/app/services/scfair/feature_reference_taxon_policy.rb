@@ -59,6 +59,12 @@ module Scfair
       end
     end
 
+    # True when ASAP cannot decide whether an NCBITaxon term not otherwise allowed descends from an allowed root:
+    # the NCBI taxonomy is not loaded (the clade check of organism_ontology_term_id is then not verified either).
+    def lineage_unverifiable?(reference)
+      extract_tax_id(reference.to_s).present? && !@lineage_resolver.taxonomy_available?
+    end
+
     def lineage_allowed?(tax_id)
       lineage_root_tax_ids.any? { |root_tax_id| @lineage_resolver.descendant_of?(tax_id, root_tax_id) }
     end

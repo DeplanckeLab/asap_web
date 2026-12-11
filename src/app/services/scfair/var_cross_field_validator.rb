@@ -144,7 +144,8 @@ module Scfair
         return
       end
 
-      issues = rows.filter_map { |row| feature_reference_issue(row, organism_term) }
+      results = rows.map { |row| feature_reference_issue(row, organism_term) }
+      issues = results.grep(String)
 
       if issues.any?
         message = build_failure_message(
@@ -157,17 +158,30 @@ module Scfair
         return
       end
 
-      record_pass(valid_checks, check_id, "feature_reference values match schema reference taxa (#{rows.size} features checked)")
+      unverified = results.count(:not_verified)
+      message = "feature_reference values match schema reference taxa (#{rows.size - unverified} features checked)"
+      if unverified.positive?
+        record_warning(valid_checks, check_id, "#{message}; #{unverified} #{unverified == 1 ? 'feature' : 'features'}: " \
+                                               "lineage not verified (NCBI taxonomy not loaded in ASAP)")
+      else
+        record_pass(valid_checks, check_id, message)
+      end
     end
 
+    # An issue message, nil when the row passes, or :not_verified when ASAP cannot decide the lineage of the term.
     def feature_reference_issue(row, organism_term)
       biotype = row['feature_biotype'].to_s
       reference = row['feature_reference'].to_s
       return nil if reference.blank?
 
+      lineage_unverified = false
       unless @lookup.allowed_feature_reference?(reference, biotype:)
-        return @reference_policy.rejection_message(reference, biotype:) ||
-               "#{reference}: not an allowed feature_reference for feature_biotype #{biotype.inspect}"
+        unless biotype != SPIKE_IN_BIOTYPE && @reference_policy.lineage_unverifiable?(reference)
+          return @reference_policy.rejection_message(reference, biotype:) ||
+                 "#{reference}: not an allowed feature_reference for feature_biotype #{biotype.inspect}"
+        end
+
+        lineage_unverified = true
       end
 
       # Genes come from the organism annotation, or from SARS-CoV-2 (schema.md var index / feature_reference)
@@ -176,7 +190,7 @@ module Scfair
                "or be #{covid_taxon} for SARS-CoV-2 genes"
       end
 
-      nil
+      lineage_unverified ? :not_verified : nil
     end
 
     def validate_feature_reference_aggregate(errors, valid_checks, check_id, organism_term)
@@ -189,6 +203,8 @@ module Scfair
       end
 
       unexpected = references.reject { |reference| @reference_policy.allowed_gene_reference?(reference) || reference == EnsemblReferenceLookup::SPIKE_IN_TAXON }
+      unverified = unexpected.select { |reference| @reference_policy.lineage_unverifiable?(reference) }
+      unexpected -= unverified
       if unexpected.any?
         message = "feature_reference must use an allowed NCBITaxon lineage (#{Rules.feature_reference_policy_requirement_text}; unexpected: #{unexpected.first(3).join(', ')})"
         record_failure(errors, valid_checks, check_id:, message:)
@@ -205,7 +221,12 @@ module Scfair
         return
       end
 
-      record_pass(valid_checks, check_id, 'feature_reference values match allowed NCBITaxon lineages')
+      if unverified.any?
+        record_warning(valid_checks, check_id, "feature_reference lineage not verified for #{unverified.first(3).join(', ')} " \
+                                               '(NCBI taxonomy not loaded in ASAP)')
+      else
+        record_pass(valid_checks, check_id, 'feature_reference values match allowed NCBITaxon lineages')
+      end
     end
 
     def validate_feature_name_index(errors, valid_checks)
@@ -228,8 +249,13 @@ module Scfair
 
       preload_release_gene_names(rows, release)
 
-      issues = rows.filter_map { |row| feature_name_index_issue(row, release:) }
-      names_unverified = rows.count { |row| gene_name_from_current_genes?(row, release) }
+      results = rows.map { |row| feature_name_index_issue(row, release:) }
+      issues = results.grep(String)
+      # Genes ASAP holds in no gene table (an Ensembl species it does not hold, or no gene database): not verified.
+      unchecked = results.count(:not_verified)
+      names_unverified = rows.each_index.count do |i|
+        results[i] != :not_verified && gene_name_from_current_genes?(rows[i], release)
+      end
 
       if issues.any?
         message = build_failure_message(
@@ -242,15 +268,21 @@ module Scfair
         return
       end
 
-      message = "feature_name values match var index per schema (#{rows.size} features checked)"
-      unless names_unverified.positive?
-        record_pass(valid_checks, check_id, message)
-        return
+      message = "feature_name values match var index per schema (#{rows.size - unchecked} features checked)"
+      notes = []
+      if names_unverified.positive?
+        notes << "#{names_unverified} gene #{names_unverified == 1 ? 'name' : 'names'} compared with ASAP's current gene " \
+                 "names, not verified against Ensembl release #{release} (gene tables of the release not available in ASAP)"
       end
-
-      record_warning(valid_checks, check_id, "#{message}; #{names_unverified} gene #{names_unverified == 1 ? 'name' : 'names'} " \
-                                             "compared with ASAP's current gene names, not verified against Ensembl release " \
-                                             "#{release} (gene tables of the release not available in ASAP)")
+      if unchecked.positive?
+        notes << "#{unchecked} gene #{unchecked == 1 ? 'name' : 'names'} not verified (genes not in ASAP's reference genes " \
+                 "for #{first_uns_value('organism_ontology_term_id').presence || 'the organism'})"
+      end
+      if notes.empty?
+        record_pass(valid_checks, check_id, message)
+      else
+        record_warning(valid_checks, check_id, "#{message}; #{notes.join('; ')}")
+      end
     end
 
     # A gene row whose expected name came from ASAP's current gene table: the gene tables of its annotation
@@ -284,6 +316,7 @@ module Scfair
       "ensembl_release #{genebuild_release.inspect} is a genebuild date (new Ensembl platform); ASAP has no gene tables for it"
     end
 
+    # An issue message, nil when the name matches, or :not_verified when ASAP holds the gene in no gene table.
     def feature_name_index_issue(row, release: nil)
       biotype = row['feature_biotype'].to_s
       reference = row['feature_reference'].to_s
@@ -312,6 +345,7 @@ module Scfair
           biotype: biotype,
           release: annotation_release(reference, release)
         )
+        return :not_verified if expected.nil?
         return "#{index_id}: feature_name must be #{expected.inspect} (got #{name.inspect})" unless name == expected
 
         nil

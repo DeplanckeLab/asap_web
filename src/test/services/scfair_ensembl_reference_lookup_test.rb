@@ -110,6 +110,23 @@ class ScfairEnsemblReferenceLookupTest < TestBaseWithoutFixtures
     end
   end
 
+  # Neither the release's tables nor ASAP's current genes hold the gene (an Ensembl species ASAP does not hold, or no
+  # gene database): no name to compare with, nil, never the index (VarCrossFieldValidator: not verified).
+  test 'expected_feature_name is nil for a gene ASAP holds in no gene table' do
+    lookup = Scfair::EnsemblReferenceLookup.new
+    lookup.define_singleton_method(:release_tables_read?) { |**_kwargs| false }
+    lookup.define_singleton_method(:release_gene_name) { |**_kwargs| nil }
+    lookup.define_singleton_method(:remote_available?) { false }
+    assert_nil expected_name(lookup, 'ENSG00000141510')
+
+    lookup.define_singleton_method(:remote_available?) { true }
+    lookup.define_singleton_method(:gene_for_reference_and_index) { |_reference, _index| nil }
+    assert_nil expected_name(lookup, 'ENSG00000141510')
+
+    lookup.define_singleton_method(:gene_for_reference_and_index) { |_reference, _index| Struct.new(:name).new('') }
+    assert_equal 'ENSG00000141510', expected_name(lookup, 'ENSG00000141510')
+  end
+
   # var, raw.var and the perturb intended features share one lookup and preload their own identifiers.
   test 'a later preload of the same release reads the identifiers not read yet' do
     with_fake_release_dump do

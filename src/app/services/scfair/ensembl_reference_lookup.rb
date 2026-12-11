@@ -262,10 +262,14 @@ module Scfair
         # current gene name stands in only when ASAP does not hold those tables.
         return normalized_index if release_tables_read?(feature_reference: feature_reference, ensembl_id: normalized_index,
                                                         release: release)
-        return normalized_index unless remote_available?
+        # Neither the release's gene tables nor ASAP's current genes hold this gene (no gene database, or an Ensembl
+        # species ASAP does not hold): there is no name to compare with, nil (not verified), never the index.
+        return nil unless remote_available?
 
         gene = gene_for_reference_and_index(feature_reference, index)
-        gene&.name.presence || normalized_index
+        return nil unless gene
+
+        gene.name.presence || normalized_index
       end
     end
 

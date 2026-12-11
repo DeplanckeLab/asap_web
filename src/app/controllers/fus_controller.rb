@@ -312,7 +312,8 @@ class FusController < ApplicationController
     
     # Find existing Fu record for this upload
     # If fu_id provided, use it; otherwise find most recent upload for this user/filename
-    input_filename = if ComplianceFragmentsInput.upload_param?(params[:compliance_input])
+    compliance_fragments = ComplianceFragmentsInput.upload_param?(params[:compliance_input])
+    input_filename = if compliance_fragments
                        ComplianceFragmentsInput::INPUT_FILENAME
                      else
                        build_input_filename(filename)
@@ -328,6 +329,14 @@ class FusController < ApplicationController
            )
            upload_type_id = upload_type_id_from_name_param
            scope = scope.where(upload_type: upload_type_id) if upload_type_id.present?
+           if compliance_upload?(upload_type_id)
+             # File-check page. The stored name keeps only the extension (input_file.h5ad): match the file's own
+             # name too, so a run never resumes another file. A dataset upload is offered only while unfinished:
+             # resuming a finished one re-sent its last chunk, which upload_chunk skips (the file is already
+             # whole), and the run ended without a check. A re-run uploads the file again, into a new Fu.
+             scope = scope.where(name: filename.to_s.gsub(/[()\[\]#?$]/, ''))
+             scope = scope.where(status: 'uploading') unless compliance_fragments
+           end
            scope.order(created_at: :desc).first
          end
     

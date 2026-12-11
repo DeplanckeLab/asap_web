@@ -447,14 +447,19 @@ class IsolatedComplianceController extends Controller {
     const totalChunks = Math.ceil(file.size / chunkSize)
     let startChunkIndex = 0
 
+    // Resume only an unfinished upload of this same file (name and size). A finished one is uploaded again:
+    // re-sending its last chunk queued nothing (the server skips a chunk the file already holds).
     const resumeInfo = await this.checkUploadStatus(file.name)
-    if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id) {
+    if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id && !resumeInfo.complete &&
+        resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size) {
       this.fuId = resumeInfo.fu_id
       const uploadedSize = resumeInfo.size || 0
       startChunkIndex = Math.floor(uploadedSize / chunkSize)
       if (startChunkIndex >= totalChunks) {
         startChunkIndex = totalChunks - 1
       }
+    } else {
+      this.fuId = null
     }
 
     for (let chunkIndex = startChunkIndex; chunkIndex < totalChunks; chunkIndex += 1) {
@@ -497,7 +502,7 @@ class IsolatedComplianceController extends Controller {
       extra: { compliance_input: "fragments" }
     })
     if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id &&
-        resumeInfo.filename === file.name && Number(resumeInfo.total_size) === file.size) {
+        resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size) {
       if (resumeInfo.complete && Number(resumeInfo.size) === file.size) {
         this.updateTransferProgress(100, `${this.formatBytes(file.size)} (already uploaded)`)
         return resumeInfo.fu_id
@@ -524,6 +529,11 @@ class IsolatedComplianceController extends Controller {
     }
 
     throw new Error("Fragments file upload did not complete")
+  }
+
+  // The name the server keeps for an upload (FusController#upload_chunk strips these characters).
+  storedUploadName(name) {
+    return (name || "").replace(/[()[\]#?$]/g, "")
   }
 
   async checkUploadStatus(filename, { fuId = this.fuId, extra = null } = {}) {

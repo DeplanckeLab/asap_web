@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Feature toggle and shared entry points for project compliance validation.
+# Shared entry points for project compliance validation.
 module CompliancePipeline
   DEFAULT_SCHEMA_ID = 'scfair_7_1_0'
 
@@ -15,10 +15,6 @@ module CompliancePipeline
   )
 
   module_function
-
-  def use_extract_pipeline?
-    ENV.fetch('COMPLIANCE_USE_EXTRACT_PIPELINE', 'true') == 'true'
-  end
 
   # Project compliance report uses the same validator as file-check.
   # Refreshes /attrs/analysis_pipeline and /attrs/anndata_mapping from DB/Annots
@@ -97,19 +93,16 @@ module CompliancePipeline
     nil
   end
 
+  # The extract-based file check (ScfairComplianceService) is the only validator; the legacy
+  # ScfairLoomValidatorService and its COMPLIANCE_USE_EXTRACT_PIPELINE switch were removed.
   def validate_loom_file(loom_path, project: nil, logger: Rails.logger, schema_id: nil, &progress_cb)
-    if use_extract_pipeline?
-      resolved = schema_id || DEFAULT_SCHEMA_ID
-      validate_loom_file_check(
-        loom_path,
-        logger: logger,
-        schema_id: resolved,
-        remote_db: asap_data_db_name_for_project(project),
-        &progress_cb
-      )
-    else
-      ScfairLoomValidatorService.new(loom_path, project: project, logger: logger).validate
-    end
+    validate_loom_file_check(
+      loom_path,
+      logger: logger,
+      schema_id: schema_id || DEFAULT_SCHEMA_ID,
+      remote_db: asap_data_db_name_for_project(project),
+      &progress_cb
+    )
   end
 
   def validate_loom_file_check(loom_path, logger: Rails.logger, schema_id: DEFAULT_SCHEMA_ID, project_compliance: false, remote_db: nil,

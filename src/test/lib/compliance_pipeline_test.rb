@@ -1,18 +1,36 @@
 # frozen_string_literal: true
 
+require 'minitest/mock'
 require_relative '../services/test_base_without_fixtures'
 
 class CompliancePipelineTest < TestBaseWithoutFixtures
-  test 'use_extract_pipeline defaults to true' do
-    with_env('COMPLIANCE_USE_EXTRACT_PIPELINE' => nil) do
-      assert CompliancePipeline.use_extract_pipeline?
+  # The legacy ScfairLoomValidatorService and its COMPLIANCE_USE_EXTRACT_PIPELINE switch were removed: the
+  # extract-based file check is the only path, whatever the old variable says.
+  test 'validate_loom_file always runs the extract-based file check' do
+    captured = nil
+    fake_service = Object.new
+    fake_service.define_singleton_method(:validate) do
+      {
+        valid: true, errors: [], warnings: [], info: [], valid_checks: [],
+        schema_version: '7.1.0+scfair1.0', validated_at: '2026-01-01T00:00:00Z',
+        field_values: {}, check_groups: [], format: 'loom', schema_id: 'scfair_7_1_0'
+      }
     end
-  end
 
-  test 'use_extract_pipeline respects false' do
     with_env('COMPLIANCE_USE_EXTRACT_PIPELINE' => 'false') do
-      refute CompliancePipeline.use_extract_pipeline?
+      ScfairComplianceService.stub(:new, ->(**kwargs, &_blk) { captured = kwargs; fake_service }) do
+        result = CompliancePipeline.validate_loom_file('/tmp/p/parsing/output.loom')
+
+        assert result.valid?
+        assert_equal 'loom', result.format
+      end
     end
+
+    assert_equal '/tmp/p/parsing/output.loom', captured[:file_path]
+    assert_equal CompliancePipeline::DEFAULT_SCHEMA_ID, captured[:schema_id]
+    assert_equal false, captured[:project_compliance]
+    refute CompliancePipeline.respond_to?(:use_extract_pipeline?)
+    refute Object.const_defined?(:ScfairLoomValidatorService)
   end
 
   test 'displayable_valid_checks omits failed and warning mirrored entries' do

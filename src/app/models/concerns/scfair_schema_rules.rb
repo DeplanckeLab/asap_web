@@ -4,7 +4,7 @@
 #
 # Used by both:
 # - ComplianceController (to auto-fill / force values in the fix form)
-# - ScfairLoomValidatorService (to report errors/warnings during validation)
+# - Scfair::CrossFieldConstraintEvaluator (to report errors/warnings during validation)
 #
 # Reference: https://github.com/scFAIR/scFAIR_schema/blob/main/schema/7.1.0/README.md
 module ScfairSchemaRules

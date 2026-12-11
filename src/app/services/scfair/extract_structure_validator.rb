@@ -158,14 +158,80 @@ module Scfair
       matrix_label = container['type'].to_s == 'h5mu' ? " (mod['rna'].X)" : ''
       if n_obs <= 0 || n_vars <= 0
         errors << { field: 'X', message: "AnnData has invalid or unreadable matrix shape#{matrix_label}" }
+      elsif (mismatch = dimension_mismatch)
+        errors << { field: 'X', check_id: STRUCTURE_CHECK_ID[@format], message: mismatch }
       else
         valid_checks << { field: 'X', message: "Matrix shape OK (#{n_obs} cells x #{n_vars} genes)" }
       end
 
       if groups_present.include?('obs')
         validate_column_order(errors, warnings)
+        validate_obs_index(errors, warnings, valid_checks)
+        validate_column_lengths(errors)
       else
         errors << { field: 'obs', message: 'Missing obs group' }
+      end
+    end
+
+    STRUCTURE_CHECK_ID = { 'h5ad' => 'h5ad.structure', 'loom' => 'loom.structure' }.freeze
+
+    def structure_message(code, **kwargs)
+      Rules.check_message('h5ad.structure', code, **kwargs)
+    end
+
+    def record_structure(errors, warnings, valid_checks, field, status, code, **kwargs)
+      entry = { field: field, check_id: STRUCTURE_CHECK_ID[@format], status: status,
+                message: structure_message(code, **kwargs) }
+      errors << entry if status == 'failed'
+      warnings << entry if status == 'warning'
+      valid_checks << entry
+    end
+
+    # The declared shape of X against the obs and var index lengths (extracts since the release review): a
+    # mismatch makes the matrix unreadable (the extractor does not read it).
+    def dimension_mismatch
+      n_obs_index = matrix['obs_index_length']
+      n_var_index = matrix['var_index_length']
+      return nil if n_obs_index.nil? && n_var_index.nil?
+      return nil if (n_obs_index.nil? || n_obs_index.to_i == n_obs) && (n_var_index.nil? || n_var_index.to_i == n_vars)
+
+      structure_message('shape_failed', rows: n_obs, cols: n_vars, n_obs: n_obs_index.nil? ? 'unknown' : n_obs_index,
+                                        n_vars: n_var_index.nil? ? 'unknown' : n_var_index)
+    end
+
+    # schema.md obs: the index MUST be unique (observation names).
+    def validate_obs_index(errors, warnings, valid_checks)
+      index = @extract.dig('obs', 'index')
+      field = 'obs.index'
+      unless index.is_a?(Hash)
+        record_structure(errors, warnings, valid_checks, field, 'warning', 'index_not_extracted')
+        return
+      end
+
+      issues = false
+      if index['n_missing'].to_i.positive?
+        record_structure(errors, warnings, valid_checks, field, 'failed', 'index_missing', count: index['n_missing'].to_i)
+        issues = true
+      end
+      if index['n_duplicated'].to_i.positive?
+        record_structure(errors, warnings, valid_checks, field, 'failed', 'index_duplicated',
+                         count: index['n_duplicated'].to_i, values: index['n_duplicated_values'].to_i,
+                         examples: Array(index['duplicated_examples']).first(3).map { |name| %("#{name}") }.join(', '))
+        issues = true
+      end
+      record_structure(errors, warnings, valid_checks, field, 'passed', 'index_passed', count: index['n'].to_i) unless issues
+    end
+
+    # Each obs column has one value per observation; a column of another length is not read by the extractor.
+    def validate_column_lengths(errors)
+      mismatches = @inventory.dig('obs', 'length_mismatches')
+      return unless mismatches.is_a?(Hash)
+
+      expected = @format == 'loom' ? n_obs : (matrix['obs_index_length'] || n_obs)
+      mismatches.sort.each do |column, length|
+        path = Rules.field_path(@format, :obs, column)
+        errors << { field: path, check_id: STRUCTURE_CHECK_ID[@format], status: 'failed',
+                    message: structure_message('column_length', path: path, found: length, expected: expected) }
       end
     end
 
@@ -243,6 +309,8 @@ module Scfair
       else
         warnings << { field: '/col_attrs/CellID', message: 'Missing /col_attrs/CellID (recommended for observation identifiers)' }
       end
+      validate_obs_index(errors, warnings, valid_checks) if obs_columns.include?('CellID') || @extract.dig('obs', 'index')
+      validate_column_lengths(errors)
 
       if structure['anndata_mapping_present']
         valid_checks << { field: '/attrs/anndata_mapping', message: 'Found anndata_mapping manifest' }

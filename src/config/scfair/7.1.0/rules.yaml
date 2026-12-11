@@ -2587,6 +2587,8 @@ checks:
     - File readable
     - CellID (or equivalent) present for observation identifiers
     - col_attrs, row_attrs, and attrs HDF5 groups accessible
+    - 'CellID values (the obs index) are unique and not blank (messages of h5ad.structure)'
+    - 'Every col_attr the checks read has one value per cell'
   loom.embeddings:
     label: Loom embedding / coordinate checks
     formats:
@@ -2635,6 +2637,22 @@ checks:
     - 'AnnData groups exist: obs, var, X'
     - obs column-order metadata matches stored columns
     - Required obs and uns fields are present
+    - 'The obs index (observation names) is unique and has no blank name'
+    - 'X has as many rows as the obs index and as many columns as the var index; the declared shape of a sparse
+      matrix must also match its indptr, data and indices (and raw.X the raw.var index), else the matrix is not
+      read and reported unreadable under h5ad.matrix_encoding'
+    - 'Every obs column the checks read has one value per observation (a column of another length is not read)'
+    messages:
+      shape_failed: 'X declares %{rows} rows and %{cols} columns, but the obs index has %{n_obs} observations and the
+        var index %{n_vars} features: the matrix dimensions MUST match obs and var (the matrix was not read)'
+      index_passed: 'The obs index holds %{count} unique observation names'
+      index_duplicated: 'The obs index MUST be unique: %{count} observations reuse the name of an earlier
+        observation (%{values} names repeated, e.g. %{examples})'
+      index_missing: 'The obs index has %{count} blank observation names'
+      index_not_extracted: 'Not verified: the extract predates the obs index check; re-run the check to verify that
+        observation names are unique'
+      column_length: '%{path} has %{found} values for %{expected} observations: an obs column MUST have one value per
+        observation (the column was not read)'
   h5ad.file_format:
     label: File format (H5AD, H5MU, AnnData-Zarr)
     formats:

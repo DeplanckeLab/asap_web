@@ -20,9 +20,10 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
 
     result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad').call
 
-    assert_equal 1, result[:warnings].size
-    assert_match(/The obs column CellID is stored in the file but not listed in the obs column-order attribute/, result[:warnings].first[:message])
-    refute_match(/e\.g\./, result[:warnings].first[:message])
+    warnings = result[:warnings].select { |entry| entry[:field] == 'obs' }
+    assert_equal 1, warnings.size
+    assert_match(/The obs column CellID is stored in the file but not listed in the obs column-order attribute/, warnings.first[:message])
+    refute_match(/e\.g\./, warnings.first[:message])
   end
 
   test 'warns with all obs columns missing from column-order attribute' do
@@ -39,8 +40,9 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
 
     result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad').call
 
-    assert_equal 1, result[:warnings].size
-    assert_match(/The obs columns CellID, assay are stored in the file/, result[:warnings].first[:message])
+    warnings = result[:warnings].select { |entry| entry[:field] == 'obs' }
+    assert_equal 1, warnings.size
+    assert_match(/The obs columns CellID, assay are stored in the file/, warnings.first[:message])
   end
 
   test 'passes column-order check for underscore-prefixed obs metadata columns' do
@@ -144,7 +146,9 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
         'structure' => { 'groups_present' => %w[obs var X] },
         'matrix' => { 'n_obs' => 10, 'n_vars' => 100 },
         'obs' => { 'column_names' => %w[assay_ontology_term_id] }
-      }
+      },
+      'obs' => { 'index' => { 'n' => 10, 'n_missing' => 0, 'n_duplicated' => 0, 'n_duplicated_values' => 0,
+                              'duplicated_examples' => [] } }
     }
   end
 
@@ -219,5 +223,50 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
     extract['file_inventory']['structure'] = { 'groups_present' => %w[obs uns] }
     result = Scfair::ExtractStructureValidator.new(extract: extract, format: 'h5ad', field_values: {}).call
     assert_equal ['Missing mod group'], result[:errors].map { |entry| entry[:message] }
+  end
+
+  def indexed_extract(index:, matrix: {}, mismatches: nil)
+    {
+      'file_inventory' => {
+        'structure' => { 'groups_present' => %w[obs var X] },
+        'matrix' => { 'n_obs' => 6, 'n_vars' => 4, 'obs_index_length' => 6, 'var_index_length' => 4 }.merge(matrix),
+        'obs' => { 'column_names' => %w[donor_id], **(mismatches ? { 'length_mismatches' => mismatches } : {}) }
+      },
+      'obs' => { 'index' => index }
+    }
+  end
+
+  test 'the obs index must be unique and without blank names' do
+    index = { 'n' => 6, 'n_missing' => 1, 'n_duplicated' => 2, 'n_duplicated_values' => 1, 'duplicated_examples' => %w[c1] }
+    result = Scfair::ExtractStructureValidator.new(extract: indexed_extract(index: index), format: 'h5ad').call
+    messages = result[:errors].select { |entry| entry[:field] == 'obs.index' }.map { |entry| entry[:message] }
+
+    assert_includes messages, 'The obs index MUST be unique: 2 observations reuse the name of an earlier observation (1 names repeated, e.g. "c1")'
+    assert_includes messages, 'The obs index has 1 blank observation names'
+    assert(result[:errors].all? { |entry| entry[:field] != 'obs.index' || entry[:check_id] == 'h5ad.structure' })
+  end
+
+  test 'a unique obs index passes; an extract without the index summary is not verified' do
+    index = { 'n' => 6, 'n_missing' => 0, 'n_duplicated' => 0, 'n_duplicated_values' => 0, 'duplicated_examples' => [] }
+    result = Scfair::ExtractStructureValidator.new(extract: indexed_extract(index: index), format: 'h5ad').call
+    assert(result[:valid_checks].any? { |entry| entry[:field] == 'obs.index' && entry[:status] == 'passed' })
+
+    stale = indexed_extract(index: nil).tap { |doc| doc.delete('obs') }
+    warning = Scfair::ExtractStructureValidator.new(extract: stale, format: 'h5ad').call[:warnings]
+                                              .find { |entry| entry[:field] == 'obs.index' }
+    assert_match(/Not verified: the extract predates the obs index check/, warning[:message])
+  end
+
+  test 'X must have the dimensions of the obs and var indexes, before its declared shape is trusted' do
+    index = { 'n' => 6, 'n_missing' => 0, 'n_duplicated' => 0, 'n_duplicated_values' => 0, 'duplicated_examples' => [] }
+    doc = indexed_extract(index: index, matrix: { 'n_obs' => 20_000_000 }, mismatches: { 'donor_id' => 5 })
+    result = Scfair::ExtractStructureValidator.new(extract: doc, format: 'h5ad').call
+    shape = result[:errors].find { |entry| entry[:field] == 'X' }
+
+    assert_match(/X declares 20000000 rows and 4 columns, but the obs index has 6 observations/, shape[:message])
+    refute(result[:valid_checks].any? { |entry| entry[:message].to_s.start_with?('Matrix shape OK') })
+    column = result[:errors].find { |entry| entry[:field] == 'obs/donor_id' }
+    assert_equal 'obs/donor_id has 5 values for 6 observations: an obs column MUST have one value per observation (the column was not read)',
+                 column[:message]
   end
 end

@@ -241,11 +241,15 @@ module Scfair
       reference = row['feature_reference'].presence || first_uns_value('organism_ontology_term_id')
       return false if reference.blank?
 
-      @lookup.gene_annotation_at_release(
-        feature_reference: reference,
-        ensembl_id: VarIndexValidator.made_unique_base(row[INDEX_FIELD]) || row[INDEX_FIELD],
-        release: annotation_release(reference, release)
-      ).blank?
+      ensembl_id = VarIndexValidator.made_unique_base(row[INDEX_FIELD]) || row[INDEX_FIELD]
+      gene_release = annotation_release(reference, release)
+      # Gene tables of the release read for this ID: the expected name is the release's (or the index), not ASAP's.
+      if @lookup.respond_to?(:release_tables_read?) &&
+         @lookup.release_tables_read?(feature_reference: reference, ensembl_id: ensembl_id, release: gene_release)
+        return false
+      end
+
+      @lookup.gene_annotation_at_release(feature_reference: reference, ensembl_id: ensembl_id, release: gene_release).blank?
     end
 
     # ensembl_release as a genebuild date "YYYY_MM" (species only on the new Ensembl platform), or nil.

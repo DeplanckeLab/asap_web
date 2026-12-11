@@ -202,6 +202,29 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_empty result[:errors]
   end
 
+  # A gene absent from release gene tables that ASAP did read gets its var.index ID as expected name: it was
+  # checked against the release, so it does not count among the names compared with ASAP's current genes.
+  test 'feature_name of a gene the read release tables do not name is verified, not counted as unverified' do
+    lookup = LookupStub.new(remote_available: true, remote_organism: Struct.new(:id).new(1), gene_statuses: {},
+                            genes_by_reference_index: {})
+    lookup.define_singleton_method(:release_tables_read?) { |feature_reference:, ensembl_id:, release:| true }
+    result = Scfair::VarCrossFieldValidator.new(
+      field_values: {
+        'uns/ensembl_release' => ['114'],
+        'var/feature_biotype#series' => %w[gene],
+        'var/feature_reference#series' => ['NCBITaxon:9606'],
+        'var/feature_name#series' => ['ENSG00000141510'],
+        'var/_index#series' => %w[ENSG00000141510]
+      },
+      format: 'h5ad',
+      lookup: lookup
+    ).call
+
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_name.index' }
+    assert_equal 'passed', check[:status], check.inspect
+    assert_empty result[:errors]
+  end
+
   test 'a genebuild-date ensembl_release leaves the gene checks not verified' do
     lookup = LookupStub.new(remote_available: true, remote_organism: Struct.new(:id).new(1), gene_statuses: {})
     result = Scfair::VarCrossFieldValidator.new(

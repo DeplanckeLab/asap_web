@@ -680,7 +680,15 @@ module Scfair
     end
 
     # True when ASAP holds the gene in the annotation of the release (its gene tables are loaded).
+    # The expected name comes from the release (its gene tables were read for this ID, or it has an annotation),
+    # not from ASAP's current gene names.
     def release_annotation?(lookup, organism, feature_id, release)
+      if lookup.respond_to?(:release_tables_read?) &&
+         lookup.release_tables_read?(feature_reference: organism, ensembl_id: lookup.normalize_ensembl_id(feature_id),
+                                     release: release)
+        return true
+      end
+
       lookup.gene_annotation_at_release(feature_reference: organism, ensembl_id: feature_id, release: release).present?
     end
 

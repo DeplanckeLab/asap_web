@@ -125,6 +125,7 @@ Rails.application.routes.draw do
     collection do
       post :upload_chunk
       get :upload_status
+      post :queue_compliance_check
       post :download_from_url
     end
     member do

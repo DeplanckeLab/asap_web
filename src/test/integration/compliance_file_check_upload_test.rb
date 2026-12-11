@@ -25,7 +25,7 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
   end
 
   def post_chunk!(filename:, data:, chunk_index:, total_chunks:, file_size:, fu_id: nil,
-                  upload_type_name: 'compliance_file_check')
+                  upload_type_name: 'compliance_file_check', extra: {})
     file = Tempfile.new('chunk')
     file.binmode
     file.write(data)
@@ -40,6 +40,7 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
       schema_id: 'scfair_7_1_0'
     }
     params[:fu_id] = fu_id if fu_id
+    params.merge!(extra)
     IsolatedComplianceStatusStore.stub(:write, true) do
       post '/fus/upload_chunk', params: params
     end
@@ -95,27 +96,81 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
 
   # ----------------------------------------------------------------------------------------------- re-runs
 
-  test 're-running a finished multi-chunk upload uploads it again and queues a new check' do
+  # The call the page makes when the lookup offers the same file already uploaded whole.
+  def queue_check!(fu_id, extra = {})
+    IsolatedComplianceStatusStore.stub(:write, true) do
+      post '/fus/queue_compliance_check',
+           params: { fu_id: fu_id, schema_id: 'scfair_7_1_0', upload_type_name: 'compliance_file_check' }.merge(extra)
+    end
+    JSON.parse(response.body)
+  end
+
+  test 're-running a finished upload queues a new check on it without sending the file again' do
     content = two_chunk_content
     first = upload_in_chunks!('atac.h5ad', content)
     assert first['task_id'].present?
     first_fu = Fu.find(first['fu_id'])
-
-    # Neither while its check runs nor after it is the finished upload offered for resume: the old page resumed
-    # it at its last chunk, which upload_chunk skips (the file is already whole), and the run ended with
-    # "Upload finished without validation task id".
     assert_equal 'validating', first_fu.status
-    assert_equal false, resume_lookup('atac.h5ad')['exists']
-    first_fu.update!(status: 'validated')
-    assert_equal false, resume_lookup('atac.h5ad')['exists']
 
+    # Offered by name (not another .h5ad file) while its check runs and after it, as complete and whole.
+    assert_equal false, resume_lookup('other.h5ad')['exists']
+    first_fu.update!(status: 'validated')
+    status = resume_lookup('atac.h5ad')
+    assert_equal [true, first_fu.id, true], status.values_at('exists', 'fu_id', 'complete')
+    assert_equal 'atac.h5ad', status['filename']
+    assert_equal [content.bytesize, content.bytesize], status.values_at('size', 'total_size')
+
+    # The old page resumed it at its last chunk, which upload_chunk skips (the file is already whole): the run
+    # ended with "Upload finished without validation task id". It now asks for a new check on the same upload.
     second = nil
-    assert_enqueued_with(job: IsolatedComplianceValidationJob) { second = upload_in_chunks!('atac.h5ad', content) }
+    assert_no_difference -> { Fu.count } do
+      assert_enqueued_with(job: IsolatedComplianceValidationJob) { second = queue_check!(first_fu.id) }
+    end
+    assert_response :success
     assert second['task_id'].present?
     refute_equal first['task_id'], second['task_id']
-    refute_equal first_fu.id, second['fu_id']
-    assert_equal content.bytesize, File.size(Fu.find(second['fu_id']).file_path.to_s)
-    assert_equal content.bytesize, File.size(first_fu.file_path.to_s), 'The first upload is left as it was'
+    assert_equal [first_fu.id, true, true], second.values_at('fu_id', 'complete', 'reused_upload')
+    assert_equal [second['task_id'], 'validating'], first_fu.reload.values_at(:compliance_task_id, :status)
+    assert_equal content, File.binread(first_fu.file_path.to_s), 'The upload is left as it was'
+  end
+
+  test 're-running a finished upload with its uploaded fragments file names both' do
+    dataset = upload_in_chunks!('atac.h5ad', 'h5ad-bytes')
+    fragments = post_chunk!(filename: 'atac_fragments.tsv.gz', data: 'frag-bytes', chunk_index: 0, total_chunks: 1,
+                            file_size: 10, extra: { compliance_input: 'fragments' })
+    assert_response :success
+    fragments_fu = Fu.find(fragments['fu_id'])
+
+    body = queue_check!(dataset['fu_id'], fragments_fu_id: fragments_fu.id)
+    assert_response :success
+    assert_equal 'atac_fragments.tsv.gz', body['fragments_filename']
+    assert_equal fragments_fu.id, fragments_fu_for(body['task_id'])&.id
+  end
+
+  test 'a new check is queued only on a whole dataset upload of this actor' do
+    content = two_chunk_content('c')
+    started = post_chunk!(filename: 'atac.h5ad', data: content.byteslice(0, CHUNK_SIZE), chunk_index: 0,
+                          total_chunks: 2, file_size: content.bytesize)
+    assert_response :success
+    assert_no_enqueued_jobs do
+      body = queue_check!(started['fu_id'])
+      assert_response :unprocessable_entity
+      assert_equal 'The upload is incomplete: upload the file again', body['error']
+
+      queue_check!(0)
+      assert_response :not_found
+
+      fragments = post_chunk!(filename: 'atac_fragments.tsv.gz', data: 'frag-bytes', chunk_index: 0, total_chunks: 1,
+                              file_size: 10, extra: { compliance_input: 'fragments' })
+      assert fragments['complete']
+      queue_check!(fragments['fu_id'])
+      assert_response :not_found, 'A fragments file is not a dataset'
+
+      other = Fu.create!(upload_file_name: 'input_file.h5ad', upload_file_size: 1, name: 'atac.h5ad',
+                         status: 'validated', upload_type: @upload_type_id, user_id: nil, project_key: 'another-sandbox')
+      queue_check!(other.id)
+      assert_response :not_found, "Another actor's upload"
+    end
   end
 
   test 'an unfinished upload is resumed only by a run on the same file name' do

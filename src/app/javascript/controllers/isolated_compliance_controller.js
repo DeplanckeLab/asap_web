@@ -447,11 +447,20 @@ class IsolatedComplianceController extends Controller {
     const totalChunks = Math.ceil(file.size / chunkSize)
     let startChunkIndex = 0
 
-    // Resume only an unfinished upload of this same file (name and size). A finished one is uploaded again:
-    // re-sending its last chunk queued nothing (the server skips a chunk the file already holds).
+    // Uploads are found by name and size, not by content. The same file already uploaded whole is checked again
+    // without being sent (queue_compliance_check); an unfinished upload of it is resumed.
     const resumeInfo = await this.checkUploadStatus(file.name)
-    if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id && !resumeInfo.complete &&
-        resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size) {
+    const sameFile = resumeInfo && resumeInfo.exists && resumeInfo.fu_id &&
+      resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size
+    if (sameFile && resumeInfo.complete && Number(resumeInfo.size) === file.size) {
+      this.fuId = resumeInfo.fu_id
+      this.updateTransferProgress(100, `${this.formatBytes(file.size)} (already uploaded)`)
+      const result = await this.queueCheckOnUpload(resumeInfo.fu_id)
+      this.hideTransferProgress()
+      this.updateProgress(5, "File already uploaded. Queueing validation...")
+      return result
+    }
+    if (sameFile && !resumeInfo.complete) {
       this.fuId = resumeInfo.fu_id
       const uploadedSize = resumeInfo.size || 0
       startChunkIndex = Math.floor(uploadedSize / chunkSize)
@@ -559,7 +568,6 @@ class IsolatedComplianceController extends Controller {
 
   // Without options: a chunk of the dataset, naming the uploaded fragments file when there is one.
   async uploadChunk(chunk, chunkIndex, totalChunks, fileSize, { file = this.file, fuId = this.fuId, extra = null } = {}) {
-    const token = document.querySelector("[name='csrf-token']")?.content
     const form = new FormData()
     form.append("chunk", chunk)
     form.append("chunk_index", chunkIndex)
@@ -577,7 +585,26 @@ class IsolatedComplianceController extends Controller {
       form.append("fragments_fu_id", this.fragmentsFuId)
     }
 
-    const response = await fetch("/fus/upload_chunk", {
+    return this.postUploadForm("/fus/upload_chunk", form)
+  }
+
+  // A new check on a dataset already uploaded whole, naming the uploaded fragments file when there is one.
+  async queueCheckOnUpload(fuId) {
+    const form = new FormData()
+    form.append("fu_id", fuId)
+    form.append("schema_id", this.schemaSelectTarget.value)
+    if (this.hasUploadTypeNameValue) {
+      form.append("upload_type_name", this.uploadTypeNameValue)
+    }
+    if (this.fragmentsFile && this.fragmentsFuId) {
+      form.append("fragments_fu_id", this.fragmentsFuId)
+    }
+    return this.postUploadForm("/fus/queue_compliance_check", form)
+  }
+
+  async postUploadForm(url, form) {
+    const token = document.querySelector("[name='csrf-token']")?.content
+    const response = await fetch(url, {
       method: "POST",
       headers: { "X-CSRF-Token": token },
       body: form

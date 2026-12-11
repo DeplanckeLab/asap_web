@@ -331,11 +331,10 @@ class FusController < ApplicationController
            scope = scope.where(upload_type: upload_type_id) if upload_type_id.present?
            if compliance_upload?(upload_type_id)
              # File-check page. The stored name keeps only the extension (input_file.h5ad): match the file's own
-             # name too, so a run never resumes another file. A dataset upload is offered only while unfinished:
-             # resuming a finished one re-sent its last chunk, which upload_chunk skips (the file is already
-             # whole), and the run ended without a check. A re-run uploads the file again, into a new Fu.
-             scope = scope.where(name: filename.to_s.gsub(/[()\[\]#?$]/, ''))
-             scope = scope.where(status: 'uploading') unless compliance_fragments
+             # name too, so a run never resumes another file, and leave out URL downloads. The page resumes an
+             # unfinished upload of the same name and size, and reuses a finished one (dataset: a new check queued
+             # by queue_compliance_check; fragments file: named by the dataset upload) instead of sending it again.
+             scope = scope.where(name: filename.to_s.gsub(/[()\[\]#?$]/, ''), url: [nil, ''])
            end
            scope.order(created_at: :desc).first
          end
@@ -373,6 +372,41 @@ class FusController < ApplicationController
     else
       render json: { exists: false, size: 0, total_size: 0, complete: false }
     end
+  end
+
+  # POST /fus/queue_compliance_check
+  # Re-run of the standalone file check on a dataset this actor already uploaded whole (offered by upload_status for
+  # the same file name and size): a new check is queued on the same upload, so the file is not sent again. Earlier
+  # checks keep their results; the upload now carries the task id of the newest one.
+  def queue_compliance_check
+    fu = find_fu_for_current_actor(params[:fu_id])
+    unless fu && compliance_upload?(fu.upload_type) && !ComplianceFragmentsInput.fragments_fu?(fu) &&
+           fu.url.to_s.strip.blank? && fu.project_id.nil?
+      render json: { error: 'Upload record not found' }, status: :not_found
+      return
+    end
+    unless fu.complete?
+      render json: { error: 'The upload is incomplete: upload the file again' }, status: :unprocessable_entity
+      return
+    end
+
+    fu.update!(admin_run: admin?, creator_ip: request_creator_ip)
+    queue_result = ComplianceFileCheckQueueService.call(
+      fu: fu, schema_id: params[:schema_id].presence || 'scfair_7_1_0', fragments_fu: compliance_fragments_fu_param
+    )
+    render json: {
+      fu_id: fu.id,
+      uploaded_size: File.size(fu.file_path),
+      complete: true,
+      progress: 100.0,
+      task_id: queue_result[:task_id],
+      status: queue_result[:status],
+      schema_id: queue_result[:schema_id],
+      fragments_filename: queue_result[:fragments_filename],
+      reused_upload: true
+    }.compact
+  rescue ArgumentError => e
+    render_upload_chunk_refusal(e)
   end
 
   # POST /fus/download_from_url

@@ -1715,75 +1715,6 @@ class ComplianceController < ApplicationController
     prefill
   end
 
-  # Write a constant value to all cells of a col_attr field using Python/h5py
-  def write_constant_to_loom(loom_path, field_path, value)
-    field_name = field_path.sub(%r{\A/col_attrs/}, '')
-    python_script = <<~PYTHON
-      import h5py
-      import numpy as np
-      import sys
-
-      loom_path = sys.argv[1]
-      field_name = sys.argv[2]
-      value = sys.argv[3]
-
-      with h5py.File(loom_path, 'r+') as f:
-          n_cells = f['matrix'].shape[1]
-          path = 'col_attrs/' + field_name
-          if path in f:
-              del f[path]
-          f.create_dataset(path, data=np.array([value] * n_cells, dtype=h5py.special_dtype(vlen=str)))
-
-      print('OK')
-    PYTHON
-
-    run_python_in_container(python_script, loom_path, field_name, value)
-  end
-
-  # Resolve paired values: read source data, apply a JSON mapping, write to target
-  # The mapping translates each source value to a resolved counterpart
-  # (e.g., cell type name -> ontology term ID, or vice versa)
-  def resolve_paired_in_loom(loom_path, source_path, target_path, resolve_map_json)
-    source_field = source_path.start_with?('/') ? source_path[1..] : source_path
-    target_field = target_path.start_with?('/') ? target_path[1..] : target_path
-
-    python_script = <<~PYTHON
-      import h5py
-      import numpy as np
-      import json
-      import sys
-
-      loom_path = sys.argv[1]
-      source = sys.argv[2]
-      target = sys.argv[3]
-      resolve_map = json.loads(sys.argv[4])
-
-      with h5py.File(loom_path, 'r+') as f:
-          if source not in f:
-              print('ERROR: Source path not found: ' + source, file=sys.stderr)
-              sys.exit(1)
-          src_data = f[source][:]
-          # Decode bytes to strings if needed
-          if src_data.dtype.kind in ('S', 'O'):
-              src_data = np.array([v.decode('utf-8') if isinstance(v, bytes) else str(v) for v in src_data])
-          else:
-              src_data = np.array([str(v) for v in src_data])
-          # Apply the mapping: for each source value, look up the resolved value
-          resolved = []
-          for val in src_data:
-              mapped = resolve_map.get(val, val)
-              resolved.append(mapped)
-          resolved_arr = np.array(resolved, dtype=h5py.special_dtype(vlen=str))
-          if target in f:
-              del f[target]
-          f.create_dataset(target, data=resolved_arr)
-
-      print('OK')
-    PYTHON
-
-    run_python_in_container(python_script, loom_path, source_field, target_field, resolve_map_json)
-  end
-
   # Plan LOOM operations and DB changes for a single field fix.
   # Returns { loom_ops: [...], db_change: { ... } } or nil if nothing to do.
   # Does NOT execute any Python calls -- only builds the operations list.
@@ -1870,32 +1801,6 @@ class ComplianceController < ApplicationController
         applied_entry: applied_entry
       }
     }
-  end
-
-  # Check whether an Annot record is referenced by any process that would break
-  # if the metadata were simply overwritten.  Returns true if the annot is used
-  # by Cla, AnnotCellSet, OtProject, or appears in any Run's attrs_json/output_json.
-  def annot_referenced_by_processes?(annot, project)
-    return false unless annot
-
-    # Direct foreign-key references
-    return true if Cla.where(annot_id: annot.id).exists?
-    return true if AnnotCellSet.where(annot_id: annot.id).exists?
-    return true if OtProject.where(annot_id: annot.id).exists?
-
-    # Path-based references in Run JSON columns.
-    # Use quoted path to avoid false positives (e.g. /col_attrs/tissue matching
-    # /col_attrs/tissue_type or /col_attrs/tissue_ontology_term_id).
-    path = annot.name
-    quoted_path = "\"#{path}\""
-    return true if Run.where(project_id: project.id)
-                      .where("attrs_json LIKE ?", "%#{quoted_path}%")
-                      .exists?
-    return true if Run.where(project_id: project.id)
-                      .where("output_json LIKE ?", "%#{quoted_path}%")
-                      .exists?
-
-    false
   end
 
   # Apply the DB-side changes for a single field after the LOOM batch has succeeded.
@@ -2330,35 +2235,6 @@ class ComplianceController < ApplicationController
     end
   rescue StandardError => e
     Rails.logger.error("[Compliance Fix] Error updating #{json_path}: #{e.message}")
-  end
-
-  # Copy metadata from one path to another within the same loom file
-  def copy_metadata_in_loom(loom_path, source_path, target_path)
-    source_field = source_path.start_with?('/') ? source_path[1..] : source_path
-    target_field = target_path.start_with?('/') ? target_path[1..] : target_path
-
-    python_script = <<~PYTHON
-      import h5py
-      import numpy as np
-      import sys
-
-      loom_path = sys.argv[1]
-      source = sys.argv[2]
-      target = sys.argv[3]
-
-      with h5py.File(loom_path, 'r+') as f:
-          if source not in f:
-              print('ERROR: Source path not found: ' + source, file=sys.stderr)
-              sys.exit(1)
-          data = f[source][:]
-          if target in f:
-              del f[target]
-          f.create_dataset(target, data=data)
-
-      print('OK')
-    PYTHON
-
-    run_python_in_container(python_script, loom_path, source_field, target_field)
   end
 
   # Execute a Python script inside the ASAP run container via stdin

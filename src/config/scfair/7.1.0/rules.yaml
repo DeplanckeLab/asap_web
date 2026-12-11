@@ -3034,9 +3034,9 @@ checks:
       regions that fail are reported under extension.perturb.uns.
   metadata.other.reserved_prefix:
     label: Reserved name prefix
-    summary: Metadata field names must not start with "__".
+    summary: Metadata field names (obs and var columns, uns keys) must not start with "__".
     rollup:
-    - Scans obs and var metadata column names
+    - Scans obs and var column names and uns keys (row_attrs, col_attrs and attrs in Loom)
     - Fails when any name starts with the forbidden "__" prefix
   metadata.other.unique_names.obs:
     label: Unique obs metadata names

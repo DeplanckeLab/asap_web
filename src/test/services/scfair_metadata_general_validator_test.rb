@@ -28,6 +28,16 @@ class ScfairMetadataGeneralValidatorTest < TestBaseWithoutFixtures
     assert_match(/__/, result[:errors].first[:message])
   end
 
+  test 'fails when an uns key starts with the reserved prefix' do
+    field_values = valid_field_values.merge('metadata/uns/columns' => %w[schema_version __private])
+
+    result = Scfair::MetadataGeneralValidator.new(field_values: field_values, format: 'h5ad').call
+    error = result[:errors].find { |entry| entry[:field] == "#{CHECK}.reserved_prefix" }
+
+    assert error, result.inspect
+    assert_includes error[:message], 'uns/__private'
+  end
+
   test 'fails when deprecated obs field is present' do
     field_values = valid_field_values.merge(
       'metadata/obs/columns' => %w[assay_ontology_term_id ethnicity]

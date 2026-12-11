@@ -79,7 +79,8 @@ module Scfair
       prefix = @rules[:forbidden_name_prefix]
       violations = []
 
-      %w[obs var].each do |layer|
+      # schema.md: the names of all metadata keys (obs and var columns, uns keys) MUST NOT start with "__".
+      %w[obs var uns].each do |layer|
         metadata_columns(layer, columns_by_layer[layer]).each do |name|
           next unless name.start_with?(prefix)
 

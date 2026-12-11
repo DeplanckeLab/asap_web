@@ -1540,7 +1540,8 @@ class ComplianceController < ApplicationController
     return nil unless organism
 
     {
-      name: organism.name,
+      # The label the fix form writes to uns organism: the one OrganismLabelPairValidator expects.
+      name: Scfair::OrganismLabelPairValidator.expected_label(organism) || organism.name,
       short_name: organism.short_name,
       tax_id: organism.tax_id,
       ontology_term_id: "NCBITaxon:#{organism.tax_id}"

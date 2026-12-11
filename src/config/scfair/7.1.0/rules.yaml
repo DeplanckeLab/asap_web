@@ -2333,8 +2333,8 @@ checks:
     - Allowed exact terms and special placeholder values
     - Multi-value ordering for ethnicity (sorted " || " lists)
     - Label must match ontology ID for special placeholder pairs
-    - organism_ontology_term_id and organism label must match the ASAP organisms table
-      (NCBITaxon tax_id and name)
+    - organism_ontology_term_id must be in the ASAP organisms table; the organism label must be the
+      NCBITaxon name (NCBI scientific name from ASAP's NCBI taxonomy, else the organisms table name)
     - organism_ontology_term_id must be NCBITaxon:33208 (Metazoa) or NCBITaxon:33090 (Viridiplantae),
       or a descendant (ASAP NCBI taxonomy; not verified, a warning, when the taxon is not in it)
     semantic_labels:

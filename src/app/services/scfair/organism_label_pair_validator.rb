@@ -1,12 +1,30 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Validates that uns organism and organism_ontology_term_id are a consistent pair,
-  # using the ASAP organisms reference table (tax_id <-> NCBITaxon, name <-> label).
+  # Validates that uns organism and organism_ontology_term_id are a consistent pair: the tax_id must be in
+  # ASAP's organisms table, and the label must be the name of the NCBITaxon term (schema.md: "the human-readable
+  # name assigned to the value of organism_ontology_term_id"), i.e. the NCBI scientific name.
   class OrganismLabelPairValidator
     CHECK_FIELD = 'ontology.semantics.organism_ontology_term_id.label_pair'
     TERM_FIELD = 'organism_ontology_term_id'
     LABEL_FIELD = 'organism'
+
+    # The label expected for an organism: the NCBI scientific name from ncbi_taxonomy_nodes (names.dmp, the
+    # NCBITaxon label), else ASAP's Organism.name when the taxonomy table has no row for the tax_id.
+    def self.expected_label(organism)
+      return nil unless organism
+
+      ncbi_scientific_name(organism.tax_id) || organism.name.to_s.strip.presence
+    end
+
+    def self.ncbi_scientific_name(tax_id)
+      return nil unless tax_id.to_i.positive?
+      return nil unless NcbiTaxonomyNode.table_exists?
+
+      NcbiTaxonomyNode.where(tax_id: tax_id.to_i).pick(:scientific_name).to_s.strip.presence
+    rescue ActiveRecord::ActiveRecordError
+      nil
+    end
 
     def initialize(field_values:, format:)
       @field_values = field_values || {}
@@ -54,9 +72,10 @@ module Scfair
         )
       end
 
-      unless label_matches?(label, organism)
+      expected_label = self.class.expected_label(organism).to_s
+      unless label.to_s.strip == expected_label
         return failure(
-          "#{LABEL_FIELD} must match the name for #{expected_term} (expected #{organism.name.inspect}, got #{label.inspect})"
+          "#{LABEL_FIELD} must match the name for #{expected_term} (expected #{expected_label.inspect}, got #{label.inspect})"
         )
       end
 
@@ -65,7 +84,7 @@ module Scfair
         valid_checks: [{
           field: CHECK_FIELD,
           status: 'passed',
-          message: "organism label matches #{expected_term} (#{organism.name})"
+          message: "organism label matches #{expected_term} (#{expected_label})"
         }]
       }
     end
@@ -95,10 +114,6 @@ module Scfair
       return nil unless match
 
       match[1].to_i
-    end
-
-    def label_matches?(label, organism)
-      organism.name.to_s.strip == label.to_s.strip
     end
 
     def failure(message)

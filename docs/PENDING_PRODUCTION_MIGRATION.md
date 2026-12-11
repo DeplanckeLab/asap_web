@@ -4,7 +4,7 @@ All database schema and data changes to apply on production, in order.
 
 Run each step from the host with `docker-compose exec website bin/rake ...`.
 
-Last updated: 2026-12-11 (steps 13-24, December 2026; steps 1-12 date from 2026-02-20)
+Last updated: 2026-12-11 (steps 13-25, December 2026; steps 1-12 date from 2026-02-20)
 
 ---
 
@@ -525,3 +525,35 @@ docker-compose exec website bin/rake compliance_audit:revalidate LIMIT=50 OUT=/t
 
 `PROJECT_IDS=1,2` restricts it to some projects; `MAX_ERRORS` (default 20)
 caps the errors listed per project.
+
+---
+
+## Step 25 -- scFAIR file check: validator commit, run limits, upload cleanup
+
+**Validator commit in reports.** Every compliance report records the SHA-256 of
+the `rules.yaml` it used and the asap_web commit that produced it
+(`Scfair::ValidatorProvenance`). The container sees only `src/`, so the commit
+is read from the environment variable `ASAP_GIT_COMMIT`, else from a
+`src/REVISION` file (one line, the commit hash; git-ignored). Write it at each
+deploy, from the repository root:
+
+```bash
+git rev-parse HEAD > src/REVISION
+```
+
+(or set `ASAP_GIT_COMMIT` in the website environment). Without it, reports
+show the rules hash and no commit.
+
+**Run limits (optional).** The extractor and the fragments check run in the
+`asap_run` container under `timeout` and `prlimit --as`. Defaults: 4 hours and
+32 GB for the extractor, 4 hours and 16 GB for the fragments check. To change
+them, set in the website environment `SCFAIR_EXTRACT_TIMEOUT_SECONDS`,
+`SCFAIR_EXTRACT_MEMORY_GB`, `SCFAIR_FRAGMENTS_TIMEOUT_SECONDS`,
+`SCFAIR_FRAGMENTS_MEMORY_GB`.
+
+**Unfinished file-check uploads.** The recurring task
+`expire_unfinished_compliance_uploads` (`src/config/recurring.yml`, every hour
+at minute 37) deletes file-check browser uploads with no chunk for 24 hours.
+It runs in the Solid Queue jobs process, as the other recurring tasks; no cron
+entry is needed. A user or guest session may hold at most 3 unfinished
+file-check uploads (10 per guest address).

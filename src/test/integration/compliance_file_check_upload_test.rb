@@ -63,7 +63,7 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
     body
   end
 
-  # The lookup the page makes before uploading (run() starts without an upload id).
+  # The lookup by name (the file-check page now asks by the upload id it recorded for the same file).
   def resume_lookup(filename)
     get '/fus/upload_status', params: { filename: filename, upload_type_name: 'compliance_file_check' }
     assert_response :success

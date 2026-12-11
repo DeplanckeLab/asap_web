@@ -4,6 +4,11 @@ import { complianceCheckReportMixin } from "controllers/concerns/compliance_chec
 
 // Resends from the chunk the server names (409, a chunk lost in transit) allowed per file before the upload fails.
 const MAX_UPLOAD_RESYNCS = 5
+// Uploads this browser started, most recent first: [{ key: "<kind>|<name>|<size>|<lastModified>", fuId }]. A run
+// resumes or reuses an upload only for the file it was made from (same name, size and modification time); any other
+// file is sent again, even one of the same name and size.
+const UPLOADS_STORAGE_KEY = "scfair-file-check-uploads"
+const MAX_RECORDED_UPLOADS = 20
 
 class IsolatedComplianceController extends Controller {
   static targets = [
@@ -450,11 +455,12 @@ class IsolatedComplianceController extends Controller {
     const totalChunks = Math.ceil(file.size / chunkSize)
     let startChunkIndex = 0
 
-    // Uploads are found by name and size, not by content. The same file already uploaded whole is checked again
-    // without being sent (queue_compliance_check); an unfinished upload of it is resumed.
-    const resumeInfo = await this.checkUploadStatus(file.name)
-    const sameFile = resumeInfo && resumeInfo.exists && resumeInfo.fu_id &&
-      resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size
+    // Only the upload recorded for this very file is looked up: already uploaded whole, it is checked again without
+    // being sent (queue_compliance_check); unfinished, it is resumed. Otherwise the file is sent again.
+    const recordedId = this.recordedUploadId("dataset", file)
+    const resumeInfo = recordedId ? await this.checkUploadStatus(file.name, { fuId: recordedId }) : null
+    const sameFile = this.isRecordedUpload(resumeInfo, recordedId, file)
+    if (resumeInfo && !sameFile) this.forgetUpload("dataset", file)
     if (sameFile && resumeInfo.complete && Number(resumeInfo.size) === file.size) {
       this.fuId = resumeInfo.fu_id
       this.updateTransferProgress(100, `${this.formatBytes(file.size)} (already uploaded)`)
@@ -490,6 +496,7 @@ class IsolatedComplianceController extends Controller {
         continue
       }
 
+      if (result.fu_id && String(result.fu_id) !== String(this.fuId)) this.recordUpload("dataset", file, result.fu_id)
       if (result.fu_id) this.fuId = result.fu_id
 
       const uploadedSize = result.uploaded_size || end
@@ -518,19 +525,20 @@ class IsolatedComplianceController extends Controller {
     let fuId = null
     let startChunkIndex = 0
 
-    // Reuse or resume only the same file: uploads are found by stored name (input_file.tsv.bgz), not by content.
-    const resumeInfo = await this.checkUploadStatus(file.name, {
-      fuId: this.fragmentsFuId,
-      extra: { compliance_input: "fragments" }
-    })
-    if (resumeInfo && resumeInfo.exists && resumeInfo.fu_id &&
-        resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size) {
+    // Reuse or resume only the upload recorded for this very file; otherwise it is sent again.
+    const recordedId = this.recordedUploadId("fragments", file)
+    const resumeInfo = recordedId
+      ? await this.checkUploadStatus(file.name, { fuId: recordedId, extra: { compliance_input: "fragments" } })
+      : null
+    if (this.isRecordedUpload(resumeInfo, recordedId, file)) {
       if (resumeInfo.complete && Number(resumeInfo.size) === file.size) {
         this.updateTransferProgress(100, `${this.formatBytes(file.size)} (already uploaded)`)
         return resumeInfo.fu_id
       }
       fuId = resumeInfo.fu_id
       startChunkIndex = Math.min(Math.floor((resumeInfo.size || 0) / chunkSize), totalChunks - 1)
+    } else if (resumeInfo) {
+      this.forgetUpload("fragments", file)
     }
 
     let resyncs = 0
@@ -551,6 +559,7 @@ class IsolatedComplianceController extends Controller {
         chunkIndex = error.resumeChunkIndex - 1
         continue
       }
+      if (result.fu_id && String(result.fu_id) !== String(fuId)) this.recordUpload("fragments", file, result.fu_id)
       if (result.fu_id) fuId = result.fu_id
 
       const uploadedSize = result.uploaded_size || end
@@ -567,6 +576,46 @@ class IsolatedComplianceController extends Controller {
   // upload goes on from that chunk, a few times at most.
   canResendFrom(error, resyncs) {
     return Number.isInteger(error.resumeChunkIndex) && error.resumeChunkIndex >= 0 && resyncs < MAX_UPLOAD_RESYNCS
+  }
+
+  // The upload this browser recorded for a file of this kind ("dataset" or "fragments"), or null.
+  recordedUploadId(kind, file) {
+    const key = this.uploadRecordKey(kind, file)
+    return this.readRecordedUploads().find((entry) => entry.key === key)?.fuId || null
+  }
+
+  recordUpload(kind, file, fuId) {
+    const key = this.uploadRecordKey(kind, file)
+    const entries = this.readRecordedUploads().filter((entry) => entry.key !== key)
+    if (fuId) entries.unshift({ key, fuId: String(fuId) })
+    try {
+      window.localStorage.setItem(UPLOADS_STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_RECORDED_UPLOADS)))
+    } catch (_error) {
+      // Storage disabled or full: the next run sends the file again.
+    }
+  }
+
+  forgetUpload(kind, file) {
+    this.recordUpload(kind, file, null)
+  }
+
+  uploadRecordKey(kind, file) {
+    return [kind, file.name, file.size, file.lastModified].join("|")
+  }
+
+  readRecordedUploads() {
+    try {
+      const entries = JSON.parse(window.localStorage.getItem(UPLOADS_STORAGE_KEY) || "[]")
+      return Array.isArray(entries) ? entries.filter((entry) => entry && typeof entry.key === "string" && entry.fuId) : []
+    } catch (_error) {
+      return []
+    }
+  }
+
+  // The server's answer is about the recorded upload, which still holds this file's name and size.
+  isRecordedUpload(resumeInfo, recordedId, file) {
+    return Boolean(resumeInfo && resumeInfo.exists && recordedId && String(resumeInfo.fu_id) === String(recordedId) &&
+      resumeInfo.filename === this.storedUploadName(file.name) && Number(resumeInfo.total_size) === file.size)
   }
 
   // The name the server keeps for an upload (FusController#upload_chunk strips these characters).

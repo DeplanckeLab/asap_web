@@ -335,10 +335,11 @@ class FusController < ApplicationController
            upload_type_id = upload_type_id_from_name_param
            scope = scope.where(upload_type: upload_type_id) if upload_type_id.present?
            if compliance_upload?(upload_type_id)
-             # File-check page. The stored name keeps only the extension (input_file.h5ad): match the file's own
-             # name too, so a run never resumes another file, and leave out URL downloads. The page resumes an
-             # unfinished upload of the same name and size, and reuses a finished one (dataset: a new check queued
-             # by queue_compliance_check; fragments file: named by the dataset upload) instead of sending it again.
+             # File check. The stored name keeps only the extension (input_file.h5ad): match the file's own
+             # name too, and leave out URL downloads. The file-check page itself asks by fu_id, for the upload it
+             # recorded for the same file (name, size, modification time): it resumes it unfinished, or reuses it
+             # finished (dataset: a new check queued by queue_compliance_check; fragments file: named by the
+             # dataset upload) instead of sending it again.
              scope = scope.where(name: filename.to_s.gsub(/[()\[\]#?$]/, ''), url: [nil, ''])
            end
            scope.order(created_at: :desc).first

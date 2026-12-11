@@ -33,7 +33,7 @@
   },
 
   "schema_fields": {
-    "_comment": "scFAIR schema 7.1.0 column names (core schema.md plus spatial and perturb extensions). Parsers emit obs.columns and var.columns only for fields in this list that are present in the source file. obs excludes columns covered by paired_field_definitions.",
+    "_comment": "scFAIR schema 7.1.0 column names (core schema.md plus spatial and perturb extensions). Parsers emit obs.columns and var.columns only for fields in this list that are present in the source file (obs includes the columns of paired_field_definitions; segment_id gets missing values and dtype only, no distinct values).",
     "obs": [
       "assay_ontology_term_id", "assay",
       "tissue_type",
@@ -50,7 +50,8 @@
       "is_primary_data",
       "suspension_type",
       "array_row", "array_col", "in_tissue", "spatial_library_id",
-      "genetic_perturbation_id", "genetic_perturbation_strategy"
+      "genetic_perturbation_id", "genetic_perturbation_strategy",
+      "segment_id"
     ],
     "var": [
       "feature_is_filtered",
@@ -113,14 +114,17 @@
         "matrix": {
           "n_obs": "integer — number of cells/observations",
           "n_vars": "integer — number of genes/features",
-          "encoding": "string optional — h5ad X encoding-type attribute (e.g. csr_matrix, dense)"
+          "encoding": "string optional — h5ad X encoding-type attribute (e.g. csr_matrix, dense)",
+          "obs_index_length": "integer optional — AnnData: length of the obs index (the column obs's _index attribute names, else _index or index); every matrix and obs column must have this many rows",
+          "var_index_length": "integer optional — AnnData: length of the var index; X and layers must have this many columns (raw.X: raw.var's)"
         },
         "structure": {
           "groups_present": "string[] — top-level HDF5 groups present (h5ad: obs, var, X, uns, obsm; loom: matrix, col_attrs, row_attrs, attrs)",
           "anndata_mapping_present": "boolean optional — loom /attrs/anndata_mapping dataset exists"
         },
         "obs": {
-          "column_names": "string[] — all observation metadata column names",
+          "column_names": "string[] — all observation metadata column names. Only the columns the checks use are read (schema_fields.obs, segment_id, the facet-only pairs such as organism, and columns with a uns {column}_colors key); the others are listed by name only",
+          "length_mismatches": "object optional — {column: length} for each of those columns whose length differs from the obs index (Loom: from n_obs); such a column is not read (its obs.columns entry has no values)",
           "declared_column_names": "string[] optional — h5ad obs column-order attribute when present",
           "category_counts": "object optional — for each obs column that has a uns {column}_colors key: {\"n_categories\": integer (declared categories, unused ones included; distinct values for non-categorical columns), \"categorical\": boolean}"
         },
@@ -132,7 +136,7 @@
           "entries": "object — per key: {\"kind\": \"scalar\" | \"array\" | \"group\", \"size\": integer (0 for an empty or blank value), \"shape\": integer[] and \"dtype\": string for arrays, \"values\": string[] for 1-D string arrays of at most 10000 elements (e.g. batch_condition, {column}_colors)}. Length-1 string datasets count as scalars."
         },
         "obsm": {
-          "keys": "string[] — embedding or coordinate array keys under obsm (values not stored)"
+          "keys": "string[] — every key under obsm (each described in the obsm section)"
         }
       }
     },
@@ -160,7 +164,8 @@
           "loom_path": "string — Loom only: the Loom dataset path (e.g. /matrix, /layers/X)",
           "shape": "integer[2] — rows (cells), columns (features)",
           "dtype": "string — numpy dtype of the stored values",
-          "readable": "boolean optional — false when the node is not a readable 2-D matrix (with error when reading failed)",
+          "readable": "boolean optional — false when the node is not a readable 2-D matrix, or when its declared shape does not match the file (indptr length, data and indices lengths, obs and var index lengths; checked from array shapes before anything is sized from the declared shape); error says why",
+          "zero_feature_indices": "integer[] optional — X and raw/X only, when raw.X exists: 0-based indices of the features (columns) without a non-zero value (feature_is_filtered rules)",
           "error": "string optional — read error",
           "n_stored": "integer — stored values (nnz of a sparse matrix, rows x columns of a dense one)",
           "n_values": "integer — rows x columns",
@@ -227,12 +232,18 @@
     },
 
     "obs": {
-      "description": "scFAIR schema obs columns not covered by paired_fields (distinct values), plus per-cell value combinations for cross-field rules. Only fields listed in schema_fields.obs are emitted.",
+      "description": "Every scFAIR schema obs column present (the ID and label columns of paired fields included, so an ID is validated even on cells without a label), the obs index, and per-cell value combinations for cross-field rules. Only fields listed in schema_fields.obs are emitted. A value is missing when its categorical code is -1, it is NaN or None, it is masked in a nullable array, or it is an empty or whitespace-only string; other values are kept as stored (not stripped).",
       "shape": {
         "columns": {
           "field_name": {
-            "distinct_values": "string[] — every unique non-empty value across all cells, in first-seen order (safety limit 100000)",
+            "distinct_values": "string[] — every unique value that is not missing, as stored (not stripped), in first-seen order (safety limit 100000)",
             "truncated": "boolean — optional; true only when distinct_values hit the safety limit",
+            "n_missing": "integer — observations without a value",
+            "missing_examples": "string[] optional — up to 3 obs index values of observations without a value (\"row <n>\" without an index)",
+            "dtype": "string optional — .h5ad, Zarr, h5mu (not Loom): storage type: numpy dtype (bool, int64, float64), \"str\", \"categorical[<categories dtype>]\" (categorical[str] for string categories), or the encoding-type of another group (nullable-boolean, nullable-integer, string-array, ...)",
+            "n_unused_categories": "integer optional — categorical columns: declared categories that no observation uses",
+            "unused_categories": "string[] optional — up to 20 of them",
+            "readable": "boolean optional — false when the column exists but could not be read as a 1-D column (dtype still given)",
             "value_counts": "[{\"value\": string, \"n_cells\": integer}] — uncapped; for the categorical fields without an ontology ID (tissue_type, suspension_type, donor_id, is_primary_data, perturbation_types, strain_or_genetic_background, genetic_perturbation_id, genetic_perturbation_strategy, in_tissue). Facets only, not read by validation."
           }
         },
@@ -240,9 +251,19 @@
           "_note": "Distinct per-cell tuples of small obs column groups, so validators know which values occur on the same cell. Groups (OBS_COMBINATIONS in the parser): assay_suspension [assay_ontology_term_id, suspension_type]; tissue_context [tissue_type, tissue_ontology_term_id, cell_type_ontology_term_id]; donor_context [tissue_type, donor_id, development_stage_ontology_term_id, sex_ontology_term_id, self_reported_ethnicity_ontology_term_id]; spatial_spots [in_tissue, cell_type_ontology_term_id]; experimental_condition [experimental_condition_ontology_term_id, experimental_condition, perturbation_types]; genetic_perturbation [genetic_perturbation_id, genetic_perturbation_strategy, perturbation_types]. A group is emitted when at least two of its columns are present.",
           "group_name": {
             "columns": "string[] — the group's columns present in the file, in group order",
-            "rows": "array[] — [value_1, ..., value_n, n_cells]: one row per distinct tuple, values in columns order (null for a blank cell value), sorted by decreasing n_cells",
-            "truncated": "boolean — optional; true only when the group hit its safety limit of 100000 distinct tuples"
+            "rows": "array[] — [value_1, ..., value_n, n_cells]: one row per distinct tuple, values in columns order (stripped; null for a missing cell value), sorted by decreasing n_cells",
+            "truncated": "boolean — optional; true only when the group has more than 100000 distinct tuples: rows keeps the most frequent ones, and the checks reading the group report it as not fully verified",
+            "n_rows_total": "integer optional — with truncated: distinct tuples in the file",
+            "n_cells_not_listed": "integer optional — with truncated: cells whose tuple is not in rows"
           }
+        },
+        "index": {
+          "_note": "The obs index (observation names, which MUST be unique). Loom: the CellID col_attr (or the anndata_mapping obs_index_key).",
+          "n": "integer — observations",
+          "n_missing": "integer — blank names",
+          "n_duplicated": "integer — observations whose name an earlier observation already uses",
+          "n_duplicated_values": "integer — names used more than once",
+          "duplicated_examples": "string[] — up to 3 of these names"
         },
         "segment_ids": {
           "_note": "Optional; only when obs has both spatial_library_id and segment_id (schema_spatial.md segment_id). One entry per spatial_library_id value, computed over every cell: segment_id values other than \"na\" that occur on several cells of the library, and values that are not a segment_id of any compartment of uns/spatial/<library_id>/segmentation (a library without segmentation allows only \"na\"). Counts are numbers of distinct values; examples are capped at 3.",
@@ -262,28 +283,43 @@
     },
 
     "var": {
-      "description": "scFAIR schema var columns — one value per feature row for every feature (length n_vars), row-aligned with the source var index. Only fields listed in schema_fields.var are emitted. var.index is included when present in the source file.",
+      "description": "scFAIR schema var columns — one value per feature row for every feature (length n_vars), row-aligned with the source var index. Only fields listed in schema_fields.var are emitted (and read). var.index is included when present in the source file: the column the var _index attribute names, else _index or index.",
       "shape": {
         "index": {
           "per_feature_values": "string[] — feature identifiers (var names / index)"
         },
         "columns": {
           "field_name": {
-            "per_feature_values": "string[] — one value per feature row"
+            "per_feature_values": "string[] — one value per feature row",
+            "dtype": "string optional — .h5ad, Zarr, h5mu (not Loom): storage type, as for obs columns (feature_is_filtered must be bool)"
           }
         }
       }
     },
 
     "obsm": {
-      "description": "Embedding or coordinate arrays under obsm — metadata only, not matrix values. Every key includes shape, dtype, has_inf, has_nan.",
+      "description": "Every key under obsm — metadata only, not matrix values. An array has type \"array\", shape, dtype, dtype_kind, has_inf, has_nan and all_nan (scanned in blocks of rows); any other value (a sparse matrix, a dataframe, another group) has its encoding-type as type and its shape, so it is reported rather than dropped.",
       "shape": {
         "embedding_key": {
-          "type": "array",
+          "type": "string — \"array\", or the encoding-type of another value (csr_matrix, csc_matrix, dataframe, group)",
           "shape": "integer[] — array dimensions (row-major, same order as NumPy/HDF5)",
-          "dtype": "string",
+          "dtype": "string — arrays only",
+          "dtype_kind": "string — arrays only: numpy dtype kind (f, i, u, b, U, O, ...)",
           "has_inf": "boolean — true if any +Inf/-Inf value is present",
-          "has_nan": "boolean — true if any NaN value is present"
+          "has_nan": "boolean — true if any NaN value is present",
+          "all_nan": "boolean — true if every value is NaN"
+        }
+      }
+    },
+
+    "obsp": {
+      "description": "AnnData only: every key under obsp; the sections varm and varp have the same layout (null when the group is absent; .h5mu: those of the global object for obsp, of mod['rna'] for varm and varp, and each multiome modality has its own). The size of each value MUST NOT be zero.",
+      "shape": {
+        "key": {
+          "type": "string — \"array\", or the encoding-type of a sparse matrix or other group",
+          "shape": "integer[] — array dimensions, or the shape attribute of a sparse matrix",
+          "size": "integer — stored values: array size, or the length of a sparse matrix's data",
+          "dtype": "string — arrays only"
         }
       }
     },

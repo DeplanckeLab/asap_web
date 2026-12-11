@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,7 +131,11 @@ SCHEMA_OBS_FIELDS = [
     "spatial_library_id",
     "genetic_perturbation_id",
     "genetic_perturbation_strategy",
+    "segment_id",
 ]
+# Schema obs columns with one value per cell (segment_id): missing values and dtype only, no distinct values
+# (obs.segment_ids summarises them per library).
+VALUES_NOT_LISTED_OBS_FIELDS = {"segment_id"}
 
 SCHEMA_VAR_FIELDS = [
     "feature_is_filtered",
@@ -288,14 +293,7 @@ def obs_column(distinct_values: list[str]) -> dict[str, Any]:
 
 
 def value_counts(values: list[str | None]) -> list[dict[str, Any]]:
-    counts: dict[str, int] = {}
-    for raw in values:
-        if raw is None:
-            continue
-        val = str(raw).strip()
-        if val:
-            counts[val] = counts.get(val, 0) + 1
-    return [{"value": val, "n_cells": n} for val, n in counts.items()]
+    return ObsColumn.from_values(values).value_counts()
 
 
 def var_column(per_feature_values: list[str]) -> dict[str, Any]:
@@ -306,13 +304,26 @@ def paired_block(label_field: str, pairs: list[dict[str, str]]) -> dict[str, Any
     return {"label_field": label_field, "pairs": pairs}
 
 
-def array_meta(shape: tuple | list, dtype: str, has_inf: bool = False, has_nan: bool = False) -> dict[str, Any]:
+def dtype_kind(dtype: str) -> str | None:
+    """numpy kind of a recorded dtype ("f", "i", "u", "b", "U", "O", ...), None when it does not parse."""
+    if dtype == "str":
+        return "U"
+    try:
+        return np.dtype(dtype).kind
+    except (TypeError, ValueError):
+        return None
+
+
+def array_meta(shape: tuple | list, dtype: str, has_inf: bool = False, has_nan: bool = False,
+               all_nan: bool = False) -> dict[str, Any]:
     return {
         "type": "array",
         "shape": [int(s) for s in shape],
         "dtype": dtype,
+        "dtype_kind": dtype_kind(dtype),
         "has_inf": bool(has_inf),
         "has_nan": bool(has_nan),
+        "all_nan": bool(all_nan),
     }
 
 
@@ -327,52 +338,221 @@ def normalize_hwc_shape(shape: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def truncate_unique(values: list[str | None], max_n: int = MAX_DISTINCT) -> tuple[list[str], bool]:
-    """Distinct non-blank values in first-seen order, and whether max_n cut the list short."""
-    seen: set[str] = set()
-    out: list[str] = []
-    for raw in values:
-        if raw is None:
-            continue
-        val = str(raw).strip()
-        if not val or val in seen:
-            continue
-        if len(out) >= max_n:
-            return out, True
-        seen.add(val)
-        out.append(val)
-    return out, False
+    """Distinct values (not blank, as stored) in first-seen order, and whether max_n cut the list short."""
+    return ObsColumn.from_values(values).distinct(max_n)
 
 
-def build_obs_combinations(obs_series: dict[str, list[str | None]], obs_cols: list[str]) -> dict[str, Any]:
+# obs columns (and Loom col_attrs) are held as integer codes into their distinct values (ObsColumn), never as
+# one Python string per cell: a 2M-cell dataset with 100 QC columns would otherwise need about 14 GB (A4).
+# A value is missing when its categorical code is -1 (or out of range), it is None or NaN, it is masked in a
+# nullable array, or it is a string that is empty or only whitespace (schema.md: a REQUIRED obs column has a
+# value on every observation). Values keep their stored text (not stripped), so the validator sees " || "
+# delimiters and spaces as written.
+def is_missing_text(value: str | None) -> bool:
+    return value is None or not value.strip()
+
+
+class ObsColumn:
+    """One obs column as codes (one per observation, -1 when missing) into categories (decoded str)."""
+
+    def __init__(self, codes: np.ndarray, categories: list[str | None], declared: bool = False):
+        bad = [i for i, value in enumerate(categories) if is_missing_text(value)]
+        codes = np.asarray(codes)
+        if codes.dtype.kind != "i":
+            codes = codes.astype(np.int64)
+        elif not codes.flags.writeable:
+            codes = codes.copy()
+        n = len(categories)
+        codes[(codes < 0) | (codes >= n)] = -1
+        if bad:
+            lut = np.arange(n, dtype=np.int64)
+            lut[bad] = -1
+            valid = codes >= 0
+            codes = np.where(valid, lut[np.where(valid, codes, 0)], -1).astype(codes.dtype, copy=False)
+        self.codes = codes
+        self.categories = [value if value is not None else "" for value in categories]
+        # Declared categories (an AnnData categorical): unused ones are reported (they show in readers' legends).
+        self.declared = declared
+
+    @classmethod
+    def from_values(cls, values: list[str | None]) -> "ObsColumn":
+        """From per-cell values (self-tests, small columns)."""
+        index: dict[str | None, int] = {}
+        codes = np.fromiter((index.setdefault(v, len(index)) for v in values), dtype=np.int64, count=len(values))
+        return cls(codes, [None if v is None else str(v) for v in index])
+
+    def __len__(self) -> int:
+        return int(self.codes.shape[0])
+
+    @property
+    def n_missing(self) -> int:
+        return int(np.count_nonzero(self.codes < 0))
+
+    def missing_rows(self, limit: int) -> list[int]:
+        return [int(i) for i in np.flatnonzero(self.codes < 0)[:limit]]
+
+    def counts(self) -> np.ndarray:
+        valid = self.codes[self.codes >= 0]
+        return np.bincount(valid, minlength=len(self.categories)) if valid.size else np.zeros(len(self.categories), dtype=np.int64)
+
+    def first_seen(self) -> np.ndarray:
+        """Codes of the values used, in the order of their first observation."""
+        valid = self.codes[self.codes >= 0]
+        if not valid.size:
+            return np.zeros(0, dtype=np.int64)
+        used, first = np.unique(valid, return_index=True)
+        return used[np.argsort(first, kind="stable")]
+
+    def distinct(self, max_n: int = MAX_DISTINCT) -> tuple[list[str], bool]:
+        order = self.first_seen()
+        return [self.categories[i] for i in order[:max_n].tolist()], bool(order.size > max_n)
+
+    def value_counts(self) -> list[dict[str, Any]]:
+        """Cells per value (facets), values stripped: values equal once stripped are counted together."""
+        codes, names = self.stripped()
+        return ObsColumn(codes, names).value_counts_as_stored()
+
+    def value_counts_as_stored(self) -> list[dict[str, Any]]:
+        counts = self.counts()
+        return [{"value": self.categories[i], "n_cells": int(counts[i])} for i in self.first_seen().tolist()]
+
+    def unused(self) -> list[str]:
+        if not self.declared:
+            return []
+        counts = self.counts()
+        return [value for i, value in enumerate(self.categories) if counts[i] == 0 and not is_missing_text(value)]
+
+    def value(self, row: int) -> str | None:
+        code = int(self.codes[row])
+        return self.categories[code] if code >= 0 else None
+
+    def values_list(self) -> list[str | None]:
+        cats = self.categories
+        return [cats[c] if c >= 0 else None for c in self.codes.tolist()]
+
+    def stripped(self) -> tuple[np.ndarray, list[str]]:
+        """Codes and categories with the values stripped (values equal once stripped share one code)."""
+        index: dict[str, int] = {}
+        lut = np.array([index.setdefault(value.strip(), len(index)) for value in self.categories] or [0], dtype=np.int64)
+        valid = self.codes >= 0
+        return np.where(valid, lut[np.where(valid, self.codes, 0)], -1), list(index)
+
+
+def factorize_array(raw: np.ndarray, mask: np.ndarray | None = None) -> ObsColumn | None:
+    """A 1-D stored array (numbers, bool, fixed-width or variable-length strings) as an ObsColumn."""
+    if raw.ndim != 1:
+        return None
+    n = raw.shape[0]
+    kind = raw.dtype.kind
+    valid = np.ones(n, dtype=bool) if mask is None else ~mask[:n].astype(bool)
+    if kind in "biuf":
+        if kind == "f":
+            valid &= ~np.isnan(raw)
+        uniq, inverse = np.unique(raw[valid], return_inverse=True)
+        codes = np.full(n, -1, dtype=np.int64)
+        codes[valid] = inverse.reshape(-1)
+        return ObsColumn(codes, [str(v) for v in uniq.tolist()])
+    if kind in "SU":
+        uniq, inverse = np.unique(raw, return_inverse=True)
+        codes = inverse.reshape(-1).astype(np.int64)
+        categories = [decode_obs_value(v) for v in uniq.tolist()]
+    else:
+        # Object arrays (h5py vlen strings, Zarr VLenUTF8): hash-based, one dict entry per distinct value.
+        index: dict[Any, int] = {}
+        codes = np.fromiter((index.setdefault(v, len(index)) for v in raw), dtype=np.int64, count=n)
+        categories = [object_text(v) for v in index]
+    codes[~valid] = -1
+    return ObsColumn(codes, categories)
+
+
+def object_text(value: Any) -> str | None:
+    if value is None or (isinstance(value, float) and value != value):
+        return None
+    return decode_obs_value(value)
+
+
+def as_obs_columns(obs_series: dict[str, Any]) -> dict[str, ObsColumn]:
+    """obs columns as ObsColumn (per-cell lists, as the self-tests write them, are factorized)."""
+    return {key: value if isinstance(value, ObsColumn) else ObsColumn.from_values(value)
+            for key, value in obs_series.items() if value is not None}
+
+
+def column_length(node: Any) -> int | None:
+    """Number of values of a stored column, from its shape (nothing is read)."""
+    if is_array(node):
+        return int(node.shape[0]) if node.ndim >= 1 else None
+    if is_group(node):
+        enc = decode_attr(node.attrs.get("encoding-type", ""))
+        key = "codes" if enc == "categorical" else "values"
+        if key in node and is_array(node[key]) and node[key].ndim >= 1:
+            return int(node[key].shape[0])
+    return None
+
+
+def read_obs_column(node: Any) -> ObsColumn | None:
+    """A dataframe column (categorical, string array, nullable array or plain array) as an ObsColumn, or None."""
+    if is_array(node):
+        return factorize_array(np.asarray(node[()]))
+    if not is_group(node):
+        return None
+    enc = decode_attr(node.attrs.get("encoding-type", ""))
+    if enc == "categorical" and "codes" in node and "categories" in node:
+        return ObsColumn(np.asarray(node["codes"][()]), read_h5py_category_values(node["categories"]), declared=True)
+    if (enc in STRING_ARRAY_ENCODINGS or str(enc).startswith("nullable-")) and "values" in node and is_array(node["values"]):
+        mask = np.asarray(node["mask"][()]).astype(bool) if "mask" in node and is_array(node["mask"]) else None
+        return factorize_array(np.asarray(node["values"][()]), mask)
+    return None
+
+
+def build_obs_combinations(obs_series: dict[str, ObsColumn], obs_cols: list[str]) -> dict[str, Any]:
     """Distinct per-cell tuples for each OBS_COMBINATIONS group with at least two present columns.
 
-    Rows are [value_1, ..., value_n, n_cells] in the order of "columns"; a blank or missing cell
-    value is null. Rows are sorted by decreasing n_cells.
+    Rows are [value_1, ..., value_n, n_cells] in the order of "columns" (values stripped); a blank or
+    missing cell value is null. Rows are sorted by decreasing n_cells. A group with more than
+    MAX_COMBINATION_ROWS distinct tuples keeps the most frequent ones and is flagged "truncated", with the
+    number of tuples (n_rows_total) and of cells (n_cells_not_listed) left out.
     """
+    obs_series = as_obs_columns(obs_series)
     out: dict[str, Any] = {}
     for name, wanted in OBS_COMBINATIONS.items():
-        columns = [col for col in wanted if col in obs_cols and obs_series.get(col)]
+        columns = [col for col in wanted if col in obs_cols and obs_series.get(col) is not None and len(obs_series[col])]
         if len(columns) < 2:
             continue
-        series = [obs_series[col] for col in columns]
-        n = min(len(values) for values in series)
-        counts: dict[tuple, int] = {}
-        truncated = False
-        for i in range(n):
-            key = tuple(
-                (str(values[i]).strip() or None) if values[i] is not None else None
-                for values in series
-            )
-            if key not in counts and len(counts) >= MAX_COMBINATION_ROWS:
-                truncated = True
-                continue
-            counts[key] = counts.get(key, 0) + 1
-        if not counts:
+        stripped = [obs_series[col].stripped() for col in columns]
+        n = min(codes.shape[0] for codes, _ in stripped)
+        radices = [len(cats) + 1 for _, cats in stripped]
+        if math.prod(radices) < 2 ** 62:
+            # One int64 key per cell (mixed radix, 0 = missing), decoded back for the distinct keys only.
+            key = np.zeros(n, dtype=np.int64)
+            for (codes, _), radix in zip(stripped, radices):
+                key = key * radix + (codes[:n] + 1)
+            uniq_keys, first, counts = np.unique(key, return_index=True, return_counts=True)
+            uniq = []
+            for value in uniq_keys.tolist():
+                digits = []
+                for radix in reversed(radices):
+                    value, digit = divmod(value, radix)
+                    digits.append(digit)
+                uniq.append(digits[::-1])
+        else:
+            stacked = np.stack([codes[:n] + 1 for codes, _ in stripped], axis=1)
+            uniq_rows, first, counts = np.unique(stacked, axis=0, return_index=True, return_counts=True)
+            uniq = uniq_rows.tolist()
+        merged: dict[tuple, list[int]] = {}
+        for row, first_row, n_cells in zip(uniq, first.tolist(), counts.tolist()):
+            key = tuple((cats[code - 1] or None) if code > 0 else None for code, (_, cats) in zip(row, stripped))
+            entry = merged.setdefault(key, [0, first_row])
+            entry[0] += n_cells
+            entry[1] = min(entry[1], first_row)
+        if not merged:
             continue
-        rows = [list(key) + [n_cells] for key, n_cells in sorted(counts.items(), key=lambda kv: -kv[1])]
-        block: dict[str, Any] = {"columns": columns, "rows": rows}
-        if truncated:
+        ordered = sorted(merged.items(), key=lambda kv: (-kv[1][0], kv[1][1]))
+        kept = ordered[:MAX_COMBINATION_ROWS]
+        block: dict[str, Any] = {"columns": columns, "rows": [list(key) + [entry[0]] for key, entry in kept]}
+        if len(ordered) > len(kept):
             block["truncated"] = True
+            block["n_rows_total"] = len(ordered)
+            block["n_cells_not_listed"] = int(sum(entry[0] for _, entry in ordered[len(kept):]))
         out[name] = block
     return out
 
@@ -432,35 +612,13 @@ def read_h5py_category_values(categories_node: h5py.Dataset | h5py.Group) -> lis
 
 
 def read_string_series(group: h5py.Group, key: str) -> list[str | None]:
+    """Per-row values of a dataframe column (var columns, segment ids: small; obs columns use ObsColumn).
+    Missing values (see ObsColumn) are None; nullable arrays (nullable-boolean, -integer, -string-array) read
+    with their mask."""
     if key not in group:
         return []
-    node = group[key]
-    if is_array(node):
-        raw = node[()]
-        if isinstance(raw, np.ndarray):
-            items = raw.tolist()
-        elif isinstance(raw, (list, tuple)):
-            items = list(raw)
-        else:
-            items = [raw]
-        return [decode_obs_value(v) for v in items]
-
-    if is_group(node):
-        enc = decode_attr(node.attrs.get("encoding-type", ""))
-        if enc == "categorical" and "codes" in node and "categories" in node:
-            codes = node["codes"][()]
-            cats = read_h5py_category_values(node["categories"])
-            code_list = codes.tolist() if isinstance(codes, np.ndarray) else list(codes)
-            out: list[str | None] = []
-            for code in code_list:
-                if code is None or code < 0 or code >= len(cats):
-                    out.append(None)
-                    continue
-                out.append(cats[code])
-            return out
-        if enc in STRING_ARRAY_ENCODINGS and "values" in node:
-            return read_h5py_encoded_string_series(node, enc)
-    return []
+    column = read_obs_column(group[key])
+    return column.values_list() if column is not None else []
 
 
 def read_dataset_scalar(group: h5py.Group, key: str) -> Any | None:
@@ -528,7 +686,7 @@ def describe_uns_entries(group: h5py.Group) -> dict[str, Any]:
     return out
 
 
-def obs_category_count(group: h5py.Group, key: str, series: list[str | None] | None) -> dict[str, Any] | None:
+def obs_category_count(group: h5py.Group, key: str, series: ObsColumn | None) -> dict[str, Any] | None:
     """Number of categories of an obs column (anndata cat.categories.size), for {column}_colors.
 
     Categorical columns report their declared categories, unused ones included; other columns
@@ -541,17 +699,20 @@ def obs_category_count(group: h5py.Group, key: str, series: list[str | None] | N
         return {"n_categories": len(read_h5py_category_values(node["categories"])), "categorical": True}
     if series is None:
         return None
-    return {"n_categories": len({v for v in series if v is not None and str(v).strip()}), "categorical": False}
+    if isinstance(series, list):
+        series = ObsColumn.from_values(series)
+    return {"n_categories": len({value.strip() for value in series.distinct(len(series) + 1)[0]}), "categorical": False}
 
 
 def build_obs_category_counts(
     group: h5py.Group | None,
-    obs_series: dict[str, list[str | None]],
+    obs_series: dict[str, ObsColumn],
     uns_keys: list[str],
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if group is None:
         return out
+    obs_series = as_obs_columns(obs_series)
     for key in uns_keys:
         if not key.endswith(COLORS_SUFFIX):
             continue
@@ -605,6 +766,9 @@ def describe_raw(f: h5py.File, var_index: list[str] | None, var_columns: dict[st
                     continue
                 raw_values = [str(v) if v is not None else "" for v in read_string_series(raw["var"], col)]
                 columns[col] = raw_var_column(raw_values, var_values.get(col))
+                dtype = column_dtype(raw["var"], col)
+                if dtype:
+                    columns[col]["dtype"] = dtype
             out["var"]["columns"] = columns
     return out
 
@@ -695,10 +859,13 @@ def matrix_parts(node: Any) -> dict[str, Any] | None:
 
 
 class MatrixScan:
-    """Accumulates the value and row statistics of one matrix over its blocks."""
+    """Accumulates the value and row statistics of one matrix over its blocks; with features, also which
+    columns (features) hold a non-zero value (feature_is_filtered against X and raw.X)."""
 
-    def __init__(self, n_rows: int, n_cols: int, content: bool):
+    def __init__(self, n_rows: int, n_cols: int, content: bool, features: bool = False):
         self.content = content
+        self.n_rows = n_rows
+        self.n_cols = n_cols
         self.n_nonzero = 0
         self.n_explicit_zeros = 0
         self.n_nonfinite = 0
@@ -706,10 +873,21 @@ class MatrixScan:
         self.n_non_integer = 0
         self.non_integer_examples: list[float] = []
         self.integer_dtype = False
+        self.feature_nonzero = np.zeros(n_cols, dtype=bool) if features else None
         if content:
             self.row_nonzero = np.zeros(n_rows, dtype=bool)
             self.hashes = np.zeros((n_rows, 2), dtype=np.uint64)
             self.weight = mix64(np.arange(n_cols, dtype=np.uint64) + _HASH_SEED)
+
+    def zero_features(self) -> list[int] | None:
+        """Indices of the columns without any non-zero value (None unless features were tracked)."""
+        if self.feature_nonzero is None:
+            return None
+        return np.flatnonzero(~self.feature_nonzero).tolist()
+
+    def check_indices(self, indices: np.ndarray, bound: int, what: str) -> None:
+        if indices.size and (int(indices.min()) < 0 or int(indices.max()) >= bound):
+            raise ValueError(f"{what} index out of range (0..{bound - 1})")
 
     def values(self, data: np.ndarray, stored_zeros_count: bool) -> np.ndarray:
         """Counts over one block of values; returns the non-zero mask."""
@@ -750,7 +928,10 @@ class MatrixScan:
         return [first, second]
 
     def csr_block(self, row0: int, indptr: np.ndarray, data: np.ndarray, indices: np.ndarray) -> None:
+        self.check_indices(indices, self.n_cols, "column")
         nonzero = self.values(data, stored_zeros_count=True)
+        if self.feature_nonzero is not None:
+            self.feature_nonzero[indices[nonzero]] = True
         if not self.content:
             return
         offsets = (indptr - indptr[0]).astype(np.int64)
@@ -762,7 +943,12 @@ class MatrixScan:
             self.hashes[rows, k] = cumulative[offsets[1:]] - cumulative[offsets[:-1]]
 
     def csc_block(self, col0: int, indptr: np.ndarray, data: np.ndarray, indices: np.ndarray) -> None:
+        self.check_indices(indices, self.n_rows, "row")
         nonzero = self.values(data, stored_zeros_count=True)
+        if self.feature_nonzero is not None:
+            offsets = (indptr - indptr[0]).astype(np.int64)
+            counts = np.concatenate(([0], np.cumsum(nonzero, dtype=np.int64)))
+            self.feature_nonzero[col0:col0 + len(indptr) - 1] |= (counts[offsets[1:]] - counts[offsets[:-1]]) > 0
         if not self.content:
             return
         rows = indices.astype(np.int64)
@@ -780,6 +966,8 @@ class MatrixScan:
         """Rows row0.. and columns col0.. of a dense matrix. Accumulates: a row read in several tiles (a Loom
         matrix, read in chunk-aligned tiles of features x cells) gets the same hash as a row read at once."""
         nonzero = self.values(block, stored_zeros_count=False)
+        if self.feature_nonzero is not None:
+            self.feature_nonzero[col0:col0 + block.shape[1]] |= nonzero.any(axis=0)
         if not self.content:
             return
         # Only the non-zero entries are hashed (a zero adds nothing to a row hash), in row-major order, so each
@@ -820,15 +1008,52 @@ def duplicate_rows(hashes: np.ndarray, rows: np.ndarray) -> tuple[int, list[tupl
     return n_duplicates, examples
 
 
+def shape_mismatch(info: dict[str, Any], node: Any, expected: tuple[int | None, int | None] | None) -> str | None:
+    """Why the shape a matrix declares cannot be trusted, or None. The shape attribute of a sparse matrix is only
+    a declaration: it must match the length of indptr (rows + 1 for CSR, columns + 1 for CSC), the stored data
+    and indices, and the obs and var indexes (expected: their lengths, None when unknown). Nothing is read but
+    array shapes, so no memory is allocated from a declared size before it is checked."""
+    n_rows, n_cols = info["shape"]
+    issues = []
+    if info["encoding"] != "array":
+        n_indptr = int(node["indptr"].shape[0]) if node["indptr"].ndim == 1 else -1
+        outer = n_rows if info["encoding"] == "csr_matrix" else n_cols
+        if n_indptr != outer + 1:
+            issues.append(f"indptr has {n_indptr} values ({outer + 1} expected)")
+        if node["data"].shape[:1] != node["indices"].shape[:1]:
+            issues.append(f"data has {node['data'].shape[0]} values and indices {node['indices'].shape[0]}")
+    if expected is not None:
+        if expected[0] is not None and n_rows != expected[0]:
+            issues.append(f"{n_rows} rows for {expected[0]} observations in the obs index")
+        if expected[1] is not None and n_cols != expected[1]:
+            issues.append(f"{n_cols} columns for {expected[1]} features in the var index")
+        # The axis indptr does not bound (CSR columns, CSC rows) is checked against its index only.
+        if info["encoding"] == "csr_matrix" and expected[1] is None:
+            issues.append(f"its {n_cols} columns cannot be checked: no var index")
+        if info["encoding"] == "csc_matrix" and expected[0] is None:
+            issues.append(f"its {n_rows} rows cannot be checked: no obs index")
+    if not issues:
+        return None
+    return f"declared shape {n_rows} x {n_cols} does not match the file: {'; '.join(issues)}"
+
+
 def summarize_matrix(node: Any, content: bool, row_groups: dict[str, np.ndarray] | None = None,
-                     obs_names: Any = None) -> dict[str, Any] | None:
+                     obs_names: Any = None, expected: tuple[int | None, int | None] | None = None,
+                     features: bool = False) -> dict[str, Any] | None:
     """Encoding, dtype and zeros of a matrix; with content, the counts rules (see MATRIX_BLOCK_VALUES).
-    row_groups: named boolean masks over the rows (e.g. in_tissue values), each summarised apart."""
+    row_groups: named boolean masks over the rows (e.g. in_tissue values), each summarised apart.
+    expected: (n_obs, n_vars) from the obs and var indexes; a matrix whose shape does not match them (or its own
+    indptr) is unreadable. features: also list the columns without a non-zero value (zero_feature_indices)."""
     info = matrix_parts(node)
     if info is None or info.get("readable") is False:
         return info
+    mismatch = shape_mismatch(info, node, expected)
+    if mismatch:
+        info["readable"] = False
+        info["error"] = mismatch
+        return info
     n_rows, n_cols = info["shape"]
-    scan = MatrixScan(n_rows, n_cols, content)
+    scan = MatrixScan(n_rows, n_cols, content, features)
     try:
         if info["encoding"] == "array":
             step = max(1, MATRIX_BLOCK_VALUES // max(n_cols, 1))
@@ -838,6 +1063,8 @@ def summarize_matrix(node: Any, content: bool, row_groups: dict[str, np.ndarray]
         else:
             indptr = np.asarray(node["indptr"][()], dtype=np.int64)
             data_node, indices_node = node["data"], node["indices"]
+            if indptr.size and (indptr[0] != 0 or int(indptr[-1]) != int(data_node.shape[0]) or np.any(np.diff(indptr) < 0)):
+                raise ValueError(f"indptr must start at 0, be non-decreasing and end at the {data_node.shape[0]} stored values")
             block = scan.csr_block if info["encoding"] == "csr_matrix" else scan.csc_block
             n_outer = len(indptr) - 1
             start = 0
@@ -856,6 +1083,9 @@ def summarize_matrix(node: Any, content: bool, row_groups: dict[str, np.ndarray]
     info["n_zeros"] = n_rows * n_cols - scan.n_nonzero
     if info["encoding"] != "array":
         info["n_explicit_zeros"] = scan.n_explicit_zeros
+    zero_features = scan.zero_features()
+    if zero_features is not None:
+        info["zero_feature_indices"] = zero_features
     if not content:
         return info
     return add_counts_summary(info, scan, n_rows, row_groups, obs_names)
@@ -894,35 +1124,49 @@ def row_summary(scan: MatrixScan, rows: np.ndarray, obs_names: Any) -> dict[str,
     }
 
 
-def in_tissue_groups(obs_series: dict[str, list[str | None]]) -> dict[str, np.ndarray] | None:
+def in_tissue_groups(obs_series: dict[str, ObsColumn]) -> dict[str, np.ndarray] | None:
     """Rows per obs['in_tissue'] value (Visium raw matrix rules), or None without the column."""
     series = obs_series.get("in_tissue")
-    if not series:
+    if series is None or not len(series):
         return None
+    if isinstance(series, list):
+        series = ObsColumn.from_values(series)
 
-    def as_int(value: str | None) -> int | None:
+    def as_int(value: str | None) -> int:
         try:
             number = float(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):
-            return None
-        return int(number) if number in (0.0, 1.0) else None
+            return -1
+        return int(number) if number in (0.0, 1.0) else -1
 
-    values = np.array([as_int(v) if v is not None else None for v in series], dtype=object)
+    lut = np.array([as_int(value) for value in series.categories] or [-1], dtype=np.int64)
+    valid = series.codes >= 0
+    values = np.where(valid, lut[np.where(valid, series.codes, 0)], -1)
     return {f"in_tissue={flag}": values == flag for flag in (1, 0)}
 
 
-def summarize_matrices(data: Any, obs_series: dict[str, list[str | None]], obs_group: Any = None) -> dict[str, Any]:
-    """X, raw/X and every layer; the raw matrix (raw/X, or X without raw/X) with the counts rules."""
+def index_length(group: Any) -> int | None:
+    """Number of rows of an AnnData dataframe (obs, var, raw.var), from the shape of its index."""
+    if group is None or not is_group(group):
+        return None
+    for key in dataframe_index_keys(group):
+        length = column_length(group[key])
+        if length is not None:
+            return length
+    return None
+
+
+def summarize_matrices(data: Any, obs_series: dict[str, ObsColumn], n_obs: int | None,
+                       obs_names: Any = None) -> dict[str, Any]:
+    """X, raw/X and every layer; the raw matrix (raw/X, or X without raw/X) with the counts rules. Each matrix
+    must have the shape of the obs index (n_obs) and var index (raw.X: raw.var), else it is unreadable. With
+    raw.X, X and raw.X also list their all-zero features (feature_is_filtered rules). obs_names: a callable
+    returning the observation names (examples), read only when needed."""
     raw_present = "raw" in data and is_group(data["raw"]) and "X" in data["raw"]
     raw_path = "raw/X" if raw_present else "X"
     groups = in_tissue_groups(obs_series)
-    cache: dict[str, Any] = {}
-
-    def obs_names() -> list[str] | None:
-        if "names" not in cache:
-            cache["names"] = resolve_var_index_series(obs_group) if obs_group is not None and is_group(obs_group) else None
-        return cache["names"]
-
+    n_vars = index_length(data["var"]) if "var" in data else None
+    n_raw_vars = index_length(data["raw"]["var"]) if raw_present and "var" in data["raw"] else None
     paths = ["X"] + (["raw/X"] if raw_present else [])
     if "layers" in data and is_group(data["layers"]):
         paths += [f"layers/{key}" for key in sorted(data["layers"].keys())]
@@ -931,7 +1175,9 @@ def summarize_matrices(data: Any, obs_series: dict[str, list[str | None]], obs_g
         if path not in data:
             continue
         content = path == raw_path
-        summary = summarize_matrix(data[path], content, groups if content else None, obs_names if content else None)
+        expected = (n_obs, n_raw_vars if path == "raw/X" else n_vars)
+        summary = summarize_matrix(data[path], content, groups if content else None, obs_names if content else None,
+                                   expected=expected, features=raw_present and path in ("X", "raw/X"))
         if summary is not None:
             summary["raw_counts"] = content
             out[path] = summary
@@ -1028,18 +1274,21 @@ def summarize_loom_matrix(f: h5py.File, path: str, content: bool, row_groups: di
     return add_counts_summary(info, scan, n_cells, row_groups, obs_names)
 
 
-def summarize_loom_matrices(f: h5py.File, obs_series: dict[str, list[str | None]]) -> dict[str, Any]:
+def summarize_loom_matrices(f: h5py.File, obs_series: dict[str, ObsColumn], obs_index: ObsColumn | None = None) -> dict[str, Any]:
     """X, raw/X and layers of a Loom file, keyed as in an .h5ad extract; the raw matrix (raw.X, or X without
     raw.X) with the counts rules."""
     mapping = read_loom_mapping(f)
     x_path, raw_path, layers = loom_matrix_roles(f, mapping)
     raw_role = "raw/X" if raw_path else "X"
+
     index_key = str((mapping or {}).get("obs_index_key") or "CellID")
 
     def obs_names() -> list[str] | None:
-        cols = f["col_attrs"] if "col_attrs" in f and is_group(f["col_attrs"]) else None
-        series = read_string_series(cols, index_key) if cols is not None and index_key in cols else None
-        return [v if v is not None else "" for v in series] if series else None
+        index = obs_index
+        if index is None:
+            cols = f["col_attrs"] if "col_attrs" in f and is_group(f["col_attrs"]) else None
+            index = read_obs_column(cols[index_key]) if cols is not None and index_key in cols else None
+        return [v if v is not None else "" for v in index.values_list()] if index is not None else None
 
     roles = [("X", x_path)] + ([("raw/X", raw_path)] if raw_path else []) + [(f"layers/{name}", path) for name, path in layers.items()]
     out: dict[str, Any] = {}
@@ -1085,35 +1334,92 @@ def array_stats(arr: np.ndarray) -> tuple[bool, bool]:
     return bool(np.isinf(arr).any()), bool(np.isnan(arr).any())
 
 
+def scan_float_array(node: Any) -> tuple[bool, bool, bool]:
+    """(has_inf, has_nan, all_nan) of a stored array, read in blocks of rows (A4: an embedding of millions of
+    cells is never loaded at once). Not floating point, or empty: no inf, no NaN."""
+    if node.dtype.kind != "f" or node.size == 0:
+        return False, False, False
+    if node.ndim == 0:
+        value = np.asarray(node[()])
+        return bool(np.isinf(value).any()), bool(np.isnan(value).any()), bool(np.isnan(value).all())
+    row_size = max(1, math.prod(int(n) for n in node.shape[1:]))
+    step = max(1, MATRIX_BLOCK_VALUES // row_size)
+    has_inf = has_nan = False
+    all_nan = True
+    for row0 in range(0, int(node.shape[0]), step):
+        block = np.asarray(node[row0:row0 + step])
+        nan = np.isnan(block)
+        if not has_nan and nan.any():
+            has_nan = True
+        if all_nan and not nan.all():
+            all_nan = False
+        if not has_inf and np.isinf(block).any():
+            has_inf = True
+    return has_inf, has_nan, all_nan
+
+
+def stored_array_meta(node: Any) -> dict[str, Any]:
+    has_inf, has_nan, all_nan = scan_float_array(node)
+    dtype = "str" if is_string_dtype(node.dtype) else str(node.dtype)
+    return array_meta(node.shape, dtype, has_inf, has_nan, all_nan)
+
+
+def describe_obsm_entry(node: Any) -> dict[str, Any]:
+    """One obsm value: an array gets shape, dtype (and kind), inf/NaN flags; anything else (a sparse matrix, a
+    dataframe, another group) its encoding-type as "type" and its shape, so it is reported, never dropped (B6)."""
+    if is_array(node):
+        return stored_array_meta(node)
+    if not is_group(node):
+        return {"type": "unknown"}
+    encoding = str(decode_attr(node.attrs.get("encoding-type", "")) or "group")
+    if encoding in ("array", "dense_array") and "data" in node and is_array(node["data"]):
+        return stored_array_meta(node["data"])
+    entry: dict[str, Any] = {"type": encoding}
+    shape = node.attrs.get("shape")
+    if shape is not None:
+        entry["shape"] = [int(n) for n in np.asarray(shape).reshape(-1).tolist()]
+    elif encoding == "dataframe":
+        entry["shape"] = [index_length(node), len(read_dataframe_declared_columns(node))]
+    return entry
+
+
 def read_obsm_array_meta(obsm_group: h5py.Group, key: str) -> dict[str, Any] | None:
     if key not in obsm_group:
         return None
-    node = obsm_group[key]
-    if is_group(node):
-        enc = decode_attr(node.attrs.get("encoding-type", ""))
-        if enc in ("array", "dense_array") and "data" in node:
-            data = np.asarray(node["data"][()])
-            has_inf, has_nan = array_stats(data)
-            return array_meta(data.shape, str(data.dtype), has_inf, has_nan)
+    return describe_obsm_entry(obsm_group[key])
+
+
+def describe_pairwise_entries(group: Any) -> dict[str, Any] | None:
+    """obsp, varm, varp: per key its type (array, or the encoding-type of a sparse matrix or other group), shape and
+    size (number of stored values: array size, length of a sparse matrix's data), which MUST NOT be zero."""
+    if group is None or not is_group(group):
         return None
-    if is_array(node):
-        data = np.asarray(node[()])
-        has_inf, has_nan = array_stats(data)
-        return array_meta(data.shape, str(data.dtype), has_inf, has_nan)
-    return None
+    out: dict[str, Any] = {}
+    for key, node in group_items(group):
+        if is_array(node):
+            out[key] = {"type": "array", "shape": [int(n) for n in node.shape], "size": int(node.size),
+                        "dtype": str(node.dtype)}
+            continue
+        if not is_group(node):
+            continue
+        encoding = str(decode_attr(node.attrs.get("encoding-type", "")) or "group")
+        shape = node.attrs.get("shape")
+        entry: dict[str, Any] = {"type": encoding}
+        if shape is not None:
+            entry["shape"] = [int(n) for n in np.asarray(shape).reshape(-1).tolist()]
+        if "data" in node and is_array(node["data"]):
+            entry["size"] = int(node["data"].shape[0]) if node["data"].ndim else int(node["data"].size)
+        out[key] = entry
+    return out
 
 
 def read_col_embedding_meta(f: h5py.File, path: str) -> dict[str, Any] | None:
     if path not in f:
         return None
     node = f[path]
-    if not is_array(node):
+    if not is_array(node) or node.ndim == 0:
         return None
-    data = np.asarray(node[()])
-    if data.ndim == 0:
-        return None
-    has_inf, has_nan = array_stats(data)
-    return array_meta(data.shape, str(data.dtype), has_inf, has_nan)
+    return stored_array_meta(node)
 
 
 def walk_nested_extension(
@@ -1136,11 +1442,8 @@ def walk_nested_extension(
             scalars[rel] = uns_scalar(val)
         else:
             shape = normalize_hwc_shape(tuple(int(s) for s in node.shape))
-            has_inf = has_nan = False
-            if node.size > 0 and np.issubdtype(node.dtype, np.floating):
-                sample = np.asarray(node[()])
-                has_inf, has_nan = array_stats(sample)
-            meta = array_meta(shape, str(node.dtype), has_inf, has_nan)
+            has_inf, has_nan, all_nan = scan_float_array(node)
+            meta = array_meta(shape, str(node.dtype), has_inf, has_nan, all_nan)
             # Small 1-D string lists (e.g. perturb derived_genomic_regions) are validated by
             # value, so keep them; numeric arrays (images, coordinates) stay shape/dtype only.
             if node.ndim == 1 and node.size <= MAX_NESTED_STRING_VALUES and is_string_dtype(node.dtype):
@@ -1373,78 +1676,102 @@ def summarize_segmentations(f: Any, spatial_root: str) -> dict[str, Any] | None:
 
 
 def summarize_segment_ids(
-    f: h5py.File, spatial_root: str, obs_series: dict[str, list[str | None]]
+    f: h5py.File, spatial_root: str, obs_series: dict[str, ObsColumn]
 ) -> dict[str, Any] | None:
     """obs['segment_id'] per obs['spatial_library_id'] value, against the segment_id arrays of that
     library's segmentation: duplicated values (other than "na") and values that are not a segment
     of the library (a library without segmentation allows only "na"). Uncapped counts, a few
     examples. None unless both obs columns are present."""
+    obs_series = as_obs_columns(obs_series)
     libraries = obs_series.get("spatial_library_id")
     segments = obs_series.get("segment_id")
-    if not libraries or not segments or len(libraries) != len(segments):
+    if libraries is None or segments is None or not len(libraries) or len(libraries) != len(segments):
         return None
     known = read_segmentation_ids(f, spatial_root)
+    # A missing library or segment counts as "" (a segment "" is unknown to every segmentation).
+    library_names = libraries.categories + [""]
+    library_index = np.where(libraries.codes >= 0, libraries.codes, len(libraries.categories))
+    segment_codes, segment_categories = segments.stripped()
+    segment_names = segment_categories + [""]
+    segment_index = np.where(segment_codes >= 0, segment_codes, len(segment_categories))
+    is_na = np.array([name == "na" for name in segment_names], dtype=bool)[segment_index]
+    n_obs = np.bincount(library_index, minlength=len(library_names))
+    n_na = np.bincount(library_index[is_na], minlength=len(library_names))
+    keys = library_index[~is_na].astype(np.int64) * len(segment_names) + segment_index[~is_na]
+    uniq, first, counts = np.unique(keys, return_index=True, return_counts=True)
+    order = np.argsort(first, kind="stable")
+    uniq, counts = uniq[order], counts[order]
+    key_library, key_segment = np.divmod(uniq, len(segment_names))
     per_library: dict[str, dict[str, Any]] = {}
-    seen: dict[tuple[str, str], int] = {}
-    for library_raw, segment_raw in zip(libraries, segments):
-        library_id = library_raw or ""
-        segment = (segment_raw or "").strip()
+    for code in np.flatnonzero(n_obs).tolist():
+        library_id = library_names[code]
+        mine = key_library == code
+        segment_of = key_segment[mine]
+        known_ids = known.get(library_id, ())
+        is_known = np.array([name in known_ids for name in segment_names], dtype=bool)
+        duplicated = segment_of[counts[mine] >= 2]
+        unknown = segment_of[~is_known[segment_of]]
         entry = per_library.setdefault(library_id, {
             "n_obs": 0, "n_na": 0, "n_duplicated": 0, "duplicated_examples": [],
             "n_unknown": 0, "unknown_examples": [], "segmentation": library_id in known,
         })
-        entry["n_obs"] += 1
-        if segment == "na":
-            entry["n_na"] += 1
-            continue
-        key = (library_id, segment)
-        seen[key] = seen.get(key, 0) + 1
-        if seen[key] == 2:
-            entry["n_duplicated"] += 1
-            if len(entry["duplicated_examples"]) < SEGMENT_ID_EXAMPLES:
-                entry["duplicated_examples"].append(segment)
-        if seen[key] == 1 and segment not in known.get(library_id, ()):
-            entry["n_unknown"] += 1
-            if len(entry["unknown_examples"]) < SEGMENT_ID_EXAMPLES:
-                entry["unknown_examples"].append(segment)
+        # Two codes can name one library (a categorical with repeated categories): their counts add up.
+        entry["n_obs"] += int(n_obs[code])
+        entry["n_na"] += int(n_na[code])
+        entry["n_duplicated"] += int(duplicated.size)
+        entry["n_unknown"] += int(unknown.size)
+        for name, values in (("duplicated_examples", duplicated), ("unknown_examples", unknown)):
+            room = SEGMENT_ID_EXAMPLES - len(entry[name])
+            entry[name].extend(segment_names[i] for i in values[:max(room, 0)].tolist())
     return {"libraries": per_library}
 
 
+def pair_counts(ids: ObsColumn, labels: ObsColumn | None, rows: np.ndarray | None = None,
+                strip: bool = False) -> list[tuple[str, str | None, int]]:
+    """(id, label, n_cells) of the given rows (all rows by default), in the order of their first cell; a missing
+    label is None. With strip, values equal once stripped are one value (facets)."""
+    id_codes, id_names = ids.stripped() if strip else (ids.codes, ids.categories)
+    if labels is not None:
+        label_codes, label_names = labels.stripped() if strip else (labels.codes, labels.categories)
+    else:
+        label_codes, label_names = np.full(len(ids), -1, dtype=np.int64), []
+    if rows is None:
+        rows = np.ones(len(ids), dtype=bool)
+    rows = rows & (id_codes >= 0)
+    radix = len(label_names) + 1
+    keys = id_codes[rows].astype(np.int64) * radix + (label_codes[rows] + 1)
+    uniq, first, counts = np.unique(keys, return_index=True, return_counts=True)
+    order = np.argsort(first, kind="stable")
+    out = []
+    for key, n in zip(uniq[order].tolist(), counts[order].tolist()):
+        id_code, label_code = divmod(key, radix)
+        out.append((id_names[id_code], label_names[label_code - 1] if label_code else None, int(n)))
+    return out
+
+
 def store_obs_label_pairs(
-    obs_series: dict[str, list[str | None]],
+    obs_series: dict[str, ObsColumn],
     id_field: str,
     label_field: str,
 ) -> dict[str, Any] | None:
-    """Return every distinct {id, label} pair with the number of cells carrying it.
+    """Return every distinct {id, label} pair with the number of cells carrying it (cells with both values).
 
     Not capped: these are the ontology facets (cell type, tissue, ...) that downstream
-    catalogs index, and large atlases can carry well over a few hundred values.
+    catalogs index, and large atlases can carry well over a few hundred values. IDs of cells without a label
+    are in obs.columns (the ID is validated, the missing label reported apart).
     """
     ids = obs_series.get(id_field)
     labels = obs_series.get(label_field)
-    if not ids or not labels or len(ids) != len(labels):
+    if ids is None or labels is None or len(ids) != len(labels):
         return None
-    counts: dict[tuple[str, str], int] = {}
-    for id_val, label_val in zip(ids, labels):
-        if not id_val or not label_val:
-            continue
-        key = (str(id_val), str(label_val))
-        counts[key] = counts.get(key, 0) + 1
-    if not counts:
+    pairs = [{"id": i, "label": l, "n_cells": n} for i, l, n in pair_counts(ids, labels, rows=labels.codes >= 0)]
+    if not pairs:
         return None
-    pairs = [{"id": id_val, "label": label_val, "n_cells": n} for (id_val, label_val), n in counts.items()]
     return paired_block(label_field, pairs)
 
 
-def paired_obs_column_names(paired_obs: dict[str, Any]) -> set[str]:
-    names: set[str] = set()
-    for id_field, block in paired_obs.items():
-        names.add(id_field)
-        names.add(block["label_field"])
-    return names
-
-
-def build_paired_obs(obs_series: dict[str, list[str | None]], obs_cols: list[str]) -> dict[str, Any]:
+def build_paired_obs(obs_series: dict[str, ObsColumn], obs_cols: list[str]) -> dict[str, Any]:
+    obs_series = as_obs_columns(obs_series)
     paired: dict[str, Any] = {}
     for id_field, label_field in LABEL_PAIRS_OBS.items():
         if id_field not in obs_cols or label_field not in obs_cols:
@@ -1455,40 +1782,89 @@ def build_paired_obs(obs_series: dict[str, list[str | None]], obs_cols: list[str
     return paired
 
 
+# Examples kept per obs column issue (missing values, duplicated index values) and unused categories listed.
+OBS_ISSUE_EXAMPLES = 3
+MAX_UNUSED_CATEGORIES = 20
+
+
+def row_names(index: ObsColumn | None, rows: list[int]) -> list[str]:
+    """Observation names (obs index) of rows, or "row N" without an index."""
+    out = []
+    for row in rows:
+        name = index.value(row) if index is not None and row < len(index) else None
+        out.append(name if name is not None else f"row {row}")
+    return out
+
+
 def build_obs_columns(
-    obs_series: dict[str, list[str | None]],
+    obs_series: dict[str, ObsColumn],
     obs_cols: list[str],
-    paired_obs: dict[str, Any],
+    group: Any = None,
+    index: ObsColumn | None = None,
 ) -> dict[str, Any]:
-    skip = paired_obs_column_names(paired_obs)
+    """Every schema obs column present: distinct values (as stored), missing values (count, examples), unused
+    declared categories and, with the obs group (.h5ad, Zarr), the storage dtype (column_dtype)."""
+    obs_series = as_obs_columns(obs_series)
     columns: dict[str, Any] = {}
     for col in obs_cols:
-        if col in skip or col not in SCHEMA_OBS_FIELDS:
+        if col not in SCHEMA_OBS_FIELDS:
             continue
+        entry: dict[str, Any] = {}
         series = obs_series.get(col)
-        if not series:
-            continue
-        distinct, truncated = truncate_unique(series)
-        if distinct:
-            columns[col] = obs_column(distinct)
-            if truncated:
-                columns[col]["truncated"] = True
+        if series is not None:
+            if col not in VALUES_NOT_LISTED_OBS_FIELDS:
+                distinct, truncated = series.distinct()
+                entry["distinct_values"] = distinct
+                if truncated:
+                    entry["truncated"] = True
             if col in COUNTED_OBS_FIELDS:
-                columns[col]["value_counts"] = value_counts(series)
+                entry["value_counts"] = series.value_counts()
+            entry["n_missing"] = series.n_missing
+            if series.n_missing:
+                entry["missing_examples"] = row_names(index, series.missing_rows(OBS_ISSUE_EXAMPLES))
+            unused = series.unused()
+            if unused:
+                entry["n_unused_categories"] = len(unused)
+                entry["unused_categories"] = unused[:MAX_UNUSED_CATEGORIES]
+        else:
+            entry["readable"] = False
+        dtype = column_dtype(group, col) if group is not None else None
+        if dtype:
+            entry["dtype"] = dtype
+        columns[col] = entry
     return columns
 
 
+def summarize_obs_index(index: ObsColumn | None) -> dict[str, Any] | None:
+    """obs index (observation names, MUST be unique): size, missing names, names used more than once."""
+    if index is None:
+        return None
+    counts = index.counts()
+    repeated = np.flatnonzero(counts >= 2)
+    first = index.first_seen()
+    examples = [index.categories[i] for i in first[np.isin(first, repeated)][:OBS_ISSUE_EXAMPLES].tolist()]
+    return {
+        "n": len(index),
+        "n_missing": index.n_missing,
+        "n_duplicated": int(counts[repeated].sum() - repeated.size),
+        "n_duplicated_values": int(repeated.size),
+        "duplicated_examples": examples,
+    }
+
+
 # obs columns whose type is int (schema_spatial.md): their storage dtype is recorded (.h5ad, Zarr), since the
-# distinct values are strings and "12.0" from a float column would read as an integer.
+# distinct values are strings and "12.0" from a float column would read as an integer. Every schema obs and var
+# column now records its dtype (build_obs_columns, build_var_columns); kept for the extract specification.
 TYPED_OBS_FIELDS = ("array_row", "array_col", "in_tissue")
 
 
-def obs_column_dtype(obs_group: Any, column: str) -> str | None:
-    """Storage dtype of an obs column: the numpy dtype ("int64", "float64"), "str" for strings,
-    "categorical[<categories dtype>]", or the encoding-type of another group (e.g. "nullable-integer")."""
-    if obs_group is None or column not in obs_group:
+def column_dtype(group: Any, column: str) -> str | None:
+    """Storage dtype of a dataframe column (obs, var, raw.var): the numpy dtype ("int64", "float64", "bool"),
+    "str" for strings, "categorical[<categories dtype>]", or the encoding-type of another group (e.g.
+    "nullable-boolean", "nullable-integer", "string-array")."""
+    if group is None or column not in group:
         return None
-    node = obs_group[column]
+    node = group[column]
     if is_array(node):
         return "str" if is_string_dtype(node.dtype) else str(node.dtype)
     if not is_group(node):
@@ -1497,19 +1873,34 @@ def obs_column_dtype(obs_group: Any, column: str) -> str | None:
     if encoding == "categorical" and "categories" in node and is_array(node["categories"]):
         categories = node["categories"].dtype
         return f"categorical[{'str' if is_string_dtype(categories) else categories}]"
+    if encoding == "categorical" and "categories" in node and is_group(node["categories"]):
+        return "categorical[str]"
     return encoding
 
 
-def build_var_columns(var_series: dict[str, list[str | None]], var_cols: list[str]) -> dict[str, Any]:
+def build_var_columns(var_series: dict[str, list[str | None]], var_cols: list[str], group: Any = None) -> dict[str, Any]:
+    """Schema var columns: per-feature values and, with the var group (.h5ad, Zarr, .h5mu), the storage dtype."""
     columns: dict[str, Any] = {}
     for col in var_cols:
         if col not in SCHEMA_VAR_FIELDS:
             continue
         series = var_series.get(col)
+        dtype = column_dtype(group, col) if group is not None else None
         if not series:
+            if dtype:
+                columns[col] = {"per_feature_values": [], "dtype": dtype}
             continue
         columns[col] = var_column([str(v) if v is not None else "" for v in series])
+        if dtype:
+            columns[col]["dtype"] = dtype
     return columns
+
+
+def read_var_series(group: Any, var_cols: list[str]) -> dict[str, list[str | None]]:
+    """Per-feature values of the schema var columns only (other columns are listed by name)."""
+    if group is None:
+        return {}
+    return {col: series for col in var_cols if col in SCHEMA_VAR_FIELDS and (series := read_string_series(group, col))}
 
 
 def build_paired_uns(uns_scalars: dict[str, Any]) -> dict[str, Any]:
@@ -1525,35 +1916,27 @@ def build_paired_uns(uns_scalars: dict[str, Any]) -> dict[str, Any]:
 
 
 def count_obs_pairs(
-    obs_series: dict[str, list[str | None]],
+    obs_series: dict[str, ObsColumn],
     id_field: str,
     label_field: str,
     id_only: bool,
 ) -> list[dict[str, Any]]:
-    """Count {id, label} pairs per cell. With id_only, keep only rows that have an ID but no
+    """Count {id, label} pairs per cell (values stripped). With id_only, keep only rows that have an ID but no
     label (label None); otherwise keep every row with an ID. Rows without an ID are dropped."""
     ids = obs_series.get(id_field)
-    if not ids:
+    if ids is None or not len(ids):
         return []
     labels = obs_series.get(label_field)
     if labels is not None and len(labels) != len(ids):
         labels = None
-    counts: dict[tuple[str, str | None], int] = {}
-    for i, id_val in enumerate(ids):
-        id_str = str(id_val).strip() if id_val is not None else ""
-        if not id_str:
-            continue
-        label_val = labels[i] if labels is not None else None
-        label_str = (str(label_val).strip() if label_val is not None else "") or None
-        if id_only and label_str is not None:
-            continue
-        key = (id_str, label_str)
-        counts[key] = counts.get(key, 0) + 1
-    return [{"id": i, "label": l, "n_cells": n} for (i, l), n in counts.items()]
+    rows = None
+    if id_only and labels is not None:
+        rows = labels.stripped()[0] < 0
+    return [{"id": i, "label": l, "n_cells": n} for i, l, n in pair_counts(ids, labels, rows=rows, strip=True)]
 
 
 def build_facet_pairs(
-    obs_series: dict[str, list[str | None]],
+    obs_series: dict[str, ObsColumn],
     obs_cols: list[str],
     uns_scalars: dict[str, Any],
     paired_uns: dict[str, Any],
@@ -1565,6 +1948,7 @@ def build_facet_pairs(
     - uns: organism ID without an organism label.
     FacetMetadataBuilder merges these with paired_fields.
     """
+    obs_series = as_obs_columns(obs_series)
     obs: dict[str, Any] = {}
     for id_field, label_field in LABEL_PAIRS_OBS.items():
         if id_field not in obs_cols:
@@ -1588,24 +1972,61 @@ def build_facet_pairs(
     return {"obs": obs, "uns": uns}
 
 
-def resolve_var_index_series(var_group: h5py.Group) -> list[str] | None:
-    for idx_key in ("_index", "index"):
-        if idx_key not in var_group:
-            continue
-        series = read_string_series(var_group, idx_key)
-        if series:
-            return [str(v) if v is not None else "" for v in series]
+def dataframe_index_keys(group: Any) -> list[str]:
+    """Where an AnnData dataframe keeps its index: the column the _index attribute names first, then the
+    conventional "_index" and "index" datasets (B15: a file whose _index attribute names another column)."""
+    keys: list[str] = []
+    named = decode_attr(group.attrs.get("_index")) if hasattr(group, "attrs") else None
+    if isinstance(named, str) and named and named in group:
+        keys.append(named)
+    keys += [key for key in ("_index", "index") if key in group and key not in keys]
+    return keys
 
-    index_attr = var_group.attrs.get("_index")
-    if index_attr is not None:
-        if isinstance(index_attr, bytes):
-            index_attr = index_attr.decode("utf-8", "replace")
-        col_name = str(index_attr)
-        if col_name in var_group:
-            series = read_string_series(var_group, col_name)
-            if series:
-                return [str(v) if v is not None else "" for v in series]
+
+def read_index_column(group: Any) -> ObsColumn | None:
+    if group is None or not is_group(group):
+        return None
+    for key in dataframe_index_keys(group):
+        column = read_obs_column(group[key])
+        if column is not None:
+            return column
     return None
+
+
+def resolve_var_index_series(var_group: h5py.Group) -> list[str] | None:
+    column = read_index_column(var_group)
+    if column is None or not len(column):
+        return None
+    return [v if v is not None else "" for v in column.values_list()]
+
+
+def obs_columns_to_read(obs_cols: list[str], uns_keys: list[str]) -> list[str]:
+    """The obs columns the checks use (A4): schema fields, segment_id, the facet-only pairs and every column with
+    a {column}_colors uns key. Other columns are listed by name only, never read."""
+    wanted = set(SCHEMA_OBS_FIELDS) | {"segment_id"} | set(FACET_ONLY_OBS_PAIRS) | set(FACET_ONLY_OBS_PAIRS.values())
+    wanted |= {key[: -len(COLORS_SUFFIX)] for key in uns_keys if key.endswith(COLORS_SUFFIX) and len(key) > len(COLORS_SUFFIX)}
+    return [col for col in obs_cols if col in wanted]
+
+
+def read_obs_series(group: Any, columns: list[str], n_obs: int | None) -> tuple[dict[str, ObsColumn], dict[str, int]]:
+    """The given obs columns as ObsColumn; a column whose length differs from the obs index (n_obs) is not read
+    but returned in the mismatches (column -> length)."""
+    series: dict[str, ObsColumn] = {}
+    mismatches: dict[str, int] = {}
+    if group is None:
+        return series, mismatches
+    for col in columns:
+        if col not in group:
+            continue
+        node = group[col]
+        length = column_length(node)
+        if n_obs is not None and length is not None and length != n_obs:
+            mismatches[col] = length
+            continue
+        column = read_obs_column(node)
+        if column is not None:
+            series[col] = column
+    return series, mismatches
 
 
 def assemble_extract(parsed: dict[str, Any]) -> dict[str, Any]:
@@ -1623,8 +2044,10 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
     """Extract of one AnnData object: an .h5ad file, the root of an AnnData-Zarr store, or the global
     obs/uns/obsm of a .h5mu file with the var, raw and X of one modality (data_root)."""
     data = f if data_root is None else data_root
-    obs_cols = dataframe_stored_column_names(f["obs"]) if "obs" in f else []
-    var_cols = dataframe_stored_column_names(data["var"]) if "var" in data else []
+    obs_group = f["obs"] if "obs" in f and is_group(f["obs"]) else None
+    var_group = data["var"] if "var" in data and is_group(data["var"]) else None
+    obs_cols = dataframe_stored_column_names(obs_group) if obs_group is not None else []
+    var_cols = dataframe_stored_column_names(var_group) if var_group is not None else []
     uns_keys = list_group_columns(f["uns"]) if "uns" in f else []
 
     dims = read_matrix_dims_h5ad(data)
@@ -1634,20 +2057,13 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
     declared_obs = read_obs_declared_columns(f)
     groups_present = top_level_groups(f, ["obs", "var", "X", "uns", "obsm"])
 
-    obs_series: dict[str, list[str | None]] = {}
-    if "obs" in f:
-        for col in obs_cols:
-            series = read_string_series(f["obs"], col)
-            if series:
-                obs_series[col] = series
+    # obs: the index, then only the columns the checks use, each checked against the index length first (A4).
+    obs_index = read_index_column(obs_group)
+    n_obs_index = len(obs_index) if obs_index is not None else None
+    obs_series, length_mismatches = read_obs_series(obs_group, obs_columns_to_read(obs_cols, uns_keys), n_obs_index)
 
     paired_obs = build_paired_obs(obs_series, obs_cols)
-    obs_columns = build_obs_columns(obs_series, obs_cols, paired_obs)
-    for column in TYPED_OBS_FIELDS:
-        if column in obs_columns:
-            dtype = obs_column_dtype(f["obs"], column)
-            if dtype:
-                obs_columns[column]["dtype"] = dtype
+    obs_columns = build_obs_columns(obs_series, obs_cols, obs_group, obs_index)
     obs_combinations = build_obs_combinations(obs_series, obs_cols)
 
     uns: dict[str, Any] = {}
@@ -1662,32 +2078,28 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
     paired_uns = build_paired_uns(uns_scalars)
     facet_pairs = build_facet_pairs(obs_series, obs_cols, uns_scalars, paired_uns)
     uns_entries = describe_uns_entries(f["uns"]) if "uns" in f else {}
-    obs_category_counts = build_obs_category_counts(f["obs"] if "obs" in f else None, obs_series, uns_keys)
+    obs_category_counts = build_obs_category_counts(obs_group, obs_series, uns_keys)
 
-    var_series: dict[str, list[str | None]] = {}
-    if "var" in data:
-        for col in var_cols:
-            series = read_string_series(data["var"], col)
-            if series:
-                var_series[col] = series
-    var_columns = build_var_columns(var_series, var_cols)
-
+    var_columns = build_var_columns(read_var_series(var_group, var_cols), var_cols, var_group)
     var_index = None
-    var_index_series = None
-    if "var" in data:
-        var_index_series = resolve_var_index_series(data["var"])
-        if var_index_series:
-            var_index = var_column(var_index_series)
+    var_index_series = resolve_var_index_series(var_group) if var_group is not None else None
+    if var_index_series:
+        var_index = var_column(var_index_series)
     raw_doc = describe_raw(data, var_index_series, var_columns)
-    matrices = summarize_matrices(data, obs_series, f["obs"] if "obs" in f else None)
+    # A .h5mu modality has its own obs (same index as the global one, checked by the multiome rules).
+    data_obs = data["obs"] if data_root is not None and "obs" in data and is_group(data["obs"]) else None
+    n_obs_matrix = index_length(data_obs) if data_obs is not None else n_obs_index
+    cache: dict[str, Any] = {}
+
+    def obs_names() -> list[str] | None:
+        if "names" not in cache:
+            cache["names"] = [v if v is not None else "" for v in obs_index.values_list()] if obs_index is not None else None
+        return cache["names"]
+
+    matrices = summarize_matrices(data, obs_series, n_obs_matrix, obs_names)
 
     obsm_keys = list(f["obsm"].keys()) if "obsm" in f else []
-    obsm: dict[str, Any] = {}
-    if "obsm" in f:
-        for key in obsm_keys:
-            meta = read_obsm_array_meta(f["obsm"], key)
-            if meta:
-                obsm[key] = meta
+    obsm = read_obsm_metas(f["obsm"]) if "obsm" in f and is_group(f["obsm"]) else {}
 
     extensions: dict[str, Any] = {}
     spatial = build_nested_extension(f, "uns/spatial", include_groups=True)
@@ -1701,7 +2113,8 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
     if perturb:
         extensions["genetic_perturbations"] = perturb
 
-    matrix_inventory: dict[str, Any] = {"n_obs": n_obs, "n_vars": n_vars}
+    matrix_inventory: dict[str, Any] = {"n_obs": n_obs, "n_vars": n_vars,
+                                        "obs_index_length": n_obs_index, "var_index_length": index_length(var_group)}
     if matrix_encoding:
         matrix_inventory["encoding"] = str(matrix_encoding)
 
@@ -1710,10 +2123,19 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
         obs_inventory["declared_column_names"] = declared_obs
     if obs_category_counts:
         obs_inventory["category_counts"] = obs_category_counts
+    if length_mismatches:
+        obs_inventory["length_mismatches"] = length_mismatches
 
     var_doc: dict[str, Any] = {"columns": var_columns}
     if var_index is not None:
         var_doc["index"] = var_index
+
+    obs_doc: dict[str, Any] = {"columns": obs_columns, "combinations": obs_combinations}
+    index_summary = summarize_obs_index(obs_index)
+    if index_summary is not None:
+        obs_doc["index"] = index_summary
+    if segment_ids:
+        obs_doc["segment_ids"] = segment_ids
 
     return {
         "file_inventory": {
@@ -1729,17 +2151,14 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
         "uns": uns,
         "paired_fields": {"obs": paired_obs, "uns": paired_uns},
         "facet_pairs": facet_pairs,
-        "obs": {
-            "columns": obs_columns,
-            "combinations": obs_combinations,
-            **({"segment_ids": segment_ids} if segment_ids else {}),
-        },
+        "obs": obs_doc,
         "var": var_doc,
         "extensions": extensions or None,
         "obsm": obsm or None,
+        "obsp": describe_pairwise_entries(f["obsp"]) if "obsp" in f else None,
+        "varm": describe_pairwise_entries(data["varm"]) if "varm" in data else None,
+        "varp": describe_pairwise_entries(data["varp"]) if "varp" in data else None,
     }
-
-
 
 
 def parse_h5ad(file_path: Path) -> dict[str, Any]:
@@ -1765,12 +2184,7 @@ def read_uns_scalars(group: Any) -> dict[str, Any]:
 
 
 def read_obsm_metas(group: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key in group.keys():
-        meta = read_obsm_array_meta(group, key)
-        if meta:
-            out[key] = meta
-    return out
+    return {key: describe_obsm_entry(node) for key, node in group_items(group)}
 
 
 def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) -> dict[str, Any]:
@@ -1790,26 +2204,31 @@ def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) 
     color_keys = [key for key in out["uns_keys"] if key.endswith(COLORS_SUFFIX) and len(key) > len(COLORS_SUFFIX)]
     entries = describe_uns_entries(uns) if uns is not None and color_keys else {}
     out["uns_entries"] = {key: entries[key] for key in color_keys if key in entries}
-    color_series = {}
+    color_series: dict[str, ObsColumn] = {}
     if obs is not None:
         for key in color_keys:
             column = key[: -len(COLORS_SUFFIX)]
             if column in obs and not is_group(obs[column]):
-                color_series[column] = read_string_series(obs, column)
+                series = read_obs_column(obs[column])
+                if series is not None:
+                    color_series[column] = series
     out["obs_category_counts"] = build_obs_category_counts(obs, color_series, color_keys)
     out["obsm"] = read_obsm_metas(mod["obsm"]) if "obsm" in mod and is_group(mod["obsm"]) else {}
     out["matrix"] = read_matrix_dims_h5ad(mod)
     if with_var:
         var = mod["var"] if "var" in mod and is_group(mod["var"]) else None
         var_cols = dataframe_stored_column_names(var) if var is not None else []
-        var_series = {col: series for col in var_cols if (series := read_string_series(var, col))}
         index_series = resolve_var_index_series(var) if var is not None else None
-        var_doc: dict[str, Any] = {"column_names": var_cols, "columns": build_var_columns(var_series, var_cols)}
+        var_doc: dict[str, Any] = {"column_names": var_cols,
+                                   "columns": build_var_columns(read_var_series(var, var_cols), var_cols, var)}
         if index_series:
             var_doc["index"] = var_column(index_series)
         out["var"] = var_doc
         out["raw"] = describe_raw(mod, index_series, var_doc["columns"])
-        out["matrices"] = summarize_matrices(mod, {}, obs)
+        out["matrices"] = summarize_matrices(mod, {}, index_length(obs), lambda: index)
+    for name in ("obsp", "varm", "varp"):
+        if name in mod:
+            out[name] = describe_pairwise_entries(mod[name])
     return out
 
 
@@ -1958,15 +2377,20 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
                 n_vars = int(sh[0])
                 n_obs = int(sh[1])
 
-        obs_series: dict[str, list[str | None]] = {}
-        if "col_attrs" in f:
-            for col in col_attrs:
-                series = read_string_series(f["col_attrs"], col)
-                if series:
-                    obs_series[col] = series
+        col_group = f["col_attrs"] if "col_attrs" in f and is_group(f["col_attrs"]) else None
+        global_names = sorted(f["attrs"].keys()) if "attrs" in f and is_group(f["attrs"]) else []
+        # Only the col_attrs the checks use, each checked against the number of cells first (A4).
+        obs_series, length_mismatches = read_obs_series(col_group, obs_columns_to_read(col_attrs, global_names), n_obs)
+        mapping = read_loom_mapping(f)
+        index_key = str((mapping or {}).get("obs_index_key") or "CellID")
+        obs_index = None
+        if col_group is not None and index_key in col_group:
+            length = column_length(col_group[index_key])
+            if n_obs is None or length == n_obs:
+                obs_index = read_obs_column(col_group[index_key])
 
         paired_obs = build_paired_obs(obs_series, col_attrs)
-        obs_columns = build_obs_columns(obs_series, col_attrs, paired_obs)
+        obs_columns = build_obs_columns(obs_series, col_attrs, None, obs_index)
         obs_combinations = build_obs_combinations(obs_series, col_attrs)
 
         uns: dict[str, Any] = {}
@@ -2005,13 +2429,8 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
         if perturb_ext:
             extensions["genetic_perturbations"] = perturb_ext
 
-        var_series: dict[str, list[str | None]] = {}
-        if "row_attrs" in f:
-            for col in row_attrs:
-                series = read_string_series(f["row_attrs"], col)
-                if series:
-                    var_series[col] = series
-        var_columns = build_var_columns(var_series, row_attrs)
+        row_group = f["row_attrs"] if "row_attrs" in f and is_group(f["row_attrs"]) else None
+        var_columns = build_var_columns(read_var_series(row_group, row_attrs), row_attrs)
 
         var_index = None
         if "row_attrs" in f:
@@ -2026,7 +2445,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
         var_doc: dict[str, Any] = {"columns": var_columns}
         if var_index is not None:
             var_doc["index"] = var_index
-        matrices = summarize_loom_matrices(f, obs_series)
+        matrices = summarize_loom_matrices(f, obs_series, obs_index)
 
         return {
             "source_url": str(file_path.resolve()),
@@ -2037,7 +2456,8 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
                     "groups_present": groups_present,
                     "anndata_mapping_present": bool(anndata_mapping_present),
                 },
-                "obs": {"column_names": col_attrs, **({"category_counts": obs_category_counts} if obs_category_counts else {})},
+                "obs": {"column_names": col_attrs, **({"category_counts": obs_category_counts} if obs_category_counts else {}),
+                        **({"length_mismatches": length_mismatches} if length_mismatches else {})},
                 "var": {"column_names": row_attrs},
                 "uns": {"top_level_keys": global_attrs, "entries": uns_entries},
                 "obsm": {"keys": []},
@@ -2048,6 +2468,7 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
             "obs": {
                 "columns": obs_columns,
                 "combinations": obs_combinations,
+                **({"index": summarize_obs_index(obs_index)} if obs_index is not None else {}),
                 **({"segment_ids": segment_ids} if segment_ids else {}),
             },
             "var": var_doc,
@@ -2652,7 +3073,8 @@ def run_h5mu_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(multiome["modality"]["atac"]["var"]["index"]["per_feature_values"] == ["1:100-200", "1:300-450"], "atac var index")
     assert_true("var" not in multiome["modality"]["rna"], "rna var is the extract var")
     assert_true(ex["var"]["index"]["per_feature_values"] == ["ENSG00000000001", "ENSG00000000002"], "extract var from mod['rna']")
-    assert_true(ex["file_inventory"]["matrix"] == {"n_obs": 3, "n_vars": 2, "encoding": "csr_matrix"}, "matrix from mod['rna']")
+    assert_true(ex["file_inventory"]["matrix"] == {"n_obs": 3, "n_vars": 2, "encoding": "csr_matrix", "obs_index_length": 3,
+                                                   "var_index_length": 2}, f"matrix from mod['rna']: {ex['file_inventory']['matrix']}")
     assert_true(ex["file_inventory"]["obs"]["column_names"] == ["donor_id"] and ex["uns"]["title"]["value"] == "Multiome",
                 "global obs and uns")
     assert_true(list(ex["obsm"]) == ["X_wnn_umap"] and multiome["obsm_modality_masks"] == ["rna"], "MuData masks left out of obsm")
@@ -2926,7 +3348,7 @@ def run_obs_dtype_self_tests(tmp: Path, assert_true: Any) -> None:
                 "int obs column dtype")
     assert_true(columns["array_col"]["dtype"] == "float64", "float obs column dtype")
     assert_true(columns["in_tissue"]["dtype"] == "categorical[int64]", "categorical obs column dtype")
-    assert_true("dtype" not in columns["donor_id"], "dtype recorded for the int-typed spatial columns only")
+    assert_true(columns["donor_id"]["dtype"] in ("str", "categorical[str]"), f"dtype recorded for every schema column: {columns['donor_id']}")
 
 
 def run_raw_var_self_tests(tmp: Path, assert_true: Any) -> None:
@@ -2972,12 +3394,15 @@ def run_raw_var_self_tests(tmp: Path, assert_true: Any) -> None:
     columns = parse_file(write("raw_values.h5ad", ["G1", "G2", "G3", "G4"]))["raw"]["var"]["columns"]
     assert_true(sorted(columns) == ["feature_biotype", "feature_chromosome", "feature_length", "feature_name"],
                 f"raw.var schema columns other than feature_is_filtered: {sorted(columns)}")
-    assert_true(columns["feature_biotype"] == {"equal_to_var": True}, "raw.var column equal to var's")
-    assert_true(columns["feature_name"] == {"equal_to_var": False, "diff_rows": [2], "diff_values": ["X"]},
+    assert_true(columns["feature_biotype"] == {"equal_to_var": True, "dtype": "categorical[str]"},
+                f"raw.var column equal to var's: {columns['feature_biotype']}")
+    assert_true(columns["feature_name"] == {"equal_to_var": False, "diff_rows": [2], "diff_values": ["X"], "dtype": "str"},
                 f"raw.var rows that differ from var: {columns['feature_name']}")
-    assert_true(columns["feature_length"] == {"equal_to_var": False, "per_feature_values": ["11", "21", "31", "40"]},
+    assert_true(columns["feature_length"] == {"equal_to_var": False, "per_feature_values": ["11", "21", "31", "40"],
+                                              "dtype": "int32"},
                 f"raw.var column differing on most rows: {columns['feature_length']}")
-    assert_true(columns["feature_chromosome"] == {"equal_to_var": False, "per_feature_values": ["1", "1", "2", "MT"]},
+    assert_true(columns["feature_chromosome"] == {"equal_to_var": False, "per_feature_values": ["1", "1", "2", "MT"],
+                                                  "dtype": "str"},
                 "raw.var column var lacks")
     raw = parse_file(write("raw_other_index.h5ad", ["G1", "G2", "G4", "G3"]))["raw"]["var"]
     assert_true(raw["index_matches_var"] is False and "columns" not in raw, "raw.var values not compared with another index")
@@ -3006,9 +3431,134 @@ def run_raw_var_self_tests(tmp: Path, assert_true: Any) -> None:
         h5_strings(obs, "_index", ["c1", "c2", "c3"])
     ex = parse_file(path)
     atac_raw = ex["multiome"]["modality"]["atac"]["raw"]["var"]
-    assert_true(atac_raw["columns"] == {"feature_biotype": {"equal_to_var": False, "diff_rows": [1], "diff_values": ["gene"]}},
+    assert_true(atac_raw["columns"] == {"feature_biotype": {"equal_to_var": False, "diff_rows": [1], "diff_values": ["gene"],
+                                                            "dtype": "str"}},
                 f"mod['atac'] raw.var against mod['atac'].var: {atac_raw}")
     assert_true(ex["raw"] == {"present": False}, "mod['rna'] without raw")
+
+
+def run_obs_values_self_tests(tmp: Path, assert_true: Any) -> None:
+    """Missing values, storage dtypes, the obs index, length checks, matrix shapes, all-zero features, obsm/obsp
+    entries and truncated combination groups (release review B1, B2, B4, B5, B6, B10, A4)."""
+    global MAX_COMBINATION_ROWS
+
+    def h5_strings(group: Any, key: str, values: Any) -> None:
+        group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
+
+    def categorical(group: Any, key: str, categories: list[str], codes: list[int]) -> None:
+        node = group.create_group(key)
+        node.attrs["encoding-type"] = "categorical"
+        h5_strings(node, "categories", categories)
+        node.create_dataset("codes", data=np.array(codes, dtype=np.int8))
+
+    path = tmp / "obs_values.h5ad"
+    with h5py.File(path, "w") as h:
+        write_test_anndata(h, h5_strings)
+        obs = h["obs"]
+        # The index lives in "cell_id" (the _index attribute names it); "_index" holds other values.
+        obs.attrs["_index"] = "cell_id"
+        h5_strings(obs, "cell_id", ["a", "b", "a"])
+        categorical(obs, "cell_type_ontology_term_id", ["CL:0000236", "CL:0000084", "CL:0000057"], [0, 1, -1])
+        categorical(obs, "cell_type", ["B cell", "T cell"], [0, -1, -1])
+        h5_strings(obs, "tissue_type", ["tissue", "  ", ""])
+        obs.create_dataset("suspension_type", data=np.array([np.nan, 1.0, 2.0]))
+        nullable = obs.create_group("is_primary_data")
+        nullable.attrs["encoding-type"] = "nullable-boolean"
+        nullable.create_dataset("values", data=np.array([True, False, True]))
+        nullable.create_dataset("mask", data=np.array([False, False, True]))
+        h5_strings(obs, "sex_ontology_term_id", ["PATO:0000383", "PATO:0000384"])  # 2 values for 3 cells
+        obs.create_dataset("n_genes", data=np.arange(5))  # not a schema column, wrong length: never read
+        obs.attrs["column-order"] = list(obs.attrs["column-order"]) + [
+            "cell_type_ontology_term_id", "cell_type", "tissue_type", "suspension_type", "is_primary_data",
+            "sex_ontology_term_id", "n_genes"]
+        # X declares 3 x 2 (matches); raw.X differs from X on the second feature, which X has all-zero.
+        del h["X"]
+        x = h.create_group("X")
+        x.attrs.update({"encoding-type": "csr_matrix", "shape": [3, 2]})
+        x.create_dataset("data", data=np.array([1, 2, 5], dtype=np.float32))
+        x.create_dataset("indices", data=np.array([0, 0, 0], dtype=np.int32))
+        x.create_dataset("indptr", data=np.array([0, 1, 2, 3], dtype=np.int64))
+        h5_strings(h.create_group("raw/var"), "_index", ["ENSG00000000001", "ENSG00000000002"])
+        h["raw"].create_dataset("X", data=np.array([[1, 0], [2, 3], [5, 0]], dtype=np.float32))
+        h.create_dataset("obsm/X_umap", data=np.full((3, 2), np.nan))
+        h.create_dataset("obsm/X_pca", data=np.array([[0.0, 1.0], [np.nan, 2.0], [3.0, np.inf]]))
+        sparse = h.create_group("obsm/X_sparse")
+        sparse.attrs.update({"encoding-type": "csr_matrix", "shape": [3, 2]})
+        h.create_dataset("obsp/distances", data=np.zeros((0, 0)))
+        connectivities = h.create_group("obsp/connectivities")
+        connectivities.attrs.update({"encoding-type": "csr_matrix", "shape": [3, 3]})
+        connectivities.create_dataset("data", data=np.ones(4))
+        h.create_dataset("varm/PCs", data=np.ones((2, 2)))
+    ex = parse_file(path)
+    columns = ex["obs"]["columns"]
+    assert_true(columns["tissue_type"]["n_missing"] == 2 and columns["tissue_type"]["missing_examples"] == ["b", "a"],
+                f"empty and whitespace-only values are missing, named by the obs index: {columns['tissue_type']}")
+    assert_true(columns["suspension_type"]["n_missing"] == 1 and columns["suspension_type"]["dtype"] == "float64",
+                f"NaN is missing: {columns['suspension_type']}")
+    assert_true(columns["is_primary_data"]["dtype"] == "nullable-boolean" and columns["is_primary_data"]["n_missing"] == 1,
+                f"nullable-boolean recorded with its masked value: {columns['is_primary_data']}")
+    ct = columns["cell_type_ontology_term_id"]
+    assert_true(ct["distinct_values"] == ["CL:0000236", "CL:0000084"] and ct["n_missing"] == 1
+                and ct["dtype"] == "categorical[str]" and ct["unused_categories"] == ["CL:0000057"],
+                f"IDs read whatever their labels; code -1 missing; unused categories listed: {ct}")
+    assert_true(columns["cell_type"]["n_missing"] == 2 and columns["cell_type"]["distinct_values"] == ["B cell"],
+                f"label column with missing values: {columns['cell_type']}")
+    assert_true(ex["paired_fields"]["obs"]["cell_type_ontology_term_id"]["pairs"]
+                == [{"id": "CL:0000236", "label": "B cell", "n_cells": 1}], "pairs keep cells with both values")
+    assert_true(ex["file_inventory"]["obs"]["length_mismatches"] == {"sex_ontology_term_id": 2}
+                and "sex_ontology_term_id" not in columns or "distinct_values" not in columns.get("sex_ontology_term_id", {}),
+                f"a column of the wrong length is not read: {ex['file_inventory']['obs'].get('length_mismatches')}")
+    assert_true("n_genes" not in ex["file_inventory"]["obs"].get("length_mismatches", {}), "non-schema columns are not read")
+    assert_true(ex["obs"]["index"] == {"n": 3, "n_missing": 0, "n_duplicated": 1, "n_duplicated_values": 1,
+                                       "duplicated_examples": ["a"]}, f"obs index from the _index attribute: {ex['obs']['index']}")
+    assert_true(ex["var"]["columns"]["feature_is_filtered"]["dtype"] == "bool", "var column dtype")
+    assert_true(ex["matrices"]["X"]["zero_feature_indices"] == [1] and ex["matrices"]["raw/X"]["zero_feature_indices"] == [],
+                f"all-zero features of X and raw.X: {ex['matrices']['X'].get('zero_feature_indices')}")
+    obsm = ex["obsm"]
+    assert_true(obsm["X_umap"]["all_nan"] and obsm["X_umap"]["dtype_kind"] == "f", f"all-NaN embedding: {obsm['X_umap']}")
+    assert_true(obsm["X_pca"]["has_nan"] and obsm["X_pca"]["has_inf"] and not obsm["X_pca"]["all_nan"], "NaN and inf flags")
+    assert_true(obsm["X_sparse"] == {"type": "csr_matrix", "shape": [3, 2]}, f"a sparse obsm value is kept: {obsm['X_sparse']}")
+    assert_true(ex["obsp"] == {"distances": {"type": "array", "shape": [0, 0], "size": 0, "dtype": "float64"},
+                               "connectivities": {"type": "csr_matrix", "shape": [3, 3], "size": 4}}
+                or ex["obsp"] == {"connectivities": {"type": "csr_matrix", "shape": [3, 3], "size": 4},
+                                  "distances": {"type": "array", "shape": [0, 0], "size": 0, "dtype": "float64"}},
+                f"obsp entries with their size: {ex['obsp']}")
+    assert_true(ex["varm"]["PCs"]["size"] == 4 and ex["varp"] is None, "varm described, varp absent")
+
+    # A shape that the file does not back (repro make_shape_bomb.py) makes the matrix unreadable, before any
+    # array is sized from it.
+    bomb = tmp / "shape_bomb.h5ad"
+    with h5py.File(bomb, "w") as h:
+        write_test_anndata(h, h5_strings)
+        h["X"].attrs["shape"] = [10 ** 12, 2]
+    x = parse_file(bomb)["matrices"]["X"]
+    assert_true(x["readable"] is False and "does not match the file" in x["error"] and "indptr has 4 values" in x["error"],
+                f"declared shape checked: {x}")
+    rows = tmp / "rows.h5ad"
+    with h5py.File(rows, "w") as h:
+        write_test_anndata(h, h5_strings)
+        del h["obs/_index"]
+        h5_strings(h["obs"], "_index", ["c1", "c2"])
+        del h["obs/donor_id"]
+        h5_strings(h["obs"], "donor_id", ["d1", "d2"])
+        del h["obs/assay_ontology_term_id"]
+        h["obs"].attrs["column-order"] = ["donor_id"]
+    x = parse_file(rows)["matrices"]["X"]
+    assert_true(x["readable"] is False and "3 rows for 2 observations" in x["error"], f"X rows against the obs index: {x}")
+
+    saved = MAX_COMBINATION_ROWS
+    try:
+        MAX_COMBINATION_ROWS = 2
+        combos = build_obs_combinations({"assay_ontology_term_id": ["a", "b", "c", "a"], "suspension_type": ["x"] * 4},
+                                        ["assay_ontology_term_id", "suspension_type"])
+    finally:
+        MAX_COMBINATION_ROWS = saved
+    group = combos["assay_suspension"]
+    assert_true(group["truncated"] and group["n_rows_total"] == 3 and group["n_cells_not_listed"] == 1
+                and group["rows"] == [["a", "x", 2], ["b", "x", 1]], f"truncated combination group: {group}")
+    assert_true(summarize_obs_index(ObsColumn.from_values(["a", None, "b"])) == {
+        "n": 3, "n_missing": 1, "n_duplicated": 0, "n_duplicated_values": 0, "duplicated_examples": []},
+        "obs index with a missing name")
 
 
 def run_self_tests(fixture_path: Path | None = None) -> None:
@@ -3253,6 +3803,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         run_matrix_self_tests(Path(tmp), assert_true)
         run_segmentation_self_tests(Path(tmp), assert_true)
         run_obs_dtype_self_tests(Path(tmp), assert_true)
+        run_obs_values_self_tests(Path(tmp), assert_true)
     assert_true(normalize_hwc_shape((1820, 2000, 3)) == (1820, 2000, 3), "preserves HWC image shape")
     assert_true(normalize_hwc_shape((3, 1820, 2000)) == (1820, 2000, 3), "converts CHW image shape to HWC")
 

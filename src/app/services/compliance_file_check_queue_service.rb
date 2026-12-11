@@ -139,14 +139,17 @@ class ComplianceFileCheckQueueService
     @fu.update!(
       status: 'validating',
       compliance_schema_id: @schema_id,
-      compliance_task_id: task_id
+      compliance_task_id: task_id,
+      compliance_fragments_fu_id: @fragments_fu&.id
     )
+    # The fragments upload goes by id: another check queued on it meanwhile moves its compliance_task_id.
     IsolatedComplianceValidationJob.perform_later(
       task_id,
       path,
       @schema_id,
       original_filename,
-      fu_id: @fu.id
+      fu_id: @fu.id,
+      fragments_fu_id: @fragments_fu&.id
     )
 
     {

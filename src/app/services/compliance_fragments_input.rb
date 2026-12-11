@@ -7,8 +7,10 @@ require 'uri'
 # with the dataset"; the check takes it only for that, and checks it only when given (FragmentsFileValidator,
 # the same checks as project validation).
 #
-# The file is held by its own Fu of the compliance_file_check upload type, linked to the dataset's check by the
-# same compliance_task_id, so a check re-queued by InterruptedJobRecovery still finds it. It is stored as
+# The file is held by its own Fu of the compliance_file_check upload type. An uploaded one can serve several checks
+# (re-runs, or another dataset): each check is given its id (the job's fragments_fu_id, recorded on the dataset Fu
+# as compliance_fragments_fu_id for InterruptedJobRecovery), and the Fu carries the compliance_task_id of the newest.
+# A URL check has its own fragments Fu, found by the check's compliance_task_id. It is stored as
 # input_file.tsv.bgz whether named .tsv.bgz or .tsv.gz (its content is checked as bgzip either way), a name no
 # dataset can have (ComplianceFileCheckQueueService::ALLOWED_EXTENSIONS):
 # - browser upload: chunked upload through /fus/upload_chunk with compliance_input=fragments (statuses uploading,
@@ -59,6 +61,18 @@ class ComplianceFragmentsInput
       scope = Fu.where(compliance_task_id: task_id.to_s, upload_file_name: INPUT_FILENAME)
       scope = scope.where.not(id: exclude_fu_id) if exclude_fu_id.present?
       scope.order(id: :desc).detect { |fu| fragments_fu?(fu) }
+    end
+
+    # The fragments Fu of a check: the one given by id (an uploaded file, which other checks may share), else the one
+    # carrying the check's task id (a URL check, or a job queued before fragments_fu_id was passed). A given file that
+    # is gone fails the check rather than running it without its fragments.
+    def for_check(task_id, fragments_fu_id: nil, exclude_fu_id: nil)
+      return for_task(task_id, exclude_fu_id: exclude_fu_id) if fragments_fu_id.blank?
+
+      fragments_fu = Fu.find_by(id: fragments_fu_id)
+      return fragments_fu if fragments_fu?(fragments_fu) && fragments_fu.id.to_s != exclude_fu_id.to_s
+
+      raise ArgumentError, 'The fragments file of this check is missing: upload it again'
     end
 
     # The URL of the fragments file of a check (nil when none was given or it was uploaded).

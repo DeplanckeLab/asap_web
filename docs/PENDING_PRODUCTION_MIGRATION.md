@@ -281,6 +281,7 @@ Migrations from 20261205120000 on:
 | 20261210200000 | set_wbls_tax_ids_to_nematoda_and_platyhelminthes | Sets WBls `tax_ids` to Nematoda and Platyhelminthes (6231,6157) instead of C. elegans |
 | 20261211120000 | add_chebi_cell_ontology | Registers ChEBI (tag `CHEBI`, chebi_lite.obo) in `cell_ontologies`; terms loaded by step 18 |
 | 20261211160000 | add_sandbox_key_to_standalone_compliance_checks | Adds `standalone_compliance_checks.sandbox_key` (index built concurrently), the guest browser session of a check, filled from the check's upload where it still exists: a lookup by file name returns only the asker's own checks |
+| 20261211170000 | add_compliance_fragments_fu_id_to_fus | Adds `fus.compliance_fragments_fu_id`: the uploaded fragments file of a queued file check, so a check re-queued after a restart keeps it when another check has used the same upload since |
 
 `db:migrate` also applies the 88 migrations dated between 20260218201000 and
 20261205120000 that this file does not list (see `src/db/migrate`).

@@ -8,6 +8,7 @@ require 'minitest/mock'
 # both go to validation; the validation job runs the fragments checks on it, records it, and cleans it up as it
 # does the dataset (a download is deleted, an upload kept).
 class IsolatedComplianceFragmentsJobsTest < TestBaseWithoutFixtures
+  include ActiveJob::TestHelper
   include ComplianceFragmentsTestHelpers
 
   def url_check_fus(fragments_url: 'https://example.com/run1/atac_fragments.tsv.bgz')
@@ -155,5 +156,86 @@ class IsolatedComplianceFragmentsJobsTest < TestBaseWithoutFixtures
     check = StandaloneComplianceCheck.find_by(task_id: task_id)
     assert_nil check.fragments_input
     assert_equal [check.id], StandaloneComplianceCheck.where(id: check.id).with_fragments_url(nil).pluck(:id)
+  end
+
+  # An upload of the file check written to disk, with its status.
+  def uploaded_fu!(name, upload_file_name, status, content = 'abc')
+    fu = Fu.create!(name: name, upload_file_name: upload_file_name, upload_file_size: content.bytesize, status: status,
+                    upload_type: @upload_type_id, user_id: nil, project_key: 'sandbox1')
+    FileUtils.mkdir_p(fu.upload_dir)
+    File.write(fu.file_path, content)
+    fu
+  end
+
+  def run_enqueued_checks(calls)
+    ScfairComplianceService.stub(:new, recording_compliance_service(calls)) do
+      IsolatedComplianceStatusStore.stub(:write, true) do
+        ActionCable.server.stub(:broadcast, true) { perform_enqueued_jobs }
+      end
+    end
+  end
+
+  test 'two checks queued on the same fragments upload each check it' do
+    fragments_fu = uploaded_fu!('atac_fragments.tsv.bgz', ComplianceFragmentsInput::INPUT_FILENAME, 'uploaded')
+    first_dataset = uploaded_fu!('atac.h5ad', 'input_file.h5ad', 'uploaded')
+    second_dataset = uploaded_fu!('atac_v2.h5ad', 'input_file.h5ad', 'uploaded')
+
+    first = second = nil
+    IsolatedComplianceStatusStore.stub(:write, true) do
+      first = ComplianceFileCheckQueueService.call(fu: first_dataset, fragments_fu: fragments_fu)
+      second = ComplianceFileCheckQueueService.call(fu: second_dataset, fragments_fu: fragments_fu)
+    end
+    assert_equal second[:task_id], fragments_fu.reload.compliance_task_id, 'The upload carries the newest task id'
+    assert_equal [fragments_fu.id, fragments_fu.id],
+                 [first_dataset, second_dataset].map { |fu| fu.reload.compliance_fragments_fu_id }
+
+    calls = []
+    run_enqueued_checks(calls)
+
+    # The first check used to find no fragments file (its task id had moved to the second check).
+    assert_equal [fragments_fu.file_path.to_s] * 2, calls.map { |call| call[:fragments_path] }
+    [first, second].each do |queued|
+      check = StandaloneComplianceCheck.find_by(task_id: queued[:task_id])
+      assert_equal ['completed', 'atac_fragments.tsv.bgz'], [check.status, check.fragments_filename]
+    end
+  end
+
+  test 'a check whose fragments upload is gone fails' do
+    dataset_fu = uploaded_fu!('atac.h5ad', 'input_file.h5ad', 'validating')
+    task_id = SecureRandom.uuid
+    calls = []
+    ScfairComplianceService.stub(:new, recording_compliance_service(calls)) do
+      IsolatedComplianceStatusStore.stub(:write, true) do
+        ActionCable.server.stub(:broadcast, true) do
+          IsolatedComplianceValidationJob.perform_now(task_id, dataset_fu.file_path.to_s, 'scfair_7_1_0', 'atac.h5ad',
+                                                      fu_id: dataset_fu.id, fragments_fu_id: dataset_fu.id + 1_000_000)
+        end
+      end
+    end
+
+    assert_empty calls, 'The dataset is not checked without its fragments file'
+    check = StandaloneComplianceCheck.find_by(task_id: task_id)
+    assert_equal 'failed', check.status
+    assert_equal 'The fragments file of this check is missing: upload it again', check.result_json['error']
+  end
+
+  test 'a check re-queued after a restart keeps its fragments upload' do
+    fragments_fu = uploaded_fu!('atac_fragments.tsv.bgz', ComplianceFragmentsInput::INPUT_FILENAME, 'uploaded')
+    dataset_fu = uploaded_fu!('atac.h5ad', 'input_file.h5ad', 'uploaded')
+    IsolatedComplianceStatusStore.stub(:write, true) do
+      ComplianceFileCheckQueueService.call(fu: dataset_fu, fragments_fu: fragments_fu)
+    end
+    task_id = dataset_fu.reload.compliance_task_id
+    fragments_fu.update!(compliance_task_id: SecureRandom.uuid) # another check queued on it since
+    clear_enqueued_jobs # the worker died: the job is lost
+
+    assert_enqueued_with(job: IsolatedComplianceValidationJob,
+                         args: [task_id, dataset_fu.file_path.to_s, 'scfair_7_1_0', 'atac.h5ad',
+                                { fu_id: dataset_fu.id, fragments_fu_id: fragments_fu.id }]) do
+      InterruptedJobRecovery.new.send(:recover_fus)
+    end
+    calls = []
+    run_enqueued_checks(calls)
+    assert_equal [fragments_fu.file_path.to_s], calls.map { |call| call[:fragments_path] }
   end
 end

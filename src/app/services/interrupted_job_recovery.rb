@@ -135,7 +135,8 @@ class InterruptedJobRecovery
         schema_id,
         fu.name.presence || fu.upload_file_name,
         uniqueness: fu.id,
-        fu_id: fu.id
+        fu_id: fu.id,
+        fragments_fu_id: fu.compliance_fragments_fu_id
       )
     end
   end

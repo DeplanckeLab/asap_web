@@ -3,12 +3,14 @@
 class IsolatedComplianceValidationJob < ApplicationJob
   queue_as :default
 
-  def perform(task_id, file_path, schema_id, original_filename, fu_id: nil)
+  # fragments_fu_id: the optional ATAC fragments file given with the dataset (ComplianceFragmentsInput); without it,
+  # the fragments Fu carrying task_id (a URL check).
+  def perform(task_id, file_path, schema_id, original_filename, fu_id: nil, fragments_fu_id: nil)
     meta = metadata_from_fu(fu_id, original_filename)
-    # The optional ATAC fragments file given with the dataset (ComplianceFragmentsInput), linked by task_id.
-    fragments_fu = ComplianceFragmentsInput.for_task(task_id, exclude_fu_id: fu_id)
-    fragments = ComplianceFragmentsInput.describe(fragments_fu)
+    fragments = nil
     recorded = false
+    fragments_fu = ComplianceFragmentsInput.for_check(task_id, fragments_fu_id: fragments_fu_id, exclude_fu_id: fu_id)
+    fragments = ComplianceFragmentsInput.describe(fragments_fu)
 
     started_payload = {
       status: 'started',

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_160000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -788,6 +788,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_160000) do
     t.string "compliance_task_id"
     t.boolean "admin_run", default: false, null: false
     t.string "creator_ip"
+    t.integer "compliance_fragments_fu_id"
     t.index ["compliance_task_id"], name: "index_fus_on_compliance_task_id"
     t.index ["content_sha256"], name: "index_fus_on_content_sha256"
     t.index ["preparsing_version_id"], name: "index_fus_on_preparsing_version_id"

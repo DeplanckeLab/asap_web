@@ -20,7 +20,11 @@ task load_ontologies: :environment do
 
     def initialize(cell_ontology)
       @co = cell_ontology
-      @existing = CellOntologyTerm.where(cell_ontology_id: @co.id).index_by(&:identifier)
+      # Only the compared columns (and what update! writes): a reload of a large ontology (ChEBI, about 220,000
+      # terms) would otherwise also hold every lineage column of every term in memory.
+      @existing = CellOntologyTerm.where(cell_ontology_id: @co.id)
+                                  .select(:id, :updated_at, *COMPARE_ATTRS)
+                                  .index_by(&:identifier)
       @pending_inserts = []
       @stats = { inserted: 0, updated: 0, unchanged: 0 }
     end

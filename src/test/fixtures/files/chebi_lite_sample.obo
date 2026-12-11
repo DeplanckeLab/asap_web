@@ -1,0 +1,374 @@
+! Test fixture: a slice of chebi_lite.obo, ChEBI release 258 (2026-12-04), stanzas copied verbatim:
+! the is_a closures of CHEBI:28262 (dimethyl sulfoxide) and CHEBI:41774 (tamoxifen, with its secondary ids
+! CHEBI:41767 and CHEBI:9396 as alt_id), the role chain of CHEBI:35610 (antineoplastic agent), the subatomic
+! particle chain of CHEBI:10545 (electron), the obsolete CHEBI:27189, the nameless CHEBI:13218 and one Typedef.
+! CHEBI:999999901 is constructed (release 258 has no replaced_by line): an obsolete term replaced by CHEBI:28262.
+format-version: 1.2
+data-version: chebi/258
+date: 04:12:2026 12:27
+saved-by: chebi
+subsetdef: 1:STAR "Preliminary entries"
+subsetdef: 2:STAR "Annotated by 3rd party"
+subsetdef: 3:STAR "Manually annotated by ChEBI Team"
+synonymtypedef: BRAND:NAME "BRAND NAME"
+synonymtypedef: http://purl.obolibrary.org/obo/chebi/INN "INN"
+synonymtypedef: IUPAC:NAME "IUPAC NAME"
+default-namespace: chebi_ontology
+idspace: chemrof https://w3id.org/chemrof/ 
+idspace: foaf http://xmlns.com/foaf/0.1/ 
+idspace: oboInOwl http://www.geneontology.org/formats/oboInOwl# 
+idspace: terms http://purl.org/dc/terms/ 
+remark: ChEBI subsumes and replaces the Chemical Ontology first. This ontology was developed by Michael Ashburner and Pankaj Jaiswal. Data was cuarated by The ChEBI Curation Team. For any queries contact chebi-help@ebi.ac.uk
+ontology: chebi_lite
+property_value: foaf:homepage "https://www.ebi.ac.uk/chebi" xsd:anyURI
+property_value: owl:versionInfo "258" xsd:string
+property_value: terms:description "Chemical Entities of Biological Interest, also known as ChEBI, is a chemical database and ontology of molecular entities focused on 'small' chemical compounds, that is part of the Open Biomedical Ontologies (OBO) effort at the European Bioinformatics Institute (EBI)." xsd:string
+property_value: terms:license https://creativecommons.org/licenses/by/4.0/
+property_value: terms:title "ChEBI Ontology" xsd:string
+
+[Term]
+id: CHEBI:24431
+name: chemical entity
+def: "A chemical entity is a physical entity of interest in chemistry including molecular entities, parts thereof, and chemical substances." []
+subset: 3:STAR
+
+[Term]
+id: CHEBI:23367
+name: molecular entity
+def: "Any constitutionally or isotopically distinct atom, molecule, ion, ion pair, radical, radical ion, complex, conformer etc., identifiable as a separately distinguishable entity." []
+subset: 3:STAR
+is_a: CHEBI:24431 ! chemical entity
+
+[Term]
+id: CHEBI:33579
+name: main group molecular entity
+def: "A molecular entity containing one or more atoms from any of groups 1, 2, 13, 14, 15, 16, 17, and 18 of the periodic table." []
+subset: 3:STAR
+is_a: CHEBI:23367 ! molecular entity
+relationship: BFO:0000051 CHEBI:33318 ! has part main group element atom
+
+[Term]
+id: CHEBI:33675
+name: p-block molecular entity
+def: "A main group molecular entity that contains one or more atoms of a p-block element." []
+subset: 3:STAR
+is_a: CHEBI:33579 ! main group molecular entity
+relationship: BFO:0000051 CHEBI:33560 ! has part p-block element atom
+
+[Term]
+id: CHEBI:33582
+name: carbon group molecular entity
+subset: 3:STAR
+is_a: CHEBI:33675 ! p-block molecular entity
+relationship: BFO:0000051 CHEBI:33306 ! has part carbon group element atom
+
+[Term]
+id: CHEBI:33304
+name: chalcogen molecular entity
+def: "Any p-block molecular entity containing a chalcogen." []
+subset: 3:STAR
+is_a: CHEBI:33675 ! p-block molecular entity
+relationship: BFO:0000051 CHEBI:33303 ! has part chalcogen
+
+[Term]
+id: CHEBI:33302
+name: pnictogen molecular entity
+def: "A p-block molecular entity containing any pnictogen." []
+subset: 3:STAR
+is_a: CHEBI:33675 ! p-block molecular entity
+relationship: BFO:0000051 CHEBI:33300 ! has part pnictogen
+
+[Term]
+id: CHEBI:36357
+name: polyatomic entity
+def: "Any molecular entity consisting of more than one atom." []
+subset: 3:STAR
+is_a: CHEBI:23367 ! molecular entity
+relationship: BFO:0000051 CHEBI:24433 ! has part group
+
+[Term]
+id: CHEBI:25367
+name: molecule
+def: "Any polyatomic entity that is an electrically neutral entity consisting of more than one atom." []
+subset: 3:STAR
+is_a: CHEBI:36357 ! polyatomic entity
+
+[Term]
+id: CHEBI:50860
+name: organic molecular entity
+alt_id: CHEBI:25700
+alt_id: CHEBI:33244
+def: "Any molecular entity that contains carbon." []
+subset: 3:STAR
+is_a: CHEBI:33582 ! carbon group molecular entity
+relationship: BFO:0000051 CHEBI:27594 ! has part carbon atom
+
+[Term]
+id: CHEBI:72695
+name: organic molecule
+def: "Any molecule that consists of at least one carbon atom as part of the electrically neutral entity." []
+subset: 3:STAR
+is_a: CHEBI:25367 ! molecule
+is_a: CHEBI:50860 ! organic molecular entity
+
+[Term]
+id: CHEBI:134179
+name: volatile organic compound
+def: "Any organic compound having an initial boiling point less than or equal to 250 °C (482 °F) measured at a standard atmospheric pressure of 101.3 kPa." []
+subset: 3:STAR
+is_a: CHEBI:72695 ! organic molecule
+
+[Term]
+id: CHEBI:33285
+name: heteroorganic entity
+def: "A heteroorganic entity is an organic molecular entity in which carbon atoms or organic groups are bonded directly to one or more heteroatoms." []
+subset: 3:STAR
+is_a: CHEBI:50860 ! organic molecular entity
+
+[Term]
+id: CHEBI:26835
+name: sulfur molecular entity
+subset: 3:STAR
+is_a: CHEBI:33304 ! chalcogen molecular entity
+relationship: BFO:0000051 CHEBI:26833 ! has part sulfur atom
+
+[Term]
+id: CHEBI:36962
+name: organochalcogen compound
+def: "An organochalcogen compound is a compound containing at least one carbon-chalcogen bond." []
+subset: 3:STAR
+is_a: CHEBI:33285 ! heteroorganic entity
+is_a: CHEBI:33304 ! chalcogen molecular entity
+
+[Term]
+id: CHEBI:33261
+name: organosulfur compound
+alt_id: CHEBI:23010
+alt_id: CHEBI:25714
+def: "An organosulfur compound is a compound containing at least one carbon-sulfur bond." []
+subset: 3:STAR
+is_a: CHEBI:26835 ! sulfur molecular entity
+is_a: CHEBI:36962 ! organochalcogen compound
+
+[Term]
+id: CHEBI:22063
+name: sulfoxide
+alt_id: CHEBI:35813
+def: "An organosulfur compound having the structure R<small><sub>2</sub></small>S=O or R<small><sub>2</sub></small>C=S=O (R ≠ H)." []
+subset: 3:STAR
+is_a: CHEBI:33261 ! organosulfur compound
+
+[Term]
+id: CHEBI:28262
+name: dimethyl sulfoxide
+alt_id: CHEBI:23801
+alt_id: CHEBI:42138
+alt_id: CHEBI:4612
+def: "A 2-carbon sulfoxide in which the sulfur atom has two methyl substituents." []
+subset: 3:STAR
+is_a: CHEBI:134179 ! volatile organic compound
+is_a: CHEBI:22063 ! sulfoxide
+relationship: RO:0000087 CHEBI:176497 ! has role geroprotector
+relationship: RO:0000087 CHEBI:22333 ! has role alkylating agent
+relationship: RO:0000087 CHEBI:35481 ! has role non-narcotic analgesic
+relationship: RO:0000087 CHEBI:37335 ! has role MRI contrast agent
+relationship: RO:0000087 CHEBI:48358 ! has role polar aprotic solvent
+relationship: RO:0000087 CHEBI:48578 ! has role radical scavenger
+relationship: RO:0000087 CHEBI:50247 ! has role antidote
+relationship: RO:0000087 CHEBI:76971 ! has role Escherichia coli metabolite
+
+[Term]
+id: CHEBI:33595
+name: cyclic compound
+def: "Any molecule that consists of a series of atoms joined together to form a ring." []
+subset: 3:STAR
+is_a: CHEBI:25367 ! molecule
+
+[Term]
+id: CHEBI:33655
+name: aromatic compound
+def: "A cyclically conjugated molecular entity with a stability (due to delocalization) significantly greater than that of a hypothetical localized structure (e.g. Kekulé structure) is said to possess aromatic character." []
+subset: 3:STAR
+is_a: CHEBI:33595 ! cyclic compound
+
+[Term]
+id: CHEBI:33832
+name: organic cyclic compound
+def: "Any organic molecule that consists of atoms connected in the form of a ring." []
+subset: 3:STAR
+is_a: CHEBI:33595 ! cyclic compound
+is_a: CHEBI:72695 ! organic molecule
+
+[Term]
+id: CHEBI:33659
+name: organic aromatic compound
+subset: 3:STAR
+is_a: CHEBI:33655 ! aromatic compound
+is_a: CHEBI:33832 ! organic cyclic compound
+
+[Term]
+id: CHEBI:78840
+name: olefinic compound
+def: "Any organic molecular entity that contains at least one C=C bond." []
+subset: 3:STAR
+is_a: CHEBI:50860 ! organic molecular entity
+
+[Term]
+id: CHEBI:26776
+name: stilbenoid
+def: "Any olefinic compound characterised by a 1,2-diphenylethylene backbone." []
+subset: 3:STAR
+is_a: CHEBI:33659 ! organic aromatic compound
+is_a: CHEBI:78840 ! olefinic compound
+
+[Term]
+id: CHEBI:51143
+name: nitrogen molecular entity
+alt_id: CHEBI:25556
+alt_id: CHEBI:7594
+subset: 3:STAR
+is_a: CHEBI:33302 ! pnictogen molecular entity
+relationship: BFO:0000051 CHEBI:25555 ! has part nitrogen atom
+
+[Term]
+id: CHEBI:35352
+name: organonitrogen compound
+def: "Any heteroorganic entity containing at least one carbon-nitrogen bond." []
+subset: 3:STAR
+is_a: CHEBI:33285 ! heteroorganic entity
+is_a: CHEBI:51143 ! nitrogen molecular entity
+
+[Term]
+id: CHEBI:50047
+name: organic amino compound
+def: "A compound formally derived from ammonia by replacing one, two or three hydrogen atoms by organyl groups." []
+subset: 3:STAR
+is_a: CHEBI:35352 ! organonitrogen compound
+is_a: CHEBI:50860 ! organic molecular entity
+relationship: RO:0000087 CHEBI:39142 ! has role Bronsted base
+relationship: RO:0018040 CHEBI:16134 ! has parent hydride ammonia
+
+[Term]
+id: CHEBI:50996
+name: tertiary amino compound
+def: "A compound formally derived from ammonia by replacing three hydrogen atoms by organyl groups." []
+subset: 3:STAR
+is_a: CHEBI:50047 ! organic amino compound
+relationship: RO:0018033 CHEBI:137982 ! is conjugate base of tertiary ammonium ion
+
+[Term]
+id: CHEBI:41774
+name: tamoxifen
+alt_id: CHEBI:41767
+alt_id: CHEBI:9396
+subset: 3:STAR
+is_a: CHEBI:26776 ! stilbenoid
+is_a: CHEBI:50996 ! tertiary amino compound
+relationship: RO:0000087 CHEBI:22587 ! has role antiviral agent
+relationship: RO:0000087 CHEBI:233423 ! has role antifibrotic agent
+relationship: RO:0000087 CHEBI:35476 ! has role antipsychotic agent
+relationship: RO:0000087 CHEBI:35480 ! has role analgesic
+relationship: RO:0000087 CHEBI:35554 ! has role cardiovascular drug
+relationship: RO:0000087 CHEBI:35610 ! has role antineoplastic agent
+relationship: RO:0000087 CHEBI:35674 ! has role antihypertensive agent
+relationship: RO:0000087 CHEBI:37700 ! has role EC 2.7.11.13 (protein kinase C) inhibitor
+relationship: RO:0000087 CHEBI:48422 ! has role angiogenesis inhibitor
+relationship: RO:0000087 CHEBI:50646 ! has role bone density conservation agent
+relationship: RO:0000087 CHEBI:50739 ! has role estrogen receptor modulator
+relationship: RO:0000087 CHEBI:50792 ! has role estrogen receptor antagonist
+relationship: RO:0000087 CHEBI:50837 ! has role estrogen antagonist
+relationship: RO:0000087 CHEBI:62872 ! has role EC 1.2.3.1 (aldehyde oxidase) inhibitor
+relationship: RO:0000087 CHEBI:64946 ! has role anti-HIV agent
+relationship: RO:0018040 CHEBI:26775 ! has parent hydride stilbene
+
+[Term]
+id: CHEBI:50906
+name: role
+def: "A role is particular behaviour which a material entity may exhibit." []
+subset: 3:STAR
+
+[Term]
+id: CHEBI:33232
+name: application
+def: "Intended use of the molecular entity or part thereof by humans." []
+subset: 3:STAR
+is_a: CHEBI:50906 ! role
+
+[Term]
+id: CHEBI:52217
+name: pharmaceutical
+alt_id: CHEBI:33293
+alt_id: CHEBI:33294
+def: "Any substance introduced into a living organism with therapeutic or diagnostic purpose." []
+subset: 3:STAR
+is_a: CHEBI:33232 ! application
+
+[Term]
+id: CHEBI:23888
+name: drug
+def: "Any substance which when absorbed into a living organism may modify one or more of its functions. The term is generally accepted for a substance taken for a therapeutic purpose, but is also commonly used for abused substances." []
+subset: 3:STAR
+is_a: CHEBI:52217 ! pharmaceutical
+
+[Term]
+id: CHEBI:35610
+name: antineoplastic agent
+def: "A substance that inhibits or prevents the proliferation of neoplasms." []
+subset: 3:STAR
+is_a: CHEBI:23888 ! drug
+
+[Term]
+id: CHEBI:36342
+name: subatomic particle
+def: "A particle smaller than an atom." []
+subset: 3:STAR
+
+[Term]
+id: CHEBI:33233
+name: fundamental particle
+def: "A particle not known to have substructure." []
+subset: 3:STAR
+is_a: CHEBI:36342 ! subatomic particle
+
+[Term]
+id: CHEBI:36340
+name: fermion
+def: "Particle of half-integer spin quantum number following Fermi-Dirac statistics. Fermions are named after Enrico Fermi." []
+subset: 3:STAR
+is_a: CHEBI:36342 ! subatomic particle
+
+[Term]
+id: CHEBI:36338
+name: lepton
+def: "Lepton is a fermion that does not experience the strong force (strong interaction). The term is derived from the Greek λεπτοσ (small, thin)." []
+subset: 3:STAR
+is_a: CHEBI:33233 ! fundamental particle
+is_a: CHEBI:36340 ! fermion
+
+[Term]
+id: CHEBI:10545
+name: electron
+def: "Elementary particle not affected by the strong force having a spin ½, a negative elementary charge and a rest mass of 0.000548579903(13) u, or 0.51099906(15) MeV." []
+subset: 3:STAR
+is_a: CHEBI:36338 ! lepton
+
+[Term]
+id: CHEBI:27189
+is_obsolete: true
+
+[Term]
+id: CHEBI:13218
+alt_id: CHEBI:13668
+
+[Term]
+id: CHEBI:999999901
+name: obsolete test entry
+is_obsolete: true
+replaced_by: CHEBI:28262
+
+[Typedef]
+id: RO:0000087
+name: has role
+xref: RO:0000087
+is_cyclic: false
+is_transitive: false

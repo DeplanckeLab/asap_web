@@ -441,6 +441,7 @@ module Scfair
         diet_root: raw[:diet_root].to_s,
         diet_terms: Array(raw[:diet_terms]).map(&:to_s).freeze,
         temperature_term: raw[:temperature_term].to_s,
+        chemical_root: raw[:chemical_root].to_s.presence,
         chemical_forbidden_exact: Array(raw[:chemical_forbidden_exact]).map(&:to_s).freeze,
         chemical_forbidden_branches: Array(raw[:chemical_forbidden_branches]).map(&:to_s).freeze
       }.freeze

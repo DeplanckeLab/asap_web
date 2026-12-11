@@ -480,18 +480,22 @@ experimental_condition_rules:
   delimiter: *multi_value_delimiter
   # schema.md experimental_condition_ontology_term_id: the only allowed term families ("No other
   # values MUST be present"). PECO (plants) is configured under cross_field.organism_plant_*.
-  # ChEBI is not loaded as an ontology in ASAP: CHEBI terms are checked for format and the
-  # forbidden list only (branches when the term's lineage is known), not for existence.
+  # ChEBI is loaded as an ontology in ASAP (cell_ontologies tag CHEBI, chebi_lite.obo; rake
+  # load_ontologies, then extract_ids_from_ontologies for the is_a lineage): a CHEBI term must be an
+  # active ChEBI term (an unknown, obsolete or secondary ID is an error, naming the replacement or the
+  # entry it was merged into), a descendant of chemical_root, and outside the excluded terms and branches.
+  # Where ChEBI is not loaded yet (code deployed before the data load), CHEBI terms are checked for
+  # format and the excluded terms only, and the rest is not verified (decision 8 below).
   # UniProt accessions (uniprot: / anti-uniprot:) are looked up at rest.uniprot.org (round 3, decision
   # 5; Scfair::UniprotAccessionLookup, batched, cached per accession in Rails.cache): an unknown or
   # inactive (deleted, merged into another entry = secondary, demerged) accession is an error.
   # The experimental_condition labels are checked per observation (ExperimentalConditionValidator):
   # one label per term in the same order, "anti-" before the label of an anti-uniprot term, the
   # UniProtKB entry name (uniProtkbId, e.g. IL4_HUMAN; anti-IL4_HUMAN for an antibody) for uniprot
-  # terms, and the term name for terms found in the ASAP ontology database (EFO, PECO; CHEBI names
-  # are not loaded and are not compared).
+  # terms, and the term name for terms found in the ASAP ontology database (ChEBI, EFO, PECO).
   # Maintainer decision 8: what ASAP cannot verify for lack of data is a "not verified" warning: CHEBI
-  # terms not in ASAP (forbidden branches), UniProt accessions and names when rest.uniprot.org cannot
+  # terms where ChEBI is not loaded (existence, lineage, excluded branches, names) or its is_a lineage
+  # is not computed (descent from chemical_root), UniProt accessions and names when rest.uniprot.org cannot
   # be reached (format only), EFO and PECO terms not in ASAP (diet lineage, PECO:0001001 lineage), and
   # the names of terms not in ASAP.
   terms:
@@ -505,6 +509,10 @@ experimental_condition_rules:
     diet_root: EFO:0002755
     diet_terms: [EFO:0002756]
     temperature_term: EFO:0001702
+    # schema.md: a chemical perturbation is "one or more descendants of CHEBI:24431 for chemical
+    # entity" (strict: CHEBI:24431 itself is in the excluded list). Roles (CHEBI:50906) and subatomic
+    # particles (CHEBI:36342) are separate ChEBI roots, not under it.
+    chemical_root: CHEBI:24431
     chemical_forbidden_exact:
       - CHEBI:23367
       - CHEBI:24431
@@ -2045,18 +2053,20 @@ checks:
     - Multi-values must be unique and sorted lexically with " || " delimiter
     - PECO terms only for Viridiplantae, under PECO:0001001, with a matching perturbation_types
       value (chemical, diet, temperature or environmental; never "no perturbations")
-    - 'Terms limited to CHEBI chemicals (forbidden CHEBI list rejected), UniProt proteins
-      (uniprot: / anti-uniprot:), EFO diet (EFO:0002755 or descendant, or EFO:0002756 fasting) or
-      temperature (EFO:0001702)'
+    - 'Terms limited to CHEBI chemicals (descendants of CHEBI:24431 chemical entity in the ChEBI
+      release loaded in ASAP; unknown, obsolete and secondary ChEBI IDs, the excluded CHEBI terms and the
+      role and subatomic particle branches rejected), UniProt proteins (uniprot: / anti-uniprot:), EFO
+      diet (EFO:0002755 or descendant, or EFO:0002756 fasting) or temperature (EFO:0001702)'
     - 'UniProt accessions looked up at rest.uniprot.org: an unknown or inactive accession (deleted,
       demerged, or secondary: merged into another entry, which the message names) is rejected'
     - 'experimental_condition holds one name per term in the same order ("na" for "na"): "anti-"
       before an antibody name, the UniProtKB entry name for uniprot terms (e.g. IL4_HUMAN,
-      anti-IL4_HUMAN), the ontology name for terms loaded in ASAP (EFO, PECO)'
-    - 'Not verified (a warning): CHEBI, EFO and PECO terms not in the ontology tables loaded in ASAP
-      (forbidden branches, diet and PECO:0001001 lineage), UniProt accessions and names when
-      rest.uniprot.org cannot be reached (format only), and the names of terms ASAP does not hold
-      (ChEBI names are not loaded)'
+      anti-IL4_HUMAN), the ontology name for terms loaded in ASAP (ChEBI, EFO, PECO)'
+    - 'Not verified (a warning): CHEBI terms where ChEBI is not loaded in ASAP (format and excluded
+      terms checked only) or its is_a lineage is not computed (descent from CHEBI:24431), EFO and PECO
+      terms not in the ontology tables loaded in ASAP (diet and PECO:0001001 lineage), UniProt
+      accessions and names when rest.uniprot.org cannot be reached (format only), and the names of
+      terms ASAP does not hold'
     - perturbation_types of each observation must match its condition terms (CHEBI chemical,
       EFO diet or fasting, UniProt protein, EFO:0001702 temperature)
     - perturbation_types contains "genetic" only where genetic_perturbation_id is present and not

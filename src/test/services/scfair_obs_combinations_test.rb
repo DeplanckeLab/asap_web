@@ -193,8 +193,11 @@ class ScfairObsCombinationsTest < TestBaseWithoutFixtures
       result[:valid_checks].find { |c| c[:field] == 'obs.experimental_condition.label_values' }
     end
 
-    # ChEBI names are not loaded in ASAP: the name of CHEBI:16412 is not verified (a warning, maintainer decision 8).
-    assert_equal 'warning', label_check.call([['CHEBI:16412', 'lipopolysaccharide', 'chemical', 4], ['na', 'na', 'no perturbations', 2]])[:status]
+    # Without ChEBI in the test database the name of CHEBI:16412 is not verified (a warning, maintainer decision 8);
+    # with ChEBI loaded it is compared with the ChEBI name.
+    chebi_loaded = Scfair::OntologyLineageResolver.new.ontology_loaded_for?('CHEBI:16412')
+    assert_equal chebi_loaded ? 'passed' : 'warning',
+                 label_check.call([['CHEBI:16412', 'lipopolysaccharide', 'chemical', 4], ['na', 'na', 'no perturbations', 2]])[:status]
     assert_equal 'failed', label_check.call([['CHEBI:16412', 'na', 'chemical', 4], ['na', 'lipopolysaccharide', 'no perturbations', 2]])[:status]
   end
 

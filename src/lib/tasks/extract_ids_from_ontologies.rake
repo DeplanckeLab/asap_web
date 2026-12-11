@@ -99,7 +99,9 @@ task extract_ids_from_ontologies: :environment do
 
     puts ' - update parents and related gene and term ids...'
 
-    co.cell_ontology_terms.each do |cot|
+    # In batches: .each would keep every row of the ontology loaded on co until the end of the task (ChEBI: about
+    # 220,000 rows, on top of the copies already held in h_terms).
+    co.cell_ontology_terms.find_each do |cot|
       h_cot = Basic.safe_parse_json(cot.content_json, {})
       # A term can be stored several times: once in its own ontology (original) and as copies in
       # other files. Copies in multi-species merges (Uberon collected-metazoan) carry most
@@ -184,6 +186,25 @@ task extract_ids_from_ontologies: :environment do
   end
 
   puts ' - write parents, lineages, and related gene ids...'
+  # Written in batches of 1,000 rows (one update! per row took about 6 minutes and 1.4 GB for the
+  # 220,000 terms of ChEBI). As with update!, a row whose values are unchanged is not written, and a written row
+  # gets a new updated_at.
+  lineage_columns = %w[node_gene_ids node_term_ids parent_term_ids lineage]
+  lineage_writes = []
+  flush_lineage_writes = lambda do
+    next if lineage_writes.empty?
+
+    connection = CellOntologyTerm.connection
+    rows = lineage_writes.map { |id, values| "(#{Integer(id)}, #{values.map { |v| connection.quote(v) }.join(', ')})" }
+    connection.execute(<<~SQL.squish)
+      UPDATE cell_ontology_terms AS t
+      SET #{lineage_columns.map { |c| "#{c} = v.#{c}" }.join(', ')}, updated_at = #{connection.quote(Time.current)}
+      FROM (VALUES #{rows.join(', ')}) AS v(id, #{lineage_columns.join(', ')})
+      WHERE t.id = v.id
+    SQL
+    lineage_writes.clear
+  end
+
   related_gene_ids = {}
   h_parents_by_id.each_key do |k|
     parent_ids = Array(h_parents_by_id[k]).uniq
@@ -197,13 +218,14 @@ task extract_ids_from_ontologies: :environment do
 
     next unless h_terms2[k]
 
-    h_terms2[k].update!(
-      node_gene_ids: Array(h_node_gene_ids[k]).join(','),
-      node_term_ids: Array(h_node_term_ids[k]).join(','),
-      parent_term_ids: parent_ids.join(','),
-      lineage: lineage.join(',')
-    )
+    values = [Array(h_node_gene_ids[k]).join(','), Array(h_node_term_ids[k]).join(','), parent_ids.join(','),
+              lineage.join(',')]
+    next if lineage_columns.zip(values).all? { |column, value| h_terms2[k].public_send(column) == value }
+
+    lineage_writes << [k, values]
+    flush_lineage_writes.call if lineage_writes.size >= 1_000
   end
+  flush_lineage_writes.call
 
   related_gene_ids.each_key do |k|
     next unless h_terms2[k]

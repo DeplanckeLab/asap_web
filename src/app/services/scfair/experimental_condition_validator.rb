@@ -2,9 +2,11 @@
 
 module Scfair
   # Validates scFAIR experimental_condition_* and perturbation_types obs fields. What ASAP cannot verify for lack
-  # of data (a term not in the ontology tables loaded in ASAP; UniProt accessions and names when rest.uniprot.org
-  # cannot be reached) is reported as a "not verified" warning (maintainer decision 8); an error on the same check
-  # takes precedence. UniProt accessions are looked up at rest.uniprot.org (UniprotAccessionLookup, round 3).
+  # of data (a term not in the ontology tables loaded in ASAP, CHEBI terms where ChEBI is not loaded; UniProt
+  # accessions and names when rest.uniprot.org cannot be reached) is reported as a "not verified" warning
+  # (maintainer decision 8); an error on the same check takes precedence. CHEBI terms are checked against the ChEBI
+  # release loaded in ASAP (chebi_lite.obo); UniProt accessions are looked up at rest.uniprot.org
+  # (UniprotAccessionLookup, round 3).
   class ExperimentalConditionValidator
     CHECK_PREFIX = 'obs.experimental_condition'
     EXAMPLE_LIMIT = 3
@@ -190,13 +192,16 @@ module Scfair
     end
 
     UNVERIFIED_TERM_REASONS = {
-      chemical: 'CHEBI terms not in the ontology tables loaded in ASAP, forbidden branches not checked',
+      chemical: 'ChEBI not loaded in ASAP, CHEBI terms checked for format and excluded terms only',
+      chemical_lineage: 'ChEBI is_a lineage not computed in ASAP (rake extract_ids_from_ontologies), descent from ' \
+                        '%<root>s not checked',
       protein: 'UniProt accessions checked for format only (rest.uniprot.org could not be reached)',
       efo: 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked'
     }.freeze
 
     def unverified_term_notes
       UNVERIFIED_TERM_REASONS.filter_map do |family, reason|
+        reason = format(reason, root: @term_rules[:chemical_root]) if family == :chemical_lineage
         terms = @unverified_terms[family].uniq
         next if terms.empty?
 
@@ -212,14 +217,7 @@ module Scfair
     def condition_term_issue(term)
       case condition_term_family(term)
       when :chemical
-        if @term_rules[:chemical_forbidden_exact].include?(term)
-          "#{term} is a CHEBI term that MUST NOT be used"
-        elsif !@resolver.exists?(term)
-          @unverified_terms[:chemical] << term
-          nil
-        elsif (branch = @term_rules[:chemical_forbidden_branches].find { |root| @resolver.descendant_of?(term, root) })
-          "#{term} is under #{branch}, which MUST NOT be used"
-        end
+        chemical_term_issue(term)
       when :protein
         accession = protein_accession(term)
         return "#{term}: not a UniProt accession" unless accession.match?(@term_rules[:uniprot_accession_pattern])
@@ -239,6 +237,78 @@ module Scfair
       else
         "#{term}: not a CHEBI, UniProt, EFO diet/temperature or PECO term"
       end
+    end
+
+    # schema.md experimental_condition_ontology_term_id: a chemical perturbation is "one or more descendants of
+    # CHEBI:24431 for chemical entity" (strict: CHEBI:24431 is excluded), never one of the excluded terms nor under
+    # CHEBI:36342 or CHEBI:50906 ("and its descendants"). With ChEBI loaded in ASAP the term must be an active ChEBI
+    # term: an unknown, obsolete or secondary ID is an error. Where ChEBI is not loaded (code deployed before the data
+    # load), only the format and the excluded terms are checked, the rest is not verified (maintainer decision 8).
+    def chemical_term_issue(term)
+      return "#{term} is a CHEBI term that MUST NOT be used" if @term_rules[:chemical_forbidden_exact].include?(term)
+
+      unless @resolver.exists?(term)
+        return missing_chemical_term_issue(term) if chebi_loaded?(term)
+
+        @unverified_terms[:chemical] << term
+        return nil
+      end
+
+      branch = @term_rules[:chemical_forbidden_branches].find { |root| @resolver.descendant_of?(term, root) }
+      return "#{term} is under #{branch}, which MUST NOT be used" if branch
+
+      root = @term_rules[:chemical_root]
+      return nil if root.blank?
+
+      case @resolver.descent(term, root)
+      when :yes
+        nil
+      when :no
+        root_name = condition_term_name(root)
+        "#{term} is not a descendant of #{root}#{root_name ? " (#{root_name})" : ''}"
+      else
+        @unverified_terms[:chemical_lineage] << term
+        nil
+      end
+    end
+
+    # A CHEBI term that is not an active term of the loaded ChEBI: obsolete (named with its replacement, as for the
+    # other ontologies), a secondary ID (an alt_id of the entry it was merged into, which is how ChEBI retires
+    # IDs), or unknown.
+    def missing_chemical_term_issue(term)
+      if CellOntologyTerm.original.where(identifier: term, obsolete: true).exists?
+        successor = CellOntologyTerm.successor_identifier(term)
+        return "#{term} is an obsolete ChEBI term#{successor.present? ? " (replaced by #{successor})" : ''}"
+      end
+
+      primary = chebi_primary_identifier(term)
+      return "#{term} is a secondary ChEBI ID, merged into #{primary} (use #{primary})" if primary
+
+      release = chebi_ontology&.latest_version.presence
+      "#{term} is not a ChEBI term#{release ? " (ChEBI release #{release} loaded in ASAP)" : ''}"
+    end
+
+    # True when ASAP holds ChEBI terms (cell_ontologies tag CHEBI with terms).
+    def chebi_loaded?(term)
+      @resolver.ontology_loaded_for?(term)
+    end
+
+    def chebi_ontology
+      return @chebi_ontology if defined?(@chebi_ontology)
+
+      @chebi_ontology = CellOntology.where(obsolete: false).find_by(tag: @term_rules[:chemical_prefix])
+    end
+
+    # The entry a secondary ChEBI ID was merged into. Every CHEBI term of the dataset missing from ChEBI is looked
+    # up in one query on first use.
+    def chebi_primary_identifier(term)
+      @chebi_primary_by_secondary ||= begin
+        missing = values_for_obs(@rules[:id_field]).flat_map { |value| split_multi(value) }.uniq
+                                                   .select { |id| condition_term_family(id) == :chemical }
+                                                   .reject { |id| @resolver.exists?(id) }
+        chebi_ontology ? CellOntologyTerm.primary_identifiers_by_alt_identifier(missing, cell_ontology_id: chebi_ontology.id) : {}
+      end
+      @chebi_primary_by_secondary[term]
     end
 
     # schema.md experimental_condition_ontology_term_id: "uniprot:" + a UniProtKB accession (round 3: verified at
@@ -387,8 +457,8 @@ module Scfair
     # per term in the same order, the name of an antibody prefixed with "anti-". Per observation
     # (extract combinations): the "na" pairing, the number of names, the "anti-" prefix of
     # anti-uniprot terms, the UniProtKB entry name (uniProtkbId, e.g. IL4_HUMAN) of uniprot terms
-    # (round 3), and the name of each term found in the ASAP ontology database (EFO, PECO; ChEBI
-    # names are not loaded, so those labels are not compared).
+    # (round 3), and the name of each term found in the ASAP ontology database (ChEBI, EFO, PECO). The
+    # name of a CHEBI term missing from a loaded ChEBI is not compared (the terms check reports the term).
     def validate_label_values(errors, valid_checks, label_present:)
       return unless label_present
 
@@ -432,7 +502,7 @@ module Scfair
       elsif @unverified_names.any?
         record_warning(valid_checks, check_field:,
                        message: "#{@rules[:label_field]} matches \"#{@na_value}\" where required; names not verified " \
-                                "(term not in the ontology tables loaded in ASAP, ChEBI names not loaded, or rest.uniprot.org " \
+                                "(term not in the ontology tables loaded in ASAP, ChEBI not loaded, or rest.uniprot.org " \
                                 "not reachable): " \
                                 "#{example_list(@unverified_names.uniq)}")
       else
@@ -461,8 +531,13 @@ module Scfair
         next uniprot_label_issue(term, label, antibody) if condition_term_family(term) == :protein
 
         expected = condition_term_name(term)
-        @unverified_names << term if expected.nil?
-        next if expected.nil? || expected == label
+        if expected.nil?
+          next if condition_term_family(term) == :chemical && chebi_loaded?(term)
+
+          @unverified_names << term
+          next
+        end
+        next if expected == label
 
         "#{term}: expected #{expected.inspect}, got #{label.inspect}"
       end
@@ -488,12 +563,13 @@ module Scfair
       "#{term}: expected the UniProtKB entry name #{expected.inspect}, got #{label.inspect}"
     end
 
-    # Name of term in the ASAP ontology database, or nil when the term is not loaded.
+    # Name of term in the ASAP ontology database (stripped, as the label pair checks compare it), or nil when the
+    # term is not loaded or has no name.
     def condition_term_name(term)
       @term_name_cache ||= {}
       return @term_name_cache[term] if @term_name_cache.key?(term)
 
-      @term_name_cache[term] = CellOntologyTerm.active_original_by_identifier(term)&.name&.to_s
+      @term_name_cache[term] = CellOntologyTerm.active_original_by_identifier(term)&.name.to_s.strip.presence
     end
 
     # schema.md perturbation_types: "genetic" is added when genetic_perturbation_id is present and

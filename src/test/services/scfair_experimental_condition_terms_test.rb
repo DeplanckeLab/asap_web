@@ -8,19 +8,23 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
   KEY = Scfair::ObsCombinations::KEY
   COLUMNS = %w[experimental_condition_ontology_term_id experimental_condition perturbation_types].freeze
 
-  # EFO:0002757 (high fat diet) is under EFO:0002755 (diet); CHEBI:25000 under CHEBI:50906 (role).
-  LineageStub = Struct.new(:edges) do
-    def exists?(_term) = true
+  # EFO:0002757 (high fat diet) is under EFO:0002755 (diet); CHEBI:25000 under CHEBI:50906 (role); CHEBI:16412
+  # (lipopolysaccharide) under CHEBI:24431 (chemical entity). Without ChEBI (chebi_loaded false), CHEBI terms are not
+  # in ASAP.
+  LineageStub = Struct.new(:edges, :chebi_loaded) do
+    def exists?(term) = chebi_loaded || !term.start_with?('CHEBI:')
+    def ontology_loaded_for?(term) = exists?(term)
     def descendant_of?(term, root) = edges.include?([term, root])
+    def descent(term, root, include_self: false) = ((include_self && term == root) || descendant_of?(term, root) ? :yes : :no)
   end
-  EDGES = [%w[EFO:0002757 EFO:0002755], %w[CHEBI:25000 CHEBI:50906]].freeze
+  EDGES = [%w[EFO:0002757 EFO:0002755], %w[CHEBI:25000 CHEBI:50906], %w[CHEBI:16412 CHEBI:24431]].freeze
 
   # UniProt accessions are looked up at rest.uniprot.org (round 3); the tests answer from FakeUniprot.
   def with_uniprot(transport = FakeUniprot::Transport.new, &block)
     Scfair::UniprotAccessionLookup.stub(:new, Scfair::UniprotAccessionLookup.new(transport: transport, cache: nil), &block)
   end
 
-  def validate(ids, rows: nil, types: ['chemical'], uniprot: FakeUniprot::Transport.new)
+  def validate(ids, rows: nil, types: ['chemical'], uniprot: FakeUniprot::Transport.new, chebi_loaded: true)
     values = {
       Scfair::Rules.metadata_column_list_key('obs') => COLUMNS,
       'obs/experimental_condition_ontology_term_id' => ids,
@@ -29,7 +33,7 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     }
     values[KEY] = { 'experimental_condition' => { 'columns' => COLUMNS, 'rows' => rows } } if rows
     with_uniprot(uniprot) do
-      Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+      Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES, chebi_loaded)) do
         Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
       end
     end
@@ -73,11 +77,13 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     refute result[:errors].any? { |entry| entry[:field] == 'obs.experimental_condition.terms' }
   end
 
-  # Maintainer decision 8: CHEBI and EFO terms absent from the ontology tables loaded in ASAP are not verified
-  # (warning); an EFO term ASAP does not know may be a diet term, so "diet" is accepted for it.
+  # Maintainer decision 8: CHEBI terms where ChEBI is not loaded in ASAP and EFO terms absent from the ontology tables
+  # loaded in ASAP are not verified (warning); an EFO term ASAP does not know may be a diet term, so "diet" is
+  # accepted for it.
   test 'CHEBI and EFO terms not loaded in ASAP are not verified' do
     partial = Struct.new(:loaded) do
       def exists?(term) = loaded.include?(term)
+      def ontology_loaded_for?(_term) = false
       def descendant_of?(_term, _root) = false
     end
     values = {
@@ -102,7 +108,7 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     end
     terms = check(result, 'terms')
     assert_equal 'warning', terms[:status]
-    assert_includes terms[:message], 'CHEBI terms not in the ontology tables loaded in ASAP, forbidden branches not checked: CHEBI:16412'
+    assert_includes terms[:message], 'ChEBI not loaded in ASAP, CHEBI terms checked for format and excluded terms only: CHEBI:16412'
     assert_includes terms[:message], 'EFO terms not in the ontology tables loaded in ASAP, diet lineage not checked: EFO:9999999'
     assert_equal 'passed', check(result, 'perturbation_type_derivation')[:status], result[:errors].inspect
     assert_empty result[:errors]
@@ -163,13 +169,13 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     assert_equal 'failed', check(missing, 'perturbation_type_derivation')[:status]
   end
 
-  # Names of the terms loaded in ASAP; CHEBI and UniProt terms are not loaded (nil).
+  # Names of the terms loaded in ASAP; UniProt terms are not loaded (nil), and CHEBI terms only with chebi_loaded.
   NAMES = { 'EFO:0002757' => 'high fat diet', 'EFO:0001702' => 'temperature' }.freeze
 
-  def validate_labels(rows, uniprot: FakeUniprot::Transport.new)
+  def validate_labels(rows, uniprot: FakeUniprot::Transport.new, chebi_loaded: true)
     lookup = ->(identifier) { NAMES.key?(identifier) ? Struct.new(:name).new(NAMES[identifier]) : nil }
     CellOntologyTerm.stub(:active_original_by_identifier, lookup) do
-      validate(rows.map(&:first).uniq, rows: rows, uniprot: uniprot)
+      validate(rows.map(&:first).uniq, rows: rows, uniprot: uniprot, chebi_loaded: chebi_loaded)
     end
   end
 
@@ -180,22 +186,22 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     ])
     assert_equal 'passed', check(ok, 'label_values')[:status], ok[:errors].inspect
 
-    # ChEBI names are not loaded in ASAP: those names are not verified (a warning). UniProt names are the UniProtKB
-    # entry names, "anti-" for an antibody (round 3).
+    # ChEBI not loaded in ASAP: the CHEBI names are not verified (a warning). UniProt names are the UniProtKB entry
+    # names, "anti-" for an antibody (round 3).
     rows = [
       ['CHEBI:16412 || EFO:0002757 || anti-uniprot:Q99467 || uniprot:P05112',
        'lipopolysaccharide || high fat diet || anti-CD180_HUMAN || IL4_HUMAN', 'chemical || diet || protein', 3],
       ['na', 'na', 'no perturbations', 2]
     ]
-    unverified = validate_labels(rows)
+    unverified = validate_labels(rows, chebi_loaded: false)
     label_values = check(unverified, 'label_values')
     assert_equal 'warning', label_values[:status], unverified[:errors].inspect
     assert_includes label_values[:message], 'names not verified (term not in the ontology tables loaded in ASAP, ' \
-                                            'ChEBI names not loaded, or rest.uniprot.org not reachable): CHEBI:16412'
+                                            'ChEBI not loaded, or rest.uniprot.org not reachable): CHEBI:16412'
     refute_match(/uniprot:/, label_values[:message])
 
     # UniProt unreachable: the UniProt names are not verified either.
-    offline = check(validate_labels(rows, uniprot: FakeUniprot::Unreachable.new), 'label_values')
+    offline = check(validate_labels(rows, uniprot: FakeUniprot::Unreachable.new, chebi_loaded: false), 'label_values')
     assert_equal 'warning', offline[:status]
     assert_includes offline[:message], 'CHEBI:16412, anti-uniprot:Q99467, uniprot:P05112'
 
@@ -238,7 +244,7 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
     }
     values[KEY] = { 'genetic_perturbation' => { 'columns' => GENETIC_COLUMNS, 'rows' => genetic_rows } } if genetic_rows
     with_uniprot do
-      Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+      Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES, true)) do
         Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
       end
     end
@@ -271,7 +277,7 @@ class ScfairExperimentalConditionTermsTest < TestBaseWithoutFixtures
       'obs/genetic_perturbation_id' => %w[P1 na],
       'obs/perturbation_types' => ['chemical || genetic']
     }
-    no_pairing = Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES)) do
+    no_pairing = Scfair::OntologyLineageResolver.stub(:new, LineageStub.new(EDGES, true)) do
       Scfair::ExperimentalConditionValidator.new(field_values: values, format: 'h5ad').call
     end
     assert_equal 'skipped', check(no_pairing, 'genetic_type')[:status]

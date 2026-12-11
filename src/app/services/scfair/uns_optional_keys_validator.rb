@@ -3,7 +3,8 @@
 module Scfair
   # Optional uns keys (schema.md uns section): a present key must not be empty, plus the value
   # rules of batch_condition, {column}_colors, default_embedding, X_approximate_distribution and
-  # citation (analysis_pipeline content: extension.analysis_json). Config: rules.yaml uns_optional_rules.
+  # citation, and the UTF-8 encoding of analysis_pipeline (its content: extension.analysis_json). Config: rules.yaml
+  # uns_optional_rules.
   class UnsOptionalKeysValidator
     # CSS Color Module Level 4 named colors (https://www.w3.org/TR/css-color-4/#named-colors).
     CSS4_COLOR_NAMES = %w[
@@ -174,14 +175,24 @@ module Scfair
       end
     end
 
-    # The content (JSON following schema_analysis_json.md) is validated once, under extension.analysis_json
-    # (SchemaExtensionValidator / AnalysisPipelineValidator).
+    # schema_analysis_json.md: "The document MUST be valid JSON, encoded in UTF-8 without BOM", stored "as a single
+    # UTF-8 string" in uns analysis_pipeline. The extractor decodes strings leniently (an invalid byte becomes
+    # U+FFFD), so AnalysisPipelineValidator never sees invalid UTF-8; the extract records whether the stored bytes
+    # decode as strict UTF-8 ("<path>#utf8"), checked here. The content (JSON following schema_analysis_json.md,
+    # BOM included) is validated once, under extension.analysis_json (SchemaExtensionValidator).
     def check_analysis_pipeline
       key = @rules[:analysis_pipeline_key]
       field = "#{@prefix}.#{key}"
       return skip(field, "#{key} not present") unless uns_key?(key)
 
-      skip(field, "#{key} is checked against schema_analysis_json.md under extension.analysis_json")
+      case first(uns_path(key) + '#utf8')
+      when 'false'
+        fail_check(field, "#{key} MUST be a UTF-8 string (schema_analysis_json.md): its stored bytes are not valid UTF-8")
+      when 'true'
+        pass(field, "#{key} is a UTF-8 string; its content is checked against schema_analysis_json.md under extension.analysis_json")
+      else
+        skip(field, "#{key} is checked against schema_analysis_json.md under extension.analysis_json")
+      end
     end
 
     def check_citation

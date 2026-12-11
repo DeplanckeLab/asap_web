@@ -139,7 +139,9 @@ module Scfair
 
     # Kind ("scalar", "array", "group") and size of every uns key, as "<path>#kind" and
     # "<path>#size"; small string lists (batch_condition, {column}_colors) also fill <path>
-    # with their values, so a list and a one-item scalar read the same way.
+    # with their values, so a list and a one-item scalar read the same way. A string scalar
+    # also gets "<path>#utf8" ("true" / "false"): whether its stored bytes are strict UTF-8,
+    # which the decoded value cannot show (the extractor replaces invalid bytes).
     def merge_uns_entries!(out)
       entries = inventory.dig('uns', 'entries') || {}
       entries.each do |key, entry|
@@ -149,6 +151,7 @@ module Scfair
         out["#{path}#kind"] = [entry['kind'].to_s]
         out["#{path}#size"] = [entry['size'].to_i.to_s]
         out["#{path}#dtype"] = [entry['dtype'].to_s] if entry['dtype'].present?
+        out["#{path}#utf8"] = [entry['utf8'].to_s] if [true, false].include?(entry['utf8'])
         out[path] = entry['values'].map(&:to_s) if entry['values'].is_a?(Array)
       end
 

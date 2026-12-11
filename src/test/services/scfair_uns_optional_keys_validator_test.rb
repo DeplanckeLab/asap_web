@@ -12,6 +12,7 @@ class ScfairUnsOptionalKeysValidatorTest < TestBaseWithoutFixtures
       values["uns/#{key}"] = Array(entry[:values])
       values["uns/#{key}#size"] = [entry.fetch(:size, Array(entry[:values]).size).to_s]
       values["uns/#{key}#kind"] = [entry.fetch(:kind, 'array')]
+      values["uns/#{key}#utf8"] = [entry[:utf8].to_s] if entry.key?(:utf8)
     end
     values[Scfair::FieldValuesFromExtract::OBS_CATEGORY_COUNTS_KEY] = counts if counts.any?
     obsm.each { |key| values["obsm/#{key}"] = ['__array__'] }
@@ -101,5 +102,48 @@ class ScfairUnsOptionalKeysValidatorTest < TestBaseWithoutFixtures
 
     absent = validate({ 'title' => { values: ['T'] } })
     assert_equal 'analysis_pipeline not present', check(absent, 'analysis_pipeline')[:message]
+  end
+
+  # schema_analysis_json.md: "valid JSON, encoded in UTF-8 without BOM". The extractor replaces invalid bytes when it
+  # decodes, so the extract records whether the stored bytes are strict UTF-8 ("<path>#utf8").
+  test 'analysis_pipeline fails when its stored bytes are not UTF-8' do
+    # What the extractor gives for the bytes {"a": "caf\xe9"}: the decoded value carries U+FFFD.
+    invalid = validate({ 'analysis_pipeline' => { values: ["{\"a\": \"caf\uFFFD\"}"], kind: 'scalar', utf8: false } })
+    assert_equal 'failed', check(invalid, 'analysis_pipeline')[:status]
+    assert_equal ['analysis_pipeline MUST be a UTF-8 string (schema_analysis_json.md): its stored bytes are not valid UTF-8'],
+                 invalid[:errors].map { |error| error[:message] }
+    assert_equal ['uns.optional.analysis_pipeline'], invalid[:errors].map { |error| error[:field] }
+
+    valid = validate({ 'analysis_pipeline' => { values: ['{"a": "café"}'], kind: 'scalar', utf8: true } })
+    assert_equal 'passed', check(valid, 'analysis_pipeline')[:status]
+    assert_match(/under extension\.analysis_json/, check(valid, 'analysis_pipeline')[:message])
+    assert_empty valid[:errors]
+
+    loom_values = { Scfair::Rules.metadata_column_list_key('uns') => ['analysis_pipeline'],
+                    '/attrs/analysis_pipeline' => ['{}'], '/attrs/analysis_pipeline#utf8' => ['false'] }
+    loom = Scfair::UnsOptionalKeysValidator.new(field_values: loom_values, format: 'loom').call
+    assert_equal 'failed', check(loom, 'analysis_pipeline')[:status]
+  end
+
+  test 'the extract UTF-8 flag of analysis_pipeline reaches the check' do
+    extract = {
+      'file_inventory' => {
+        'uns' => {
+          'top_level_keys' => %w[analysis_pipeline title],
+          'entries' => {
+            'analysis_pipeline' => { 'kind' => 'scalar', 'size' => 1, 'utf8' => false },
+            'title' => { 'kind' => 'scalar', 'size' => 1, 'utf8' => true }
+          }
+        }
+      },
+      'uns' => { 'analysis_pipeline' => { 'type' => 'string', 'value' => "{\"a\": \"caf\uFFFD\"}" },
+                 'title' => { 'type' => 'string', 'value' => 'T' } }
+    }
+    values = Scfair::FieldValuesFromExtract.call(extract, format: 'h5ad')
+    assert_equal ['false'], values['uns/analysis_pipeline#utf8']
+    assert_equal ['true'], values['uns/title#utf8']
+
+    result = Scfair::UnsOptionalKeysValidator.new(field_values: values, format: 'h5ad').call
+    assert_equal 'failed', check(result, 'analysis_pipeline')[:status]
   end
 end

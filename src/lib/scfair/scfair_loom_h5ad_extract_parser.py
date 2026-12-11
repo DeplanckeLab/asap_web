@@ -213,6 +213,31 @@ def decode_attr(value: Any) -> Any:
     return value
 
 
+def utf8_valid(raw: Any) -> bool | None:
+    """Whether a stored string scalar decodes as strict UTF-8, or None when it is not a string.
+
+    The readers decode with "replace" (an invalid byte becomes U+FFFD), so the validator cannot see invalid UTF-8 in
+    the decoded value: this records it (schema_analysis_json.md: analysis_pipeline is "encoded in UTF-8").
+    """
+    if isinstance(raw, np.ndarray):
+        if raw.size != 1:
+            return None
+        raw = raw.reshape(-1)[0]
+    if isinstance(raw, (bytes, np.bytes_)):
+        try:
+            bytes(raw).decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        return True
+    if isinstance(raw, str):
+        try:
+            raw.encode("utf-8")
+        except UnicodeEncodeError:  # lone surrogates
+            return False
+        return True
+    return None
+
+
 def decode_obs_value(value: Any) -> str | None:
     if value is None:
         return None
@@ -470,7 +495,8 @@ def describe_uns_entries(group: h5py.Group) -> dict[str, Any]:
 
     "uns" keeps scalar values only; this also covers lists, arrays and groups, and records
     empty values (the schema forbids an empty value for a present uns key). Length-1 string
-    datasets count as scalars, as ASAP stores many Loom global attributes that way.
+    datasets count as scalars, as ASAP stores many Loom global attributes that way. A string
+    scalar also records whether its stored bytes are strict UTF-8 ("utf8", see utf8_valid).
     """
     out: dict[str, Any] = {}
     for key in list_group_columns(group):
@@ -489,6 +515,9 @@ def describe_uns_entries(group: h5py.Group) -> dict[str, Any]:
                 val = read_dataset_scalar(group, key)
                 blank = val is None or (isinstance(val, str) and not val.strip())
                 entry = {"kind": "scalar", "size": 0 if blank else 1}
+                utf8 = utf8_valid(node[()])
+                if utf8 is not None:
+                    entry["utf8"] = utf8
             else:
                 entry = {"kind": "array", "size": int(node.size), "shape": [int(x) for x in node.shape], "dtype": str(node.dtype)}
                 if node.ndim == 1 and node.size <= MAX_UNS_LIST_VALUES and is_string_dtype(node.dtype):
@@ -2602,7 +2631,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         with h5py.File(path, "r") as h:
             entries = describe_uns_entries(h["uns"])
             assert_true(entries["batch_condition"] == {"kind": "array", "size": 2, "shape": [2], "dtype": "object", "values": ["donor_id", "batch"]}, "uns string list keeps values")
-            assert_true(entries["title"] == {"kind": "scalar", "size": 1}, "uns scalar entry")
+            assert_true(entries["title"] == {"kind": "scalar", "size": 1, "utf8": True}, "uns scalar entry")
             assert_true(entries["citation"]["size"] == 0, "blank uns scalar has size 0")
             assert_true(entries["empty_group"] == {"kind": "group", "size": 0}, "empty uns group")
             assert_true(entries["cell_type_colors"]["values"] == ["#ff0000", "blue"], "fixed-width strings decoded")
@@ -2630,6 +2659,26 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
         h5ad_uns = parse_file(typed_h5ad)["uns"]
         assert_true(h5ad_uns["ensembl_release"] == {"type": "string", "value": "115"}, "a str release stays a str")
         assert_true(h5ad_uns["genebuild"]["type"] == "string", "a genebuild date is a str")
+        # analysis_pipeline must be UTF-8 (schema_analysis_json.md); values are decoded leniently, so the stored
+        # bytes are checked strictly and recorded in the uns entry, for .h5ad uns and Loom /attrs alike.
+        bad_json = b'{"schema_version": "7.1.0", "pipeline": "caf\xe9"}'
+        for suffix, group_name in ((".h5ad", "uns"), (".loom", "attrs")):
+            utf8_path = Path(tmp) / f"utf8{suffix}"
+            with h5py.File(utf8_path, "w") as h:
+                if suffix == ".loom":
+                    h.create_dataset("matrix", data=np.zeros((2, 3), dtype=np.float32))
+                grp = h.create_group(group_name)
+                grp.create_dataset("analysis_pipeline", data=bad_json, dtype=h5py.string_dtype())
+                grp.create_dataset("title", data="Caf\u00e9 cells", dtype=h5py.string_dtype())
+                grp.create_dataset("citation", data=np.array([b"\xff"]))
+                grp.create_dataset("ensembl_release", data=np.int64(115))
+            entries = parse_file(utf8_path)["file_inventory"]["uns"]["entries"]
+            assert_true(entries["analysis_pipeline"]["utf8"] is False, f"invalid UTF-8 recorded ({suffix}): {entries}")
+            assert_true(entries["title"]["utf8"] is True, f"valid UTF-8 recorded ({suffix})")
+            assert_true(entries["citation"]["utf8"] is False, f"fixed-width bytes checked ({suffix})")
+            assert_true("utf8" not in entries["ensembl_release"], f"no utf8 flag for a number ({suffix})")
+        assert_true(utf8_valid("\udcff") is False and utf8_valid("ok") is True, "lone surrogates are not UTF-8")
+        assert_true(utf8_valid(np.array([b"a", b"b"])) is None and utf8_valid(np.int64(1)) is None, "utf8 only for one string")
         spatial_path = Path(tmp) / "spatial.h5ad"
         with h5py.File(spatial_path, "w") as h:
             sp = h.create_group("uns/spatial")

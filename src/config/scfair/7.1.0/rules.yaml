@@ -2234,6 +2234,7 @@ checks:
     - X_approximate_distribution must be "count" or "normal"
     - citation must be the DOI URL of the publication (e.g. https://doi.org/10.xxxx/xxxxx)
     - analysis_pipeline content is validated under extension.analysis_json
+    - analysis_pipeline must be a UTF-8 string (its stored bytes are decoded strictly)
   cross-field.constraints:
     label: Cross-field schema constraints
     summary: Metadata fields must satisfy cross-field consistency rules.

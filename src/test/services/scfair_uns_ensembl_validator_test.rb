@@ -48,7 +48,7 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     assert_equal 'Missing uns/ensembl_release metadata (required by schema)', check[:message]
   end
 
-  test 'fails when ensembl_release is not an integer' do
+  test 'fails when ensembl_release is not a release number' do
     result = Scfair::UnsEnsemblValidator.new(
       field_values: {
         'uns/ensembl_release' => ['r115'],
@@ -58,7 +58,7 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
       format: 'h5ad'
     ).call
 
-    assert result[:errors].any? { |entry| entry[:message].include?('integer') }
+    assert result[:errors].any? { |entry| entry[:message].include?('Ensembl release number') }
     assert_equal 'failed', result[:valid_checks].find { |entry| entry[:field] == 'uns.ensembl.release' }[:status]
   end
 
@@ -206,42 +206,40 @@ class ScfairUnsEnsemblValidatorTest < TestBaseWithoutFixtures
     assert_includes Scfair::Rules.optional_uns_fields, 'ensembl_database'
   end
 
-  # schema.md ensembl_release: the release number "as an int"; the genebuild date "YYYY_MM" "as a str". The stored
-  # type comes from the extract ("<path>#type"); Loom /attrs datasets keep theirs and the H5AD export copies it.
-  test 'a numbered release must be stored as an int' do
-    _, int_check = release_check({ 'uns/ensembl_release' => ['115'], 'uns/ensembl_release#type' => ['integer'],
-                                 'uns/ensembl_assembly' => ['GRCh38.p14'] })
-    assert_equal 'passed', int_check[:status]
-
-    result, str_check = release_check({ 'uns/ensembl_release' => ['115'], 'uns/ensembl_release#type' => ['string'],
+  # A numbered release is accepted as an int or as its digits in a str (user's decision, Dec 2026); the stored type
+  # recorded by the extractor ("<path>#type") does not change the outcome.
+  test 'a numbered release passes as an int or as a digit str' do
+    %w[integer string].each do |type|
+      result, check = release_check({ 'uns/ensembl_release' => ['115'], 'uns/ensembl_release#type' => [type],
                                       'uns/ensembl_assembly' => ['GRCh38.p14'] })
-    assert_equal 'failed', str_check[:status]
-    assert_equal 'ensembl_release must be stored as an int for a numbered Ensembl release (found "115" stored as a str; ' \
-                 'only a genebuild date "YYYY_MM" is a str)', str_check[:message]
-    assert_equal ['uns.ensembl.release'], result[:errors].map { |entry| entry[:field] }
+      assert_equal 'passed', check[:status], type
+      assert_empty result[:errors], type
+    end
 
     _, loom_check = release_check({ '/attrs/ensembl_release' => ['63'], '/attrs/ensembl_release#type' => ['string'],
                                     '/attrs/ensembl_assembly' => ['IRGSP-1.0'] }, format: 'loom')
-    assert_equal 'failed', loom_check[:status]
+    assert_equal 'passed', loom_check[:status]
 
-    _, bool_check = release_check({ 'uns/ensembl_release' => ['115'], 'uns/ensembl_release#type' => ['boolean'],
-                                  'uns/ensembl_assembly' => ['GRCh38.p14'] })
-    assert_match(/stored as a bool/, bool_check[:message])
-
-    # Without a recorded type (an older stored report) the value alone is checked.
     _, untyped_check = release_check({ 'uns/ensembl_release' => ['115'], 'uns/ensembl_assembly' => ['GRCh38.p14'] })
     assert_equal 'passed', untyped_check[:status]
   end
 
-  test 'a genebuild date must be stored as a str' do
-    values = { 'uns/ensembl_release' => ['2023_03'], 'uns/ensembl_assembly' => ['GCA_000001405.29'] }
+  test 'a str that is neither digits nor a genebuild date fails' do
+    %w[r115 115.0 release_115 2023-03 115a].each do |value|
+      result, check = release_check({ 'uns/ensembl_release' => [value], 'uns/ensembl_release#type' => ['string'],
+                                      'uns/ensembl_assembly' => ['GRCh38.p14'] })
+      assert_equal 'failed', check[:status], value
+      assert_equal ['uns.ensembl.release'], result[:errors].map { |entry| entry[:field] }, value
+      assert_equal 'ensembl_release must be an Ensembl release number (an int, or its digits as a str such as "115"), ' \
+                   "or a genebuild date \"YYYY_MM\" for a species only on the new Ensembl platform (found #{value.inspect})",
+                   check[:message]
+    end
+  end
 
-    passed = Scfair::UnsEnsemblValidator.new(field_values: values.merge('uns/ensembl_release#type' => ['string']), format: 'h5ad').call
-    assert_empty passed[:errors]
-
-    failed = Scfair::UnsEnsemblValidator.new(field_values: values.merge('uns/ensembl_release#type' => ['boolean']), format: 'h5ad').call
-    assert_equal ['ensembl_release must be stored as a str when it is a genebuild date "YYYY_MM" (found "2023_03" stored as a bool)'],
-                 failed[:errors].map { |entry| entry[:message] }
+  test 'a genebuild date passes as a str' do
+    values = { 'uns/ensembl_release' => ['2023_03'], 'uns/ensembl_release#type' => ['string'],
+               'uns/ensembl_assembly' => ['GCA_000001405.29'] }
+    assert_empty Scfair::UnsEnsemblValidator.new(field_values: values, format: 'h5ad').call[:errors]
   end
 
   test 'release_number? accepts digits only' do

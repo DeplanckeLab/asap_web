@@ -2641,8 +2641,8 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
             assert_true(raw["var"]["index_matches_var"] and raw["var"]["column_names"] == ["feature_is_filtered"], "raw.var described")
             assert_true(not raw["x_present"], "raw without X")
             assert_true(describe_raw(h, ["G1", "G3"])["var"]["index_matches_var"] is False, "raw index mismatch detected")
-        # uns scalars keep their stored type ("integer" / "string"), which the validator checks for ensembl_release
-        # (schema.md: a release number "as an int", a genebuild date "as a str"). ASAP's parse writes Loom
+        # uns scalars keep their stored type ("integer" / "string"); for ensembl_release the validator accepts a
+        # release number as an int or a digit str, and a genebuild date as a str. ASAP's parse writes Loom
         # /attrs/ensembl_release as an int64 scalar and older fixes wrote a length-1 str dataset.
         typed_loom = Path(tmp) / "typed.loom"
         with h5py.File(typed_loom, "w") as h:

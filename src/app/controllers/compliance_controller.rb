@@ -2409,9 +2409,9 @@ class ComplianceController < ApplicationController
   end
 
   # The op writing a Loom global attribute (/attrs/<attr_name>). Values are written as str, except a numbered
-  # ensembl_release, written as an int64 scalar like parse.v8.py writes it: schema.md ensembl_release is the release
-  # number "as an int" (only a "YYYY_MM" genebuild date is a str), and the H5AD export copies the attribute's type
-  # to uns, where Scfair::UnsEnsemblValidator checks it.
+  # ensembl_release, written as an int64 scalar like parse.v8.py writes it (the H5AD export copies the attribute's
+  # type to uns). Scfair::UnsEnsemblValidator accepts a release number as an int or as a digit str; a "YYYY_MM"
+  # genebuild date stays a str.
   def set_global_attr_op(attr_name, value)
     op = { op: 'set_global_attr', attr_name: attr_name, value: value }
     op[:dtype] = 'int' if attr_name.to_s == 'ensembl_release' && Scfair::UnsEnsemblValidator.release_number?(value)

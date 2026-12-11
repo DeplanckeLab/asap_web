@@ -123,7 +123,7 @@ module Scfair
     end
 
     # Scalar uns values, and their stored type ("integer", "string", "boolean") as "<path>#type": validators
-    # read values as strings, so the type tells an int 115 from a str "115" (UnsEnsemblValidator).
+    # read values as strings, so the type tells an int 115 from a str "115" (UnsEnsemblValidator accepts both).
     def merge_uns!(out)
       (@extract['uns'] || {}).each do |key, entry|
         next unless entry.is_a?(Hash)

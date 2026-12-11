@@ -4,7 +4,7 @@ All database schema and data changes to apply on production, in order.
 
 Run each step from the host with `docker-compose exec website bin/rake ...`.
 
-Last updated: 2026-12-11 (steps 13-25, December 2026; steps 1-12 date from 2026-02-20)
+Last updated: 2026-12-11 (steps 13-24, December 2026; steps 1-12 date from 2026-02-20)
 
 ---
 
@@ -430,19 +430,7 @@ change to the extract-based checks.
 
 ---
 
-## Step 24 -- Re-apply fix-form values of ensembl_release (as needed)
-
-`uns/ensembl_release` (Loom `/attrs/ensembl_release`) must now be stored as an
-int for a numbered release (schema.md: "as an int"; only a genebuild date
-"YYYY_MM" is a str). parse.v8.py writes an int, but the compliance fix form
-wrote every `/attrs` value as a str until this release, and the H5AD export
-copies the type. Projects whose release was set from the fix form fail
-`uns.ensembl.release` ("must be stored as an int") until the value is applied
-again from the fix form, which now writes an int.
-
----
-
-## Step 25 -- Optional: read-only re-validation report
+## Step 24 -- Optional: read-only re-validation report
 
 Re-validates project Loom files and compares pass/fail and counts with each
 project's latest stored validation, without writing anything:

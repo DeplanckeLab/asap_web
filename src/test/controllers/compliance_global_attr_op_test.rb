@@ -3,7 +3,7 @@
 require_relative '../services/test_base_without_fixtures'
 
 # The compliance fix form writes Loom global attributes as str, except a numbered ensembl_release, written as an
-# int (schema.md ensembl_release: the release number "as an int"; the H5AD export copies the attribute's type).
+# int like parse.v8.py writes it (the H5AD export copies the attribute's type; a digit str is accepted too).
 class ComplianceGlobalAttrOpTest < TestBaseWithoutFixtures
   def op(attr_name, value)
     ComplianceController.new.send(:set_global_attr_op, attr_name, value)

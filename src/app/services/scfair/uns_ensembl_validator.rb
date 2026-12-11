@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 module Scfair
-  # Validates uns Ensembl metadata: ensembl_release (required: a positive release number stored as an int, or
-  # the genebuild date "YYYY_MM" of a species only on the new Ensembl platform, stored as a str; the stored type is
-  # the extract's "<path>#type", FieldValuesFromExtract), ensembl_database (enum,
+  # Validates uns Ensembl metadata: ensembl_release (required: a positive release number, stored as an int or as
+  # its digits in a str such as "115", or the genebuild date "YYYY_MM" of a species only on the new Ensembl
+  # platform, a str), ensembl_database (enum,
   # optional since scFAIR removed it from schema.md; checked only when present), and ensembl_assembly
   # (required non-empty string; the GCA/GCF assembly accession with its version when ensembl_release is
   # a genebuild date).
@@ -65,24 +65,16 @@ module Scfair
         return
       end
 
-      # schema.md ensembl_release: the release number "as an int"; the genebuild date "as a str". The stored type
-      # is known for files read by the extractor (Loom /attrs datasets keep theirs, and the H5AD export copies it).
-      stored = stored_type(field)
-
+      # A value matching "YYYY_MM" can only have been stored as a str.
       if self.class.genebuild_date?(raw)
-        if stored && stored != 'string'
-          message = "ensembl_release must be stored as a str when it is a genebuild date \"YYYY_MM\" (found #{raw.inspect} stored as #{stored_type_label(stored)})"
-          record_value_failure(errors, valid_checks, value_check:, message:)
-          return
-        end
-
         record_pass(valid_checks, value_check:, message: "ensembl_release is a genebuild date of the new Ensembl platform (#{raw})")
         return
       end
 
+      # A numbered release is accepted as an int or as its digits in a str ("115"); the value is the same either way.
       unless self.class.release_number?(raw)
-        message = 'ensembl_release must be an integer Ensembl release number, or a genebuild date "YYYY_MM" ' \
-                  "for a species only on the new Ensembl platform (found #{raw.inspect})"
+        message = 'ensembl_release must be an Ensembl release number (an int, or its digits as a str such as "115"), ' \
+                  "or a genebuild date \"YYYY_MM\" for a species only on the new Ensembl platform (found #{raw.inspect})"
         record_value_failure(errors, valid_checks, value_check:, message:)
         return
       end
@@ -94,23 +86,7 @@ module Scfair
         return
       end
 
-      if stored && stored != 'integer'
-        message = "ensembl_release must be stored as an int for a numbered Ensembl release (found #{raw.inspect} " \
-                  "stored as #{stored_type_label(stored)}; only a genebuild date \"YYYY_MM\" is a str)"
-        record_value_failure(errors, valid_checks, value_check:, message:)
-        return
-      end
-
       record_pass(valid_checks, value_check:, message: "ensembl_release is a valid integer (#{release})")
-    end
-
-    # The extractor's type of a uns scalar ("integer", "string", "boolean"), or nil when not recorded.
-    def stored_type(field)
-      first_value("#{field}#type").presence
-    end
-
-    def stored_type_label(type)
-      { 'string' => 'a str', 'integer' => 'an int', 'boolean' => 'a bool' }.fetch(type, type)
     end
 
     def validate_database(errors, valid_checks)

@@ -1740,33 +1740,6 @@ class ComplianceController < ApplicationController
     run_python_in_container(python_script, loom_path, field_name, value)
   end
 
-  # Write a global attribute to the loom file using Python/h5py
-  def write_global_attr_to_loom(loom_path, field_path, value)
-    attr_name = field_path.sub(%r{\A/attrs/}, '')
-    python_script = <<~PYTHON
-      import h5py
-      import numpy as np
-      import sys
-
-      loom_path = sys.argv[1]
-      attr_name = sys.argv[2]
-      value = sys.argv[3]
-
-      with h5py.File(loom_path, 'r+') as f:
-          # Store as file-level attribute (LOOM spec)
-          f.attrs[attr_name] = value
-          # Also store as dataset under attrs/ group (ASAP convention)
-          attrs_path = 'attrs/' + attr_name
-          if attrs_path in f:
-              del f[attrs_path]
-          f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
-
-      print('OK')
-    PYTHON
-
-    run_python_in_container(python_script, loom_path, attr_name, value)
-  end
-
   # Resolve paired values: read source data, apply a JSON mapping, write to target
   # The mapping translates each source value to a resolved counterpart
   # (e.g., cell type name -> ontology term ID, or vice versa)

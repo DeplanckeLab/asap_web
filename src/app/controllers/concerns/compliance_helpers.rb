@@ -216,10 +216,6 @@ module ComplianceHelpers
     )
   end
 
-  def loom_compliance_result(loom_path, project: nil, logger: Rails.logger)
-    CompliancePipeline.validate_loom_file(loom_path, project: project, logger: logger)
-  end
-
   def project_validation_payload(project, result, loom_path, schema_config)
     payload = {
       valid: result.valid?,

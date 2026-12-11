@@ -314,7 +314,7 @@ paths:
         - name: schema_id
           in: query
           required: false
-          description: Schema id used when starting a new validation (missing result or `recheck=1`). Defaults to the active scFAIR default.
+          description: Schema id used when starting a new validation (missing result or `recheck=1`). Defaults to the active scFAIR default. An unknown schema id is refused (422) before anything is downloaded.
           schema:
             type: string
             example: scfair_7_1_0
@@ -384,7 +384,7 @@ paths:
                     status_url: "/compliance/file-check/a1b2c3d4-e5f6-7890-abcd-ef1234567890/status"
                     message: "Validation in progress; poll status_url or this endpoint until results are available"
         '422':
-          description: "`source_url` was missing or invalid."
+          description: "`source_url` was missing or invalid, or `schema_id` names no known schema."
 components:
   schemas:
     StandaloneComplianceCheckAccepted:

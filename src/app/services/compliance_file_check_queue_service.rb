@@ -68,6 +68,14 @@ class ComplianceFileCheckQueueService
       false
     end
 
+    # The schema a check runs against (blank: the default), refused before anything is uploaded, downloaded or
+    # queued when the rules have no such schema.
+    def validate_schema_id!(schema_id)
+      Scfair::RulesRegistry.entry_for(schema_id).id
+    rescue ArgumentError
+      raise ArgumentError, "Unknown scFAIR schema '#{schema_id.to_s.truncate(100)}'"
+    end
+
     def validate_upload!(filename:, file_size:)
       unless allowed_extension?(filename)
         raise UnsupportedFormatError, unsupported_format_error_message
@@ -125,6 +133,7 @@ class ComplianceFileCheckQueueService
     raise ArgumentError, 'Upload file not found' if path.blank? || !File.exist?(path)
 
     self.class.validate_upload!(filename: @fu.name.presence || path, file_size: File.size(path))
+    @schema_id = self.class.validate_schema_id!(@schema_id)
 
     task_id = SecureRandom.uuid
     original_filename = @fu.name.presence || File.basename(path)

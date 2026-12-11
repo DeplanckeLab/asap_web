@@ -242,6 +242,7 @@ class ComplianceFileChecksController < ApplicationController
   # fragments_url: the optional ATAC fragments file, downloaded after the dataset by the same job, with the same
   # URL guard, size limit and cleanup; it counts as a second download for the rate limit.
   def enqueue_url_validation!(url:, schema_id:, fragments_url: nil)
+    schema_id = ComplianceFileCheckQueueService.validate_schema_id!(schema_id)
     uri = URI.parse(url)
     raise ArgumentError, 'Only HTTP/HTTPS URLs are supported' unless uri.is_a?(URI::HTTP)
 

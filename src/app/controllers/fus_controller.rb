@@ -25,6 +25,7 @@ class FusController < ApplicationController
       ComplianceFragmentsInput.validate_upload!(filename: filename, file_size: file_size)
     elsif compliance_upload
       ComplianceFileCheckQueueService.validate_upload!(filename: filename, file_size: file_size)
+      ComplianceFileCheckQueueService.validate_schema_id!(params[:schema_id])
     end
     if dna_accessibility_upload
       DnaAccessibilityFinalizeService.validate_filename!(

@@ -367,4 +367,38 @@ class ComplianceFileCheckUploadTest < ActionDispatch::IntegrationTest
                    recurring.dig(env, 'expire_unfinished_compliance_uploads', 'command')
     end
   end
+
+  # ------------------------------------------------------------------------------------------- schema id
+
+  test 'an unknown schema is refused before a file is uploaded, downloaded or checked' do
+    message = "Unknown scFAIR schema 'no_such_schema'"
+    finished = upload_in_chunks!('atac.h5ad', 'h5ad-bytes')
+    url = "https://example.com/#{SecureRandom.hex(4)}/atac.h5ad"
+
+    assert_no_enqueued_jobs do
+      assert_no_difference -> { Fu.count } do
+        body = post_chunk!(filename: 'other.h5ad', data: 'x', chunk_index: 0, total_chunks: 1, file_size: 1,
+                           extra: { schema_id: 'no_such_schema' })
+        assert_response :unprocessable_entity
+        assert_equal message, body['error']
+
+        body = queue_check!(finished['fu_id'], schema_id: 'no_such_schema')
+        assert_response :unprocessable_entity
+        assert_equal message, body['error']
+
+        OutboundUrlGuard.stub(:resolve, ->(_host) { ['93.184.215.14'] }) do
+          IsolatedComplianceStatusStore.stub(:write, true) do
+            post compliance_file_check_create_path, params: { source: 'url', data_url: url, schema_id: 'no_such_schema' },
+                                                    headers: { 'HTTP_ACCEPT' => 'application/json' }
+            assert_response :unprocessable_entity
+            assert_equal message, JSON.parse(response.body)['error']
+
+            get '/api/compliance/checks', params: { source_url: url, schema_id: 'no_such_schema' }
+            assert_response :unprocessable_entity
+            assert_equal message, JSON.parse(response.body)['error']
+          end
+        end
+      end
+    end
+  end
 end

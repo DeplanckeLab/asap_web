@@ -562,19 +562,50 @@ def build_obs_category_counts(
     return out
 
 
-def describe_raw(f: h5py.File, var_index: list[str] | None) -> dict[str, Any]:
-    """AnnData raw: whether it exists, raw.var columns, and whether its index equals var's."""
+# raw.var values (schema.md "var and raw.var"): each feature column of raw.var follows the rules of the var column
+# of the same name. With the index identical to var's, each schema column of raw.var (but feature_is_filtered,
+# which MUST NOT be there) is compared with that var column: a column with the same values is only marked
+# equal_to_var (it takes var's verdict); otherwise the extract keeps the values that differ (diff_rows, diff_values)
+# when they are at most this share of the features, else all of them (per_feature_values), as for a column var lacks.
+RAW_VAR_DIFF_MAX_SHARE = 0.5
+
+
+def raw_var_column(raw_values: list[str], var_values: list[str] | None) -> dict[str, Any]:
+    """One raw.var column against the var column of the same name (None: var has no values for it)."""
+    if var_values is not None and raw_values == var_values:
+        return {"equal_to_var": True}
+    if var_values is not None and len(raw_values) == len(var_values):
+        rows = [i for i, (raw, var) in enumerate(zip(raw_values, var_values)) if raw != var]
+        if len(rows) <= len(raw_values) * RAW_VAR_DIFF_MAX_SHARE:
+            return {"equal_to_var": False, "diff_rows": rows, "diff_values": [raw_values[i] for i in rows]}
+    return {"equal_to_var": False, "per_feature_values": raw_values}
+
+
+def describe_raw(f: h5py.File, var_index: list[str] | None, var_columns: dict[str, Any] | None = None) -> dict[str, Any]:
+    """AnnData raw: whether it exists, raw.var columns, whether its index equals var's and, if it does, the
+    values of its schema columns against those of var (var_columns, as built by build_var_columns)."""
     if "raw" not in f or not is_group(f["raw"]):
         return {"present": False}
     raw = f["raw"]
     out: dict[str, Any] = {"present": True, "x_present": "X" in raw}
     if "var" in raw and is_group(raw["var"]):
         raw_index = resolve_var_index_series(raw["var"])
+        column_names = dataframe_stored_column_names(raw["var"])
+        index_matches = raw_index is not None and var_index is not None and raw_index == var_index
         out["var"] = {
-            "column_names": dataframe_stored_column_names(raw["var"]),
+            "column_names": column_names,
             "n_vars": len(raw_index) if raw_index is not None else None,
-            "index_matches_var": raw_index is not None and var_index is not None and raw_index == var_index,
+            "index_matches_var": index_matches,
         }
+        if index_matches:
+            var_values = {col: block["per_feature_values"] for col, block in (var_columns or {}).items()}
+            columns: dict[str, Any] = {}
+            for col in column_names:
+                if col not in SCHEMA_VAR_FIELDS or col == "feature_is_filtered":
+                    continue
+                raw_values = [str(v) if v is not None else "" for v in read_string_series(raw["var"], col)]
+                columns[col] = raw_var_column(raw_values, var_values.get(col))
+            out["var"]["columns"] = columns
     return out
 
 
@@ -1647,7 +1678,7 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
         var_index_series = resolve_var_index_series(data["var"])
         if var_index_series:
             var_index = var_column(var_index_series)
-    raw_doc = describe_raw(data, var_index_series)
+    raw_doc = describe_raw(data, var_index_series, var_columns)
     matrices = summarize_matrices(data, obs_series, f["obs"] if "obs" in f else None)
 
     obsm_keys = list(f["obsm"].keys()) if "obsm" in f else []
@@ -1777,7 +1808,7 @@ def describe_modality(mod: Any, global_index: list[str] | None, with_var: bool) 
         if index_series:
             var_doc["index"] = var_column(index_series)
         out["var"] = var_doc
-        out["raw"] = describe_raw(mod, index_series)
+        out["raw"] = describe_raw(mod, index_series, var_doc["columns"])
         out["matrices"] = summarize_matrices(mod, {}, obs)
     return out
 
@@ -2479,6 +2510,88 @@ def run_obs_dtype_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true("dtype" not in columns["donor_id"], "dtype recorded for the int-typed spatial columns only")
 
 
+def run_raw_var_self_tests(tmp: Path, assert_true: Any) -> None:
+    """raw.var schema columns against var: equal columns marked, differing values kept (rows or whole column)."""
+
+    def h5_strings(group: Any, key: str, values: Any) -> None:
+        group.create_dataset(key, data=np.array(values, dtype=object), dtype=h5py.string_dtype())
+
+    def categorical(group: Any, key: str, categories: list[str], codes: list[int]) -> None:
+        node = group.create_group(key)
+        node.attrs["encoding-type"] = "categorical"
+        h5_strings(node, "categories", categories)
+        node.create_dataset("codes", data=np.array(codes, dtype=np.int8))
+
+    def write(name: str, raw_index: list[str]) -> Path:
+        path = tmp / name
+        with h5py.File(path, "w") as h:
+            write_test_anndata(h, h5_strings)
+            var = h["var"]
+            del var["_index"]
+            h5_strings(var, "_index", ["G1", "G2", "G3", "G4"])
+            del var["feature_is_filtered"]
+            var.create_dataset("feature_is_filtered", data=np.array([False] * 4))
+            categorical(var, "feature_biotype", ["gene"], [0, 0, 0, 0])
+            h5_strings(var, "feature_name", ["A", "B", "C", "D"])
+            var.create_dataset("feature_length", data=np.array([10, 20, 30, 40], dtype=np.int64))
+            var.attrs["column-order"] = ["feature_is_filtered", "feature_biotype", "feature_name", "feature_length"]
+            raw_var = h.create_group("raw/var")
+            raw_var.attrs.update({"encoding-type": "dataframe", "_index": "_index"})
+            h5_strings(raw_var, "_index", raw_index)
+            # Same values as var under other categories and storage: equal.
+            categorical(raw_var, "feature_biotype", ["spike-in", "gene"], [1, 1, 1, 1])
+            h5_strings(raw_var, "feature_name", ["A", "B", "X", "D"])
+            raw_var.create_dataset("feature_length", data=np.array([11, 21, 31, 40], dtype=np.int32))
+            h5_strings(raw_var, "feature_chromosome", ["1", "1", "2", "MT"])
+            raw_var.create_dataset("feature_is_filtered", data=np.array([False] * 4))
+            h5_strings(raw_var, "gene_ids", ["g1", "g2", "g3", "g4"])
+            raw_var.attrs["column-order"] = ["feature_biotype", "feature_name", "feature_length", "feature_chromosome",
+                                             "feature_is_filtered", "gene_ids"]
+            h["raw"].create_dataset("X", data=np.ones((3, 4), dtype=np.float32))
+        return path
+
+    columns = parse_file(write("raw_values.h5ad", ["G1", "G2", "G3", "G4"]))["raw"]["var"]["columns"]
+    assert_true(sorted(columns) == ["feature_biotype", "feature_chromosome", "feature_length", "feature_name"],
+                f"raw.var schema columns other than feature_is_filtered: {sorted(columns)}")
+    assert_true(columns["feature_biotype"] == {"equal_to_var": True}, "raw.var column equal to var's")
+    assert_true(columns["feature_name"] == {"equal_to_var": False, "diff_rows": [2], "diff_values": ["X"]},
+                f"raw.var rows that differ from var: {columns['feature_name']}")
+    assert_true(columns["feature_length"] == {"equal_to_var": False, "per_feature_values": ["11", "21", "31", "40"]},
+                f"raw.var column differing on most rows: {columns['feature_length']}")
+    assert_true(columns["feature_chromosome"] == {"equal_to_var": False, "per_feature_values": ["1", "1", "2", "MT"]},
+                "raw.var column var lacks")
+    raw = parse_file(write("raw_other_index.h5ad", ["G1", "G2", "G4", "G3"]))["raw"]["var"]
+    assert_true(raw["index_matches_var"] is False and "columns" not in raw, "raw.var values not compared with another index")
+    assert_true(raw_var_column(["a", "b"], None) == {"equal_to_var": False, "per_feature_values": ["a", "b"]},
+                "raw.var column without var values")
+    assert_true(raw_var_column([], ["a"]) == {"equal_to_var": False, "per_feature_values": []}, "unreadable raw.var column")
+
+    # .h5mu: the raw.var of mod['atac'] against mod['atac'].var.
+    path = tmp / "raw_values.h5mu"
+    with h5py.File(path, "w") as h:
+        h.attrs["encoding-type"] = "MuData"
+        write_test_anndata(h.create_group("mod/rna"), h5_strings)
+        atac = h.create_group("mod/atac")
+        write_test_anndata(atac, h5_strings)
+        del atac["var/_index"]
+        h5_strings(atac["var"], "_index", ["1:100-200", "1:300-450"])
+        h5_strings(atac["var"], "feature_biotype", ["peak", "peak"])
+        atac["var"].attrs["column-order"] = ["feature_is_filtered", "feature_biotype"]
+        raw_var = atac.create_group("raw/var")
+        raw_var.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": ["feature_biotype"]})
+        h5_strings(raw_var, "_index", ["1:100-200", "1:300-450"])
+        h5_strings(raw_var, "feature_biotype", ["peak", "gene"])
+        atac["raw"].create_dataset("X", data=np.ones((3, 2), dtype=np.float32))
+        obs = h.create_group("obs")
+        obs.attrs.update({"encoding-type": "dataframe", "_index": "_index", "column-order": []})
+        h5_strings(obs, "_index", ["c1", "c2", "c3"])
+    ex = parse_file(path)
+    atac_raw = ex["multiome"]["modality"]["atac"]["raw"]["var"]
+    assert_true(atac_raw["columns"] == {"feature_biotype": {"equal_to_var": False, "diff_rows": [1], "diff_values": ["gene"]}},
+                f"mod['atac'] raw.var against mod['atac'].var: {atac_raw}")
+    assert_true(ex["raw"] == {"present": False}, "mod['rna'] without raw")
+
+
 def run_self_tests(fixture_path: Path | None = None) -> None:
     print("Running scfair_loom_h5ad_extract_parser self-tests...")
     errors: list[str] = []
@@ -2641,6 +2754,7 @@ def run_self_tests(fixture_path: Path | None = None) -> None:
             assert_true(raw["var"]["index_matches_var"] and raw["var"]["column_names"] == ["feature_is_filtered"], "raw.var described")
             assert_true(not raw["x_present"], "raw without X")
             assert_true(describe_raw(h, ["G1", "G3"])["var"]["index_matches_var"] is False, "raw index mismatch detected")
+        run_raw_var_self_tests(Path(tmp), assert_true)
         # uns scalars keep their stored type ("integer" / "string"); for ensembl_release the validator accepts a
         # release number as an int or a digit str, and a genebuild date as a str. ASAP's parse writes Loom
         # /attrs/ensembl_release as an int64 scalar and older fixes wrote a length-1 str dataset.

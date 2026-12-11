@@ -138,14 +138,15 @@
     },
 
     "raw": {
-      "description": "h5ad only: AnnData raw. Used for the raw.var checks (index identical to var, no feature_is_filtered, feature_* columns present) and for feature_is_filtered when no raw matrix exists.",
+      "description": "h5ad only: AnnData raw. Used for the raw.var checks (index identical to var, no feature_is_filtered, feature_* columns present, and the values of each raw.var feature column under the rules of the same var column: Scfair::RawVarValueValidator) and for feature_is_filtered when no raw matrix exists.",
       "shape": {
         "present": "boolean — raw group exists",
         "x_present": "boolean — present when raw exists; raw/X exists",
         "var": {
           "column_names": "string[] — raw.var stored columns",
           "n_vars": "integer — raw.var index length",
-          "index_matches_var": "boolean — raw.var index identical to the var index"
+          "index_matches_var": "boolean — raw.var index identical to the var index",
+          "columns": "object — only when index_matches_var: each schema column of raw.var but feature_is_filtered, compared with the var column of the same name (values as in var.columns): {equal_to_var: true} when every value is the same (not repeated); otherwise {equal_to_var: false} with diff_rows (integer[], 0-based feature positions) and diff_values (string[]) when at most half of the values differ, else per_feature_values (string[], every value), as for a column var lacks"
         }
       }
     },

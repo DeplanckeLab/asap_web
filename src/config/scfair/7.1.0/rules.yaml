@@ -2136,6 +2136,9 @@ checks:
       present; without a raw matrix, feature_is_filtered must be False for every feature'
     - 'ATAC features (unpaired scATAC-seq): index CHROM:START-END and feature_chromosome its CHROM part;
       the gene rules above do not apply'
+    - 'raw.var values (H5AD, and mod[''atac''] of a .h5mu): each raw.var feature column follows the value rules
+      of the same var column, reported per column as var.cross_field.raw_var.<column>; a column identical to
+      var''s takes var''s verdict'
     checks:
       feature_reference:
         title: feature_reference
@@ -2204,6 +2207,57 @@ checks:
         summary: 'ATAC features: feature_chromosome must be the CHROM part of the var index of the same feature.'
         checks_performed:
         - Pairs feature_chromosome with the var index per feature
+      raw_var:
+        title: raw.var structure
+        summary: 'raw.var (H5AD): its index must be identical to the var index; feature_is_filtered must not be
+          present; the other required feature columns must be present.'
+        checks_performed:
+        - Compares the raw.var index with the var index (same values, same order)
+        - 'Required columns: the core gene columns, or feature_biotype and feature_chromosome for ATAC features'
+        - Without a raw matrix, feature_is_filtered must be False for every feature (var.cross_field.feature_is_filtered)
+      raw_var.feature_biotype:
+        title: raw.var feature_biotype
+        summary: 'raw.var feature_biotype follows the var rules: "gene" or "spike-in"; for ATAC features "peak" or
+          "tile", the same for every feature.'
+        checks_performed:
+        - The extract compares the raw.var column with the var column of the same name (same index)
+        - 'A column identical to var''s takes var''s verdict; a column that differs, or that var lacks, is checked
+          with the var value rules (var.required and var.cross_field)'
+        - Not checked when the raw.var index is not the var index (var.cross_field.raw_var)
+      raw_var.feature_length:
+        title: raw.var feature_length
+        summary: raw.var feature_length follows the var rules (an unsigned integer).
+        checks_performed:
+        - 'Compared with the var column of the same name: var''s verdict when identical, else the var value rules
+          on the raw.var values'
+      raw_var.feature_name:
+        title: raw.var feature_name
+        summary: 'raw.var feature_name follows the var rules: gene_name of the var index in its gene reference, or
+          the index; "{ERCC-ID} (spike-in control)" for spike-ins.'
+        checks_performed:
+        - 'Compared with the var column of the same name: var''s verdict when identical, else the var value rules
+          on the raw.var values'
+      raw_var.feature_reference:
+        title: raw.var feature_reference
+        summary: 'raw.var feature_reference follows the var rules: an allowed NCBITaxon per feature biotype,
+          matching organism_ontology_term_id for genes (or SARS-CoV-2).'
+        checks_performed:
+        - 'Compared with the var column of the same name: var''s verdict when identical, else the var value rules
+          on the raw.var values'
+      raw_var.feature_type:
+        title: raw.var feature_type
+        summary: 'raw.var feature_type follows the var rules: the gene type at the annotation release; "synthetic"
+          for spike-ins.'
+        checks_performed:
+        - 'Compared with the var column of the same name: var''s verdict when identical, else the var value rules
+          on the raw.var values'
+      raw_var.feature_chromosome:
+        title: raw.var feature_chromosome
+        summary: 'raw.var feature_chromosome follows the var rules: the Ensembl sequence name of the gene ("na" for
+          spike-ins); for ATAC features the CHROM part of the index.'
+        checks_performed:
+        - 'Compared with the var column of the same name: var''s verdict when identical, else the var value rules
+          on the raw.var values'
   cross-field.uns_ensembl:
     label: Ensembl release and assembly consistency
     summary: Ensembl release and assembly must match the dataset organism in ASAP

@@ -464,6 +464,95 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_includes message, 'raw.var is missing required columns: feature_length'
   end
 
+  # Spike-in features: their checks need no gene tables nor NCBITaxon lineage.
+  def spike_in_field_values(raw_columns)
+    columns = %w[feature_biotype feature_length feature_name feature_reference feature_type feature_chromosome]
+    {
+      'uns/organism_ontology_term_id' => ['NCBITaxon:9606'],
+      'uns/ensembl_release' => ['114'],
+      'metadata/var/columns' => ['feature_is_filtered'] + columns,
+      'var/_index#series' => %w[ERCC-00002 ERCC-00003],
+      'var/feature_is_filtered#series' => %w[False False],
+      'var/feature_biotype#series' => %w[spike-in spike-in],
+      'var/feature_length#series' => %w[1061 1023],
+      'var/feature_name#series' => ['ERCC-00002 (spike-in control)', 'ERCC-00003 (spike-in control)'],
+      'var/feature_reference#series' => %w[NCBITaxon:32630 NCBITaxon:32630],
+      'var/feature_type#series' => %w[synthetic synthetic],
+      'var/feature_chromosome#series' => %w[na na]
+    }.tap do |values|
+      columns.each { |name| values["var/#{name}"] = values["var/#{name}#series"].uniq }
+      values[Scfair::FieldValuesFromExtract::RAW_KEY] = {
+        'present' => true, 'x_present' => true,
+        'var' => { 'column_names' => columns, 'n_vars' => 2, 'index_matches_var' => true, 'columns' => raw_columns }
+      }
+    end
+  end
+
+  def raw_var_checks(result)
+    result[:valid_checks].select { |entry| entry[:field].start_with?('var.cross_field.raw_var.') }.index_by { |entry| entry[:field] }
+  end
+
+  test 'raw.var values identical to var take the var verdict' do
+    equal = %w[feature_biotype feature_length feature_name feature_reference feature_type feature_chromosome]
+              .index_with { { 'equal_to_var' => true } }
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    reference_checks = 0
+    lookup.define_singleton_method(:allowed_feature_reference?) do |reference, biotype:|
+      reference_checks += 1
+      super(reference, biotype:)
+    end
+    result = Scfair::VarCrossFieldValidator.new(field_values: spike_in_field_values(equal), format: 'h5ad', lookup: lookup).call
+
+    checks = raw_var_checks(result)
+    assert_equal equal.keys.map { |name| "var.cross_field.raw_var.#{name}" }.sort, checks.keys.sort
+    assert(checks.values.all? { |entry| entry[:status] == 'passed' }, checks.values.inspect)
+    assert_empty result[:errors]
+    assert_equal 'raw.var feature_name (identical to var): Value constraints satisfied; feature_name values match var index ' \
+                 'per schema (2 features checked)', checks['var.cross_field.raw_var.feature_name'][:message]
+    # The var cross-field results stand for raw.var: each feature_reference is checked once, for var.
+    assert_equal 2, reference_checks
+  end
+
+  test 'raw.var feature_biotype that differs from var follows the var rules' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    raw_columns = %w[feature_length feature_name feature_reference feature_type feature_chromosome]
+                    .index_with { { 'equal_to_var' => true } }
+                    .merge('feature_biotype' => { 'equal_to_var' => false, 'diff_rows' => [1], 'diff_values' => ['Gene Expression'] })
+    result = Scfair::VarCrossFieldValidator.new(field_values: spike_in_field_values(raw_columns), format: 'h5ad', lookup: lookup).call
+
+    checks = raw_var_checks(result)
+    biotype = checks['var.cross_field.raw_var.feature_biotype']
+    assert_equal 'failed', biotype[:status]
+    assert_equal 'raw.var feature_biotype (1 of 2 values differ from var): feature_biotype must be one of: gene, spike-in ' \
+                 '(found: Gene Expression)', biotype[:message]
+    assert(result[:errors].any? { |entry| entry[:field] == 'var.cross_field.raw_var.feature_biotype' })
+    # The feature_name rule reads feature_biotype: computed again on the raw.var values.
+    assert_equal 'failed', checks['var.cross_field.raw_var.feature_name'][:status]
+    assert_match(/feature_biotype "Gene Expression" is not gene or spike-in/, checks['var.cross_field.raw_var.feature_name'][:message])
+    # var itself passes.
+    refute(result[:errors].any? { |entry| !entry[:field].start_with?('var.cross_field.raw_var.') })
+
+    full = raw_columns.merge('feature_length' => { 'equal_to_var' => false, 'per_feature_values' => %w[-1 1023] })
+    length = raw_var_checks(Scfair::VarCrossFieldValidator.new(field_values: spike_in_field_values(full), format: 'h5ad',
+                                                               lookup: lookup).call)['var.cross_field.raw_var.feature_length']
+    assert_equal 'failed', length[:status]
+    assert_equal 'raw.var feature_length (1 of 2 values differ from var): feature_length must be an unsigned integer (found: -1)',
+                 length[:message]
+  end
+
+  test 'raw.var values are not checked without a comparable extract' do
+    lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+    values = spike_in_field_values(nil)
+    result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call
+    entry = raw_var_checks(result)['var.cross_field.raw_var.feature_biotype']
+    assert_equal 'skipped', entry[:status]
+    assert_match(/extract does not compare raw.var with var/, entry[:message])
+
+    values[Scfair::FieldValuesFromExtract::RAW_KEY]['var']['index_matches_var'] = false
+    result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call
+    assert_match(/raw.var index is not the var index/, raw_var_checks(result)['var.cross_field.raw_var.feature_biotype'][:message])
+  end
+
   test 'feature_is_filtered must be False everywhere without a raw matrix' do
     raw_key = Scfair::FieldValuesFromExtract::RAW_KEY
     run = lambda do |series|
@@ -760,5 +849,38 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call
 
     assert_equal 'passed', result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.raw_var' }[:status]
+  end
+
+  test 'ATAC raw.var values follow the ATAC var rules' do
+    raw_key = Scfair::FieldValuesFromExtract::RAW_KEY
+    run = lambda do |columns|
+      values = atac_field_values(%w[1:9768-10660 1:20000-20500 MT:0-100]).merge(
+        raw_key => { 'present' => true, 'x_present' => true,
+                     'var' => { 'column_names' => %w[feature_biotype feature_chromosome feature_name], 'n_vars' => 3,
+                                'index_matches_var' => true, 'columns' => columns } }
+      )
+      lookup = LookupStub.new(remote_available: false, remote_organism: nil, gene_statuses: {})
+      raw_var_checks(Scfair::VarCrossFieldValidator.new(field_values: values, format: 'h5ad', lookup: lookup).call)
+    end
+    # feature_name MAY be present for ATAC features and is not checked.
+    name = { 'feature_name' => { 'equal_to_var' => false, 'per_feature_values' => %w[TP53 TP53 MT-ND1] } }
+
+    ok = run.call({ 'feature_biotype' => { 'equal_to_var' => true }, 'feature_chromosome' => { 'equal_to_var' => true } }.merge(name))
+    assert_equal %w[var.cross_field.raw_var.feature_biotype var.cross_field.raw_var.feature_chromosome], ok.keys.sort
+    assert(ok.values.all? { |entry| entry[:status] == 'passed' }, ok.values.inspect)
+
+    bad = run.call({ 'feature_biotype' => { 'equal_to_var' => false, 'diff_rows' => [2], 'diff_values' => ['gene'] },
+                     'feature_chromosome' => { 'equal_to_var' => false, 'diff_rows' => [2], 'diff_values' => ['chrM'] } }.merge(name))
+    assert_equal 'failed', bad['var.cross_field.raw_var.feature_biotype'][:status]
+    assert_equal 'raw.var feature_biotype (1 of 3 values differ from var): feature_biotype must be one of: peak, tile (found: gene)',
+                 bad['var.cross_field.raw_var.feature_biotype'][:message]
+    assert_equal 'failed', bad['var.cross_field.raw_var.feature_chromosome'][:status]
+    assert_match(/\Araw.var feature_chromosome \(1 of 3 values differ from var\): feature_chromosome must be the CHROM part .*MT:0-100: feature_chromosome must be "MT" \(got "chrM"\)/,
+                 bad['var.cross_field.raw_var.feature_chromosome'][:message])
+
+    mixed = run.call({ 'feature_biotype' => { 'equal_to_var' => false, 'diff_rows' => [2], 'diff_values' => ['tile'] },
+                       'feature_chromosome' => { 'equal_to_var' => true } })
+    assert_match(/feature_biotype MUST be the same for all ATAC features \(found: peak, tile\)/,
+                 mixed['var.cross_field.raw_var.feature_biotype'][:message])
   end
 end

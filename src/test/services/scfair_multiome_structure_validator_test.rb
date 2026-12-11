@@ -100,6 +100,26 @@ class ScfairMultiomeStructureValidatorTest < TestBaseWithoutFixtures
     assert atac_var.all? { |entry| entry[:message].start_with?("mod['atac']: ") }
   end
 
+  test 'the raw.var values of mod[atac] follow the atac var rules' do
+    raw = lambda do |biotype|
+      { 'present' => true, 'x_present' => true,
+        'var' => { 'column_names' => %w[feature_biotype feature_chromosome], 'n_vars' => 2, 'index_matches_var' => true,
+                   'columns' => { 'feature_biotype' => biotype, 'feature_chromosome' => { 'equal_to_var' => true } } } }
+    end
+    ok = validate(extract(modality: { 'atac' => atac_modality('raw' => raw.call('equal_to_var' => true)), 'rna' => rna_modality }))
+    assert_empty ok[:errors], ok[:errors].inspect
+    passed = ok[:valid_checks].find { |e| e[:field] == 'mod/atac/var.cross_field.raw_var.feature_biotype' }
+    assert_equal ['passed', 'var.cross_field'], [passed[:status], passed[:check_id]]
+
+    bad = raw.call('equal_to_var' => false, 'diff_rows' => [1], 'diff_values' => ['gene'])
+    result = validate(extract(modality: { 'atac' => atac_modality('raw' => bad), 'rna' => rna_modality }))
+    entry = result[:errors].find { |e| e[:field] == 'mod/atac/var.cross_field.raw_var.feature_biotype' }
+    assert_equal "mod['atac']: raw.var feature_biotype (1 of 2 values differ from var): feature_biotype must be one of: peak, tile " \
+                 '(found: gene)', entry[:message]
+    # mod['atac'] holds ATAC features whatever the assays: its raw.var needs only the ATAC columns.
+    assert_equal 'passed', result[:valid_checks].find { |e| e[:field] == 'mod/atac/var.cross_field.raw_var' }[:status]
+  end
+
   test 'without a sequence list in ASAP the atac var index CHROM and END are not verified (a warning)' do
     result = validate(extract, lookup: sequences_lookup(nil))
     assert_empty result[:errors], result[:errors].inspect

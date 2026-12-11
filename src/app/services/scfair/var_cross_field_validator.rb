@@ -20,9 +20,13 @@ module Scfair
     # gene_policy (Scfair::GenePolicy, project loom only): the scFAIR H5AD export leaves the genes not found in Ensembl
     # out, so the release check does not count them.
     # atac_features: true for mod['atac'].var of a .h5mu file (MultiomeStructureValidator); nil decides from the assays.
-    def initialize(field_values:, format:, lookup: EnsemblReferenceLookup.new, gene_policy: nil, atac_features: nil)
+    # columns_only: only the checks of the feature columns, not those of the index alone nor of raw.var (the raw.var
+    # values, RawVarValueValidator: the raw.var index is the var index).
+    def initialize(field_values:, format:, lookup: EnsemblReferenceLookup.new, gene_policy: nil, atac_features: nil,
+                   columns_only: false)
       @field_values = field_values || {}
       @format = format.to_s
+      @columns_only = columns_only
       @gene_policy = @format == 'loom' && GenePolicy.valid?(gene_policy) ? gene_policy.to_s : nil
       @lookup = lookup
       @reference_policy = FeatureReferenceTaxonPolicy.new(remote_lookup: lookup)
@@ -37,17 +41,19 @@ module Scfair
       release = parse_ensembl_release
 
       if @atac
-        skip_checks(valid_checks, GENE_CHECKS, 'ATAC features (unpaired scATAC-seq): the gene rules do not apply')
-        validate_atac_index(errors, valid_checks, organism_term, release)
+        unless @columns_only
+          skip_checks(valid_checks, GENE_CHECKS, 'ATAC features (unpaired scATAC-seq): the gene rules do not apply')
+          validate_atac_index(errors, valid_checks, organism_term, release)
+        end
         validate_atac_feature_chromosome(errors, valid_checks)
       else
-        skip_checks(valid_checks, ATAC_CHECKS, 'Applies to ATAC features (unpaired scATAC-seq) only')
+        skip_checks(valid_checks, ATAC_CHECKS, 'Applies to ATAC features (unpaired scATAC-seq) only') unless @columns_only
         validate_feature_reference(errors, valid_checks, organism_term)
         validate_feature_name_index(errors, valid_checks)
         validate_feature_annotation(errors, valid_checks, release)
-        validate_var_index_release(errors, valid_checks, organism_term, release)
+        validate_var_index_release(errors, valid_checks, organism_term, release) unless @columns_only
       end
-      validate_raw_var(errors, valid_checks)
+      validate_raw_var(errors, valid_checks) unless @columns_only
 
       { errors: errors, valid_checks: valid_checks }
     end
@@ -58,7 +64,9 @@ module Scfair
 
     # schema.md var and raw.var (H5AD; Loom has no AnnData raw):
     # - raw.var index MUST be identical to var index
-    # - feature_is_filtered MUST NOT be in raw.var; the other feature_* columns are required there
+    # - feature_is_filtered MUST NOT be in raw.var; the other feature_* columns are required there (the ATAC
+    #   columns for ATAC features)
+    # - the values of the raw.var feature columns follow the var rules (RawVarValueValidator)
     # - without a raw matrix, feature_is_filtered MUST be False for all features
     def validate_raw_var(errors, valid_checks)
       raw_check = "#{CHECK_PREFIX}.raw_var"
@@ -85,7 +93,7 @@ module Scfair
       issues = []
       issues << 'raw.var index MUST be identical to the var index' unless raw_var['index_matches_var'] == true
       issues << "#{FILTERED_FIELD} MUST NOT be present in raw.var" if columns.include?(FILTERED_FIELD)
-      missing = AssayProjectTypeHelper.required_var_fields(@field_values, @format).map(&:to_s) - [FILTERED_FIELD] - columns
+      missing = required_var_fields - [FILTERED_FIELD] - columns
       issues << "raw.var is missing required columns: #{missing.join(', ')}" if missing.any?
 
       if issues.any?
@@ -93,6 +101,18 @@ module Scfair
       else
         record_pass(valid_checks, raw_check, "raw.var matches var (#{raw_var['n_vars']} features) and carries the required feature columns")
       end
+
+      values = RawVarValueValidator.new(field_values: @field_values, format: @format, lookup: @lookup, atac_features: @atac,
+                                        var_checks: valid_checks).call
+      errors.concat(values[:errors])
+      valid_checks.concat(values[:valid_checks])
+    end
+
+    # Required var and raw.var columns: the ATAC feature columns for ATAC features (an unpaired .h5ad, or
+    # mod['atac'] of a .h5mu file: atac_features), else the core gene columns.
+    def required_var_fields
+      fields = @atac ? Rules.atac_extension_rules[:var_required_fields] : Rules.required_var_fields
+      fields.map(&:to_s)
     end
 
     def validate_filtered_without_raw(errors, valid_checks, check_id)

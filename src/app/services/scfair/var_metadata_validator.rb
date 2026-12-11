@@ -10,9 +10,11 @@ module Scfair
     BOOL_VALUES = %w[true false True False].freeze
 
     # atac_features: true for mod['atac'].var of a .h5mu file (MultiomeStructureValidator); nil decides from the assays.
-    def initialize(field_values:, format:, atac_features: nil)
+    # values_only: the value checks without the presence checks (raw.var values, RawVarValueValidator).
+    def initialize(field_values:, format:, atac_features: nil, values_only: false)
       @field_values = field_values || {}
       @format = format.to_s
+      @values_only = values_only
       @atac = atac_features.nil? ? AssayProjectTypeHelper.atac_feature_var?(@field_values, @format) : atac_features
       atac_rules = Rules.atac_extension_rules
       @required_fields = @atac ? atac_rules[:var_required_fields] : Rules.required_var_fields
@@ -33,7 +35,7 @@ module Scfair
         return { errors: errors, valid_checks: valid_checks }
       end
 
-      validate_presence(errors, valid_checks, var_columns)
+      validate_presence(errors, valid_checks, var_columns) unless @values_only
       validate_values(errors, valid_checks, var_columns)
 
       { errors: errors, valid_checks: valid_checks }

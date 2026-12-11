@@ -35,6 +35,19 @@ class ScfairSchemaReferenceEvaluatorTest < TestBaseWithoutFixtures
     end
   end
 
+  test 'passes the page at the release tag, with "+" or "%2B"' do
+    ['https://github.com/scFAIR/scFAIR_schema/blob/7.1.0+scfair1.0/schema/7.1.0/schema.md',
+     'https://github.com/scFAIR/scFAIR_schema/blob/7.1.0%2Bscfair1.0/schema/7.1.0/schema.md'].each do |url|
+      result = Scfair::SchemaReferenceEvaluator.call(file_reference: url, reference_url: REFERENCE_URL, format: 'h5ad')
+
+      assert_empty result[:errors], url
+      assert_equal 'passed', result[:valid_checks].first[:status], url
+    end
+    # Another tag is not a published reference of this release.
+    other = 'https://github.com/scFAIR/scFAIR_schema/blob/7.1.0+scfair2.0/schema/7.1.0/schema.md'
+    refute_empty Scfair::SchemaReferenceEvaluator.call(file_reference: other, reference_url: REFERENCE_URL, format: 'h5ad')[:errors]
+  end
+
   test 'fails when schema_reference is not a published schema URL' do
     wrong_url = 'https://github.com/scFAIR/scFAIR_schema/edit/main/schema/7.1.0/schema.md'
     result = Scfair::SchemaReferenceEvaluator.call(

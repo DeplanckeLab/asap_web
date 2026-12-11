@@ -71,7 +71,9 @@ class CellOntologiesController < ApplicationController
   def taxon_names_by_tax_id(tax_ids)
     return {} if tax_ids.empty?
 
-    names = Organism.where(tax_id: tax_ids).pluck(:tax_id, :name).to_h
+    names = Organism.where(tax_id: tax_ids).group_by(&:tax_id)
+                    .transform_values { |rows| Organism.pick_reference(rows).name }
+                    .reject { |_tax_id, name| name.blank? }
     missing = tax_ids - names.keys
     if missing.any? && NcbiTaxonomyNode.table_exists?
       NcbiTaxonomyNode.where(tax_id: missing).pluck(:tax_id, :scientific_name, :rank).each do |tax_id, name, rank|

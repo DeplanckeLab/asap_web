@@ -60,7 +60,7 @@ module Scfair
         return failure("#{TERM_FIELD} must use NCBITaxon:tax_id format (found #{term_id.inspect})")
       end
 
-      organism = Organism.find_by(tax_id: tax_id)
+      organism = Organism.reference_for_tax_id(tax_id)
       unless organism
         return failure("#{term_id} is not a known organism in the ASAP organisms table")
       end

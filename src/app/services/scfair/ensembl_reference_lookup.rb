@@ -444,14 +444,10 @@ module Scfair
       nil
     end
 
-    # Prefer the reference Ensembl species DB (e.g. mus_musculus) over strain DBs
-    # that share the same NCBI tax_id (e.g. mus_musculus_balbcj).
+    # Prefer the reference Ensembl species DB (e.g. mus_musculus) over strain DBs that share the same NCBI tax_id
+    # (e.g. mus_musculus_balbcj): the same choice as the organisms table (Organism.pick_reference).
     def prefer_reference_organism(organisms)
-      return nil if organisms.blank?
-      return organisms.first if organisms.size == 1
-
-      reference = organisms.select { |organism| organism.ensembl_db_name.to_s.split('_').size == 2 }
-      (reference.presence || organisms).min_by(&:id)
+      Organism.pick_reference(organisms)
     end
 
     def status_for_release_window(first_ensembl_release:, latest_ensembl_release:, release:)

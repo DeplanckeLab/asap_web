@@ -18,6 +18,8 @@ class ComplianceFileChecksController < ApplicationController
   end
 
   # GET /compliance/checks?source_url=... and/or ?filename=...[&fragments_url=...]
+  # A lookup by source_url is public; a lookup by filename alone returns only the asker's own checks (signed-in user,
+  # or guest browser session) and the admin catalog checks (StandaloneComplianceCheck.visible_by_filename_to).
   # GET /api/compliance/checks?source_url=...[&fragments_url=...][&recheck=1][&include=metadata]
   # API: URL-only lookup. Returns stored results when present; with recheck=1 or when
   # no results exist yet, queues download+validation and returns 202 until complete.
@@ -82,11 +84,16 @@ class ComplianceFileChecksController < ApplicationController
       return
     end
 
-    check = StandaloneComplianceCheck.latest_matching(
+    scope = StandaloneComplianceCheck.latest_matching(
       source_url: source_url,
       filename: filename,
       fragments_url: fragments_url_param
-    ).first
+    )
+    if source_url.blank?
+      scope = scope.merge(StandaloneComplianceCheck.visible_by_filename_to(user: current_user, sandbox_key: session[:sandbox],
+                                                                           admin: admin?))
+    end
+    check = scope.first
 
     unless check
       render json: { error: 'No matching compliance check found' }, status: :not_found

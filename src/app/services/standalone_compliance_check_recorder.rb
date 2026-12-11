@@ -7,11 +7,14 @@
 # result_json stays small. fragments: the optional ATAC fragments file checked with the
 # dataset ({ url:, filename: }), stored as result_json['fragments_input'] so a cached
 # result is reused only for the same inputs (StandaloneComplianceCheck.latest_matching).
+# A guest check records the sandbox key of the browser session that ran it (the upload's project_key unless given),
+# so that a lookup by file name finds it for that session only (StandaloneComplianceCheck.visible_by_filename_to).
 class StandaloneComplianceCheckRecorder
   OMIT_RESULT_KEYS = %w[field_values checks_catalog facet_metadata].freeze
 
   class << self
-    def record_completed!(task_id:, result:, filename:, schema_id:, user_id: nil, source_url: nil, fu_id: nil, admin_run: false, creator_ip: nil, fragments: nil)
+    def record_completed!(task_id:, result:, filename:, schema_id:, user_id: nil, source_url: nil, fu_id: nil, admin_run: false, creator_ip: nil, fragments: nil,
+                          sandbox_key: nil)
       StandaloneComplianceCheck.create!(
         task_id: task_id,
         filename: filename,
@@ -21,6 +24,7 @@ class StandaloneComplianceCheckRecorder
         fu_id: fu_id,
         admin_run: ActiveModel::Type::Boolean.new.cast(admin_run),
         creator_ip: creator_ip.to_s.strip.presence,
+        sandbox_key: guest_sandbox_key(user_id, fu_id, sandbox_key),
         format: result.fetch(:format) { result.fetch('format') },
         passed: ActiveModel::Type::Boolean.new.cast(result.fetch(:valid) { result.fetch('valid') }),
         status: 'completed',
@@ -30,7 +34,8 @@ class StandaloneComplianceCheckRecorder
       )
     end
 
-    def record_failed!(task_id:, error_message:, filename: nil, schema_id: nil, user_id: nil, source_url: nil, fu_id: nil, format: nil, admin_run: false, creator_ip: nil, fragments: nil)
+    def record_failed!(task_id:, error_message:, filename: nil, schema_id: nil, user_id: nil, source_url: nil, fu_id: nil, format: nil, admin_run: false, creator_ip: nil, fragments: nil,
+                       sandbox_key: nil)
       StandaloneComplianceCheck.create!(
         task_id: task_id,
         filename: filename,
@@ -40,6 +45,7 @@ class StandaloneComplianceCheckRecorder
         fu_id: fu_id,
         admin_run: ActiveModel::Type::Boolean.new.cast(admin_run),
         creator_ip: creator_ip.to_s.strip.presence,
+        sandbox_key: guest_sandbox_key(user_id, fu_id, sandbox_key),
         format: format,
         passed: false,
         status: 'failed',
@@ -55,6 +61,13 @@ class StandaloneComplianceCheckRecorder
     end
 
     private
+
+    def guest_sandbox_key(user_id, fu_id, given)
+      return nil if user_id.present?
+
+      given.to_s.strip.presence ||
+        (fu_id.present? ? Fu.where(id: fu_id, user_id: nil).pick(:project_key).to_s.strip.presence : nil)
+    end
 
     def with_fragments_input(hash, fragments)
       input = (fragments || {}).to_h.transform_keys(&:to_s).slice('url', 'filename').compact_blank

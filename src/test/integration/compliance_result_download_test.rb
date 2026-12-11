@@ -6,6 +6,7 @@ require 'fileutils'
 
 class ComplianceResultDownloadTest < ActionDispatch::IntegrationTest
   include ActiveJob::TestHelper
+  include Devise::Test::IntegrationHelpers
 
   setup do
     clear_enqueued_jobs
@@ -225,34 +226,95 @@ class ComplianceResultDownloadTest < ActionDispatch::IntegrationTest
     register_for_test_cleanup(fu)
   end
 
-  test 'standalone check lookup by filename works' do
-    filename = "unique_#{SecureRandom.hex(4)}.loom"
-    check = register_for_test_cleanup(
+  def record_lookup_check!(filename:, admin_run: false, user_id: nil, sandbox_key: nil, source_url: nil)
+    register_for_test_cleanup(
       StandaloneComplianceCheckRecorder.record_completed!(
         task_id: SecureRandom.uuid,
         result: {
-          valid: true,
-          format: 'loom',
-          schema_id: 'scfair_7_1_0',
-          schema_version: '7.1.0',
-          validated_at: Time.current.iso8601,
-          errors: [],
-          warnings: [],
-          valid_checks: [],
-          summary: { errors_count: 0 }
+          valid: true, format: 'loom', schema_id: 'scfair_7_1_0', schema_version: '7.1.0',
+          validated_at: Time.current.iso8601, errors: [], warnings: [], valid_checks: [], summary: { errors_count: 0 }
         },
         filename: filename,
         schema_id: 'scfair_7_1_0',
-        source_url: "https://example.com/#{filename}",
-        admin_run: false
+        source_url: source_url || "https://example.com/#{SecureRandom.hex(4)}/#{filename}",
+        admin_run: admin_run,
+        user_id: user_id,
+        sandbox_key: sandbox_key
       )
     )
+  end
 
+  # Maintainer's decision (release review A2): a lookup by file name returns only the asker's own checks, so another
+  # user's file name gives a 404 instead of its report (facet metadata with donor IDs and cell counts).
+  test 'a lookup by file name returns the signed-in user its own check, and 404 to another user or a guest' do
+    filename = "unique_#{SecureRandom.hex(4)}.loom"
+    check = record_lookup_check!(filename: filename, user_id: @user.id)
+
+    get compliance_checks_lookup_path, params: { filename: filename }
+    assert_response :not_found, 'A guest does not get a user check by file name'
+
+    other = register_for_test_cleanup(User.create!(email: "crd_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
+    sign_in other
+    get compliance_checks_lookup_path, params: { filename: filename }
+    assert_response :not_found, "Another user does not get it"
+
+    sign_in @user
     get compliance_checks_lookup_path, params: { filename: filename }
     assert_response :success
     body = JSON.parse(response.body)
-    assert_equal check.id, body['id']
-    assert_equal filename, body['filename']
+    assert_equal [check.id, filename], body.values_at('id', 'filename')
+  end
+
+  test 'a lookup by file name returns a guest the checks of its own browser session only' do
+    filename = "unique_#{SecureRandom.hex(4)}.h5ad"
+    get compliance_checks_lookup_path, params: { filename: filename }
+    assert_response :not_found
+    sandbox = session[:sandbox]
+    assert sandbox.present?
+    check = record_lookup_check!(filename: filename, sandbox_key: sandbox)
+
+    get compliance_checks_lookup_path, params: { filename: filename }
+    assert_response :success
+    assert_equal check.id, JSON.parse(response.body)['id']
+
+    other_guest = open_session
+    other_guest.get compliance_checks_lookup_path, params: { filename: filename }
+    assert_equal 404, other_guest.response.status, 'Another guest session does not get it'
+    refute_equal sandbox, other_guest.session[:sandbox]
+
+    sign_in @user
+    get compliance_checks_lookup_path, params: { filename: filename }
+    assert_response :not_found, 'A signed-in user does not get a guest check'
+  end
+
+  test 'the sandbox key of a guest check comes from its upload' do
+    fu = register_for_test_cleanup(Fu.create!(name: 'g.h5ad', upload_file_name: 'input_file.h5ad', upload_file_size: 1,
+                                              status: 'validated', user_id: nil, project_key: 'guest-sandbox-key'))
+    check = StandaloneComplianceCheckRecorder.record_failed!(task_id: SecureRandom.uuid, error_message: 'x',
+                                                             filename: 'g.h5ad', fu_id: fu.id)
+    register_for_test_cleanup(check)
+    assert_equal 'guest-sandbox-key', check.sandbox_key
+    signed_in = register_for_test_cleanup(
+      StandaloneComplianceCheckRecorder.record_failed!(task_id: SecureRandom.uuid, error_message: 'x', filename: 'g.h5ad',
+                                                       fu_id: fu.id, user_id: @user.id)
+    )
+    assert_nil signed_in.sandbox_key, 'A signed-in check is found by its user'
+  end
+
+  test 'admin catalog checks stay public by file name, and any check by source URL' do
+    filename = "unique_#{SecureRandom.hex(4)}.h5ad"
+    catalog = record_lookup_check!(filename: filename, admin_run: true)
+    get compliance_checks_lookup_path, params: { filename: filename }
+    assert_response :success
+    assert_equal catalog.id, JSON.parse(response.body)['id']
+
+    user_check = record_lookup_check!(filename: "user_#{filename}", user_id: @user.id,
+                                      source_url: "https://example.com/#{SecureRandom.hex(4)}/data.h5ad")
+    get compliance_checks_lookup_path, params: { source_url: user_check.source_url }
+    assert_response :success
+    assert_equal user_check.id, JSON.parse(response.body)['id']
+    get compliance_checks_lookup_path, params: { source_url: user_check.source_url, filename: user_check.filename }
+    assert_response :success, 'A lookup with the URL is public'
   end
 
   test 'standalone check lookup requires source_url or filename' do

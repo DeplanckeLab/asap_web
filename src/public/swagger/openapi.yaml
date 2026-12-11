@@ -285,7 +285,7 @@ paths:
         - name: source_url
           in: query
           required: true
-          description: Exact source file URL of the standalone check (catalog / remote URL). Required; filename-only lookup is not available on the API.
+          description: Exact source file URL of the standalone check (catalog / remote URL). Required; filename-only lookup is not available on the API (the web page's `GET /compliance/checks?filename=` returns only the signed-in user's or the browser session's own checks, and admin catalog checks). A lookup by URL returns the latest check of that URL whoever ran it.
           schema:
             type: string
             format: uri

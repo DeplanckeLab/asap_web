@@ -90,6 +90,21 @@ class StandaloneComplianceCheck < ApplicationRecord
     scope
   end
 
+  # Checks a lookup by file name (GET /compliance/checks?filename=) may return to this actor: the admin catalog
+  # checks (public, as on their detail page) and the actor's own, those of the signed-in user, or for a guest those
+  # run in the same browser session (sandbox_key, the session's sandbox key recorded with the check). An admin sees
+  # every check. A lookup by source_url is not restricted.
+  def self.visible_by_filename_to(user:, sandbox_key:, admin: false)
+    return all if admin
+
+    own = if user
+            where(user_id: user.id)
+          elsif sandbox_key.to_s.strip.present?
+            where(user_id: nil, sandbox_key: sandbox_key.to_s.strip)
+          end
+    own ? admin_runs.or(own) : admin_runs
+  end
+
   def fragments_input
     value = result_json.is_a?(Hash) ? result_json[FRAGMENTS_INPUT_KEY] : nil
     value.is_a?(Hash) ? value : nil

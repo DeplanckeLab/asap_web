@@ -58,6 +58,36 @@ class ScfairVarMetadataValidatorTest < TestBaseWithoutFixtures
     end
   end
 
+  # The lineage of a gene feature_reference needs the NCBI taxonomy: without it, not verified (a warning); with it,
+  # a term outside Metazoa and Viridiplantae (E. coli) fails.
+  test 'feature_reference lineage is not verified without the NCBI taxonomy, and fails outside the clades with it' do
+    lineage = lambda do |available|
+      resolver = Object.new
+      resolver.define_singleton_method(:taxonomy_available?) { available }
+      resolver.define_singleton_method(:descendant_of?) { |_tax_id, _root| false }
+      resolver
+    end
+    validate = lambda do |available|
+      NcbiTaxonomyLineageResolver.stub(:shared, lineage.call(available)) do
+        Scfair::VarMetadataValidator.new(
+          field_values: { 'metadata/var/columns' => REQUIRED_COLUMNS, 'var/feature_biotype' => %w[gene],
+                          'var/feature_reference' => %w[NCBITaxon:562] },
+          format: 'h5ad'
+        ).call
+      end
+    end
+
+    result = validate.call(false)
+    check = result[:valid_checks].find { |entry| entry[:field] == 'var/feature_reference' && entry[:check_id] != 'var.required' }
+    assert_equal 'warning', check[:status], check.inspect
+    assert_match(/lineage not verified for NCBITaxon:562 \(NCBI taxonomy not loaded in ASAP\)/, check[:message])
+    refute result[:errors].any? { |entry| entry[:field] == 'var/feature_reference' }
+
+    result = validate.call(true)
+    error = result[:errors].find { |entry| entry[:field] == 'var/feature_reference' }
+    assert_match(/must use an allowed NCBITaxon lineage .*found: NCBITaxon:562/, error[:message])
+  end
+
   test 'fails on invalid feature_biotype' do
     result = Scfair::VarMetadataValidator.new(
       field_values: {

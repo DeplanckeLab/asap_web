@@ -131,9 +131,16 @@ module Scfair
       invalid = references.reject do |value|
         biotypes.any? { |biotype| @reference_policy.allowed?(value, biotype:) }
       end
+      # An NCBITaxon term whose lineage ASAP cannot decide (NCBI taxonomy not loaded): not verified, a warning.
+      unverified = invalid.select { |value| @reference_policy.lineage_unverifiable?(value) }
+      invalid -= unverified
       if invalid.any?
         message = "feature_reference must use an allowed NCBITaxon lineage (#{Rules.feature_reference_policy_requirement_text}; found: #{invalid.first(3).join(', ')})"
         record_value_failure(errors, valid_checks, field:, message:)
+      elsif unverified.any?
+        valid_checks << { field: field, status: 'warning',
+                          message: "feature_reference lineage not verified for #{unverified.first(3).join(', ')} " \
+                                   '(NCBI taxonomy not loaded in ASAP)' }
       else
         record_value_pass(valid_checks, field)
       end

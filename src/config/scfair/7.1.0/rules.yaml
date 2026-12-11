@@ -2734,10 +2734,14 @@ checks:
     - h5ad
     summary: Optional embedding matrices in obsm/varm/obsp/varp.
     rollup:
-    - obsm/varm/obsp/varp embedding arrays are readable
+    - 'Every obsm value is a numpy.ndarray (a sparse matrix, a dataframe or another group fails)'
     - Embeddings are 2D with at least two columns (m >= 2 for every obsm key, X_* included)
     - Row counts match n_obs where applicable
-    - No all-NaN or infinite values in embeddings
+    - No infinite values in embeddings
+    - 'X_{suffix} keys: {suffix} matches ^[a-zA-Z][a-zA-Z0-9_.-]*$ and is not "spatial" (X_spatial fails); the
+      numpy dtype kind is "f", "i" or "u"; not all values are NaN (scanned by the extractor in blocks of rows)'
+    - 'obsp, varm, varp: the size of each value (array size, stored values of a sparse matrix) is not zero'
+    - 'Extracts made before these checks: the all-NaN and obsp/varm/varp checks are not verified (a warning)'
   h5ad.matrix_encoding:
     label: Matrix encoding and content checks
     formats:

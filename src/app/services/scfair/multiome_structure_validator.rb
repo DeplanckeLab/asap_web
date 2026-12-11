@@ -263,12 +263,14 @@ module Scfair
     def validate_modality_embeddings
       present_modalities.each do |name|
         obsm = modality(name)['obsm']
-        next unless obsm.is_a?(Hash) && obsm.any?
+        pairwise = modality(name).slice('obsp', 'varm', 'varp')
+        next unless (obsm.is_a?(Hash) && obsm.any?) || pairwise.values.any? { |section| section.is_a?(Hash) && section.any? }
 
+        obsm = {} unless obsm.is_a?(Hash)
         n_obs = modality(name)['n_obs'] || @multiome['n_obs']
         result = ExtractEmbeddingsValidator.new(
-          extract: { 'obsm' => obsm, 'file_inventory' => { 'matrix' => { 'n_obs' => n_obs } } },
-          format: FORMAT
+          extract: { 'obsm' => obsm, 'file_inventory' => { 'matrix' => { 'n_obs' => n_obs } } }.merge(pairwise),
+          format: FORMAT, stale_warning: false
         ).call
         prefix = "mod/#{name}/"
         result[:errors].each do |entry|

@@ -131,7 +131,8 @@ module CompliancePipeline
       validated_at: Time.current.iso8601,
       field_values: {},
       check_groups: [],
-      format: File.extname(loom_path.to_s).casecmp?('.h5ad') ? 'h5ad' : 'loom',
+      # As ComplianceValidationCore#detect_format: .h5ad, .h5mu and AnnData-Zarr are all read as 'h5ad'.
+      format: File.basename(loom_path.to_s.chomp('/')).downcase.end_with?('.loom') ? 'loom' : 'h5ad',
       schema_id: schema_id
     )
   end

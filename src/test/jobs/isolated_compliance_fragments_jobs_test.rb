@@ -238,4 +238,55 @@ class IsolatedComplianceFragmentsJobsTest < TestBaseWithoutFixtures
     run_enqueued_checks(calls)
     assert_equal [fragments_fu.file_path.to_s], calls.map { |call| call[:fragments_path] }
   end
+
+  # ------------------------------------------------------------------------------- uploads typed by content
+
+  def run_upload_check(dataset_fu, detected:)
+    calls = []
+    detect = lambda do |path|
+      flunk 'a URL download is typed by the download job' if detected == :not_called
+      assert File.file?(path)
+      detected
+    end
+    ComplianceFileCheckQueueService.stub(:detect_compliance_format, detect) do
+      ScfairComplianceService.stub(:new, recording_compliance_service(calls)) do
+        IsolatedComplianceStatusStore.stub(:write, true) do
+          ActionCable.server.stub(:broadcast, true) do
+            IsolatedComplianceValidationJob.perform_now(SecureRandom.uuid, dataset_fu.file_path.to_s, 'scfair_7_1_0',
+                                                        dataset_fu.name, fu_id: dataset_fu.id)
+          end
+        end
+      end
+    end
+    calls.first
+  end
+
+  test 'an upload is read as the format of its content, not of its name' do
+    dataset_fu = uploaded_fu!('atac.h5ad', 'input_file.h5ad', 'validating', 'loom-bytes')
+    old_path = dataset_fu.file_path.to_s
+
+    call = run_upload_check(dataset_fu, detected: 'loom')
+
+    assert_equal File.join(File.dirname(old_path), 'input_file.loom'), call[:file_path]
+    assert_equal 'input_file.loom', dataset_fu.reload.upload_file_name
+    assert_equal 'atac.h5ad', dataset_fu.name, 'The name shown is the uploaded one'
+    assert_equal 'loom-bytes', File.read(call[:file_path])
+    refute File.exist?(old_path)
+  end
+
+  test 'an upload of its own format or not recognised keeps its name' do
+    { 'h5ad' => 'atac.h5ad', nil => 'rna.h5ad' }.each do |detected, name|
+      dataset_fu = uploaded_fu!(name, 'input_file.h5ad', 'validating')
+      call = run_upload_check(dataset_fu, detected: detected)
+      assert_equal dataset_fu.file_path.to_s, call[:file_path]
+      assert_equal 'input_file.h5ad', dataset_fu.reload.upload_file_name
+    end
+  end
+
+  test 'a URL download is not typed again' do
+    dataset_fu = uploaded_fu!('atac.h5ad', 'input_file.h5ad', 'validating')
+    dataset_fu.update!(url: 'https://example.com/atac.h5ad')
+    call = run_upload_check(dataset_fu, detected: :not_called)
+    assert call[:file_path].end_with?('input_file.h5ad')
+  end
 end

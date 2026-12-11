@@ -35,10 +35,11 @@ class ComplianceFileCheckQueueService
         keys = set(f.keys())
         if "matrix" in keys and ("col_attrs" in keys or "row_attrs" in keys):
             print("loom")
+        elif "mod" in keys and "obs" in keys:
+            # Before h5ad: a MuData file may also hold X, obs and var at its root; an AnnData file has no mod.
+            print("h5mu")
         elif "X" in keys and "obs" in keys and "var" in keys:
             print("h5ad")
-        elif "mod" in keys and "obs" in keys:
-            print("h5mu")
         else:
             print("unknown")
   PYTHON

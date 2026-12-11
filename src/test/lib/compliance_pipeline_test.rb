@@ -33,6 +33,20 @@ class CompliancePipelineTest < TestBaseWithoutFixtures
     refute Object.const_defined?(:ScfairLoomValidatorService)
   end
 
+  test 'a failed check is labelled with the format of its file' do
+    failing = ->(**_kwargs, &_blk) { raise 'extractor failed' }
+    {
+      '/tmp/p/input_file.loom' => 'loom', '/tmp/p/input_file.h5ad' => 'h5ad', '/tmp/p/input_file.h5mu' => 'h5ad',
+      '/tmp/p/input_file.zarr.zip' => 'h5ad', '/tmp/p/input_file.zarr/' => 'h5ad'
+    }.each do |path, format|
+      ScfairComplianceService.stub(:new, failing) do
+        result = CompliancePipeline.validate_loom_file_check(path)
+        refute result.valid?
+        assert_equal format, result.format, path
+      end
+    end
+  end
+
   test 'displayable_valid_checks omits failed and warning mirrored entries' do
     checks = [
       { field: '/attrs/title', status: 'passed', message: 'Found title' },

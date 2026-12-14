@@ -11,7 +11,7 @@ module CompliancePipeline
     :check_groups, :format, :schema_id,
     # Cells per metadata value: { "n_obs" =>, "facets" => { field => [{id, label, n_cells}] } }.
     :facet_metadata,
-    # { rules_file:, rules_sha256:, validator_commit: } (Scfair::ValidatorProvenance).
+    # { rules_file:, validator_commit: } (Scfair::ValidatorProvenance).
     :provenance,
     keyword_init: true
   )
@@ -157,7 +157,7 @@ module CompliancePipeline
       format: hash[:format] || 'loom',
       schema_id: hash[:schema_id] || DEFAULT_SCHEMA_ID,
       facet_metadata: facet_metadata,
-      provenance: hash.slice(:rules_file, :rules_sha256, :validator_commit)
+      provenance: hash.slice(:rules_file, :validator_commit)
     )
   end
 

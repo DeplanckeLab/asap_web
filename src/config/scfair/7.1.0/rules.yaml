@@ -28,7 +28,7 @@
 # Release metadata. schema_version and source_url are the current values (scFAIR schema.md
 # "e.g. the current one"): the fix form writes them. schema.md requires "a valid schema
 # version" / "a valid schema URL", so schema.version and schema.reference accept any value
-# of published_versions / published_references and fail on anything else.
+# of published_versions / published_references; any other value is a warning.
 schema:
   id: scfair_7_1_0
   label: scFAIR 7.1.0
@@ -363,12 +363,12 @@ presence_field_metadata:
       summary: Schema version identifier; must be a published scFAIR schema version (current "7.1.0+scfair1.0").
       extra_checks:
       - Must be a published scFAIR schema version (schema.published_versions)
-      - Fails on an unknown or malformed value
+      - Warns on an unknown or malformed value (e.g. the CELLxGENE "7.1.0")
     schema_reference:
       summary: URL of the scFAIR schema this file claims to follow; must be a published scFAIR schema URL.
       extra_checks:
       - Must be a published scFAIR schema URL (schema.published_references; the current one is schema.source_url)
-      - Fails on an unknown or malformed URL
+      - Warns on an unknown or malformed URL (e.g. the CELLxGENE schema URL)
     ensembl_release:
       summary: Ensembl release used for gene annotation (positive integer), or the genebuild date "YYYY_MM" for a species only on the new Ensembl platform.
       extra_checks:
@@ -653,9 +653,11 @@ uns_optional_rules:
   analysis_pipeline_key: analysis_pipeline
   citation_key: citation
   # schema.md citation: "This MUST be the DOI URL of the publication", so the whole value must
-  # be one DOI URL (an error otherwise; CELLxGENE's "Publication: <DOI url> Dataset Version:
-  # <url>" text fails). The http:// and dx.doi.org forms resolve to the same DOI and pass.
+  # be one DOI URL to pass. The http:// and dx.doi.org forms resolve to the same DOI and pass.
+  # A value that only contains a URL (CELLxGENE's "Publication: <DOI url> Dataset Version: <url>"
+  # text) is a warning; a value without any URL is an error.
   citation_pattern: '\Ahttps?://(dx\.)?doi\.org/10\.\S+\z'
+  citation_url_pattern: '\A[\s\S]*https?://\S[\s\S]*\z'
   hex_color_pattern: '\A#[0-9a-fA-F]{6}\z'
 
 # Ontology term string format (PREFIX:ID vs Cellosaurus CVCL_*).
@@ -2506,7 +2508,7 @@ checks:
       category, and use a single color model (CSS4 names or #rrggbb)'
     - default_embedding must be an obsm key (H5AD)
     - X_approximate_distribution must be "count" or "normal"
-    - citation must be the DOI URL of the publication (e.g. https://doi.org/10.xxxx/xxxxx)
+    - citation must be the DOI URL of the publication (e.g. https://doi.org/10.xxxx/xxxxx); a value that only contains a URL is a warning
     - analysis_pipeline content is validated under extension.analysis_json
     - analysis_pipeline must be a UTF-8 string (its stored bytes are decoded strictly)
   cross-field.constraints:

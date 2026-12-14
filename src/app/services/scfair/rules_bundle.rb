@@ -481,6 +481,8 @@ module Scfair
         analysis_pipeline_key: raw[:analysis_pipeline_key].to_s,
         citation_key: raw[:citation_key].to_s,
         citation_pattern: Regexp.new(raw[:citation_pattern].to_s),
+        # An empty pattern would match every value and turn every citation error into a warning.
+        citation_url_pattern: Regexp.new(raw[:citation_url_pattern].presence || '\A[\s\S]*https?://\S[\s\S]*\z'),
         hex_color_pattern: Regexp.new(raw[:hex_color_pattern].to_s)
       }.freeze
     end

@@ -3,7 +3,8 @@
 module Scfair
   # uns/attrs schema_version. schema.md: "This MUST be a valid schema version e.g. the current one
   # "7.1.0+scfair1.0"": any published scFAIR version passes (rules.yaml schema.published_versions);
-  # an unknown or malformed value is an error.
+  # an unknown or malformed value (e.g. the CELLxGENE "7.1.0") is a warning, not an error: the version
+  # label alone does not make the content non-compliant, the other checks judge that.
   class SchemaVersionEvaluator
     def self.call(file_version:, expected_identifier:, format:, accepted_identifiers: nil)
       new(
@@ -43,9 +44,9 @@ module Scfair
       message = "schema_version #{@file_version.inspect} is not a published scFAIR schema version " \
                 "(accepted: #{@accepted_identifiers.map(&:inspect).join(', ')})"
       {
-        errors: [{ field: @field, message: message }],
-        warnings: [],
-        valid_checks: [{ field: @field, status: 'failed', message: message }]
+        errors: [],
+        warnings: [{ field: @field, message: message }],
+        valid_checks: [{ field: @field, status: 'warning', message: message }]
       }
     end
 

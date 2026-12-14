@@ -7,7 +7,7 @@ require 'openssl'
 # - every hop (the URL and each redirect Location) is checked with OutboundUrlGuard;
 # - the connection goes to the address the guard checked (no second DNS lookup), or through the
 #   egress proxy named by OUTBOUND_PROXY_URL, which refuses non-public addresses itself;
-# - connect / read timeouts are bounded;
+# - connect / read timeouts are bounded, and a body cut short of its Content-Length is an error;
 # - network failures become OutboundHttp::Error with a generic message, so internal details
 #   (addresses, ports, TCP errors) are logged but never shown to users.
 class OutboundHttp
@@ -99,6 +99,9 @@ class OutboundHttp
       http.ssl_timeout = OPEN_TIMEOUT
       http.read_timeout = READ_TIMEOUT
       http.write_timeout = READ_TIMEOUT
+      # Net::HTTP ignores an end of file before Content-Length bytes by default: a connection cut mid-download
+      # (by the remote server, a proxy deadline or the network) would end read_body as if the file were whole.
+      http.ignore_eof = false
 
       http.start do
         request = Net::HTTP::Get.new(target.uri.request_uri, headers)
@@ -126,6 +129,7 @@ class OutboundHttp
     def network_error_message(error)
       case error
       when Timeout::Error then 'The remote server did not respond in time'
+      when EOFError then 'The download was interrupted: the connection closed before the end of the file'
       when OpenSSL::SSL::SSLError then 'Could not establish a secure (HTTPS) connection to the remote server'
       when SocketError then 'Could not resolve the remote server'
       else 'Could not connect to the remote server'

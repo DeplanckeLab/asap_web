@@ -1,35 +1,42 @@
 # frozen_string_literal: true
 
-require 'digest'
-
 module Scfair
-  # What produced a compliance report, so a result can be traced to the exact rules and code:
-  # the SHA-256 of the rules.yaml used and the asap_web git commit of the running app.
+  # What produced a compliance report, so a result can be traced to the exact rules and code: the
+  # asap_web git commit of the running app, which identifies rules.yaml and every validator file
+  # (production runs committed code only), and the path of the rules file in that commit.
+  # Reports made before Dec 2026 may also hold rules_sha256, which is no longer recorded.
   module ValidatorProvenance
     # Deployments without a .git directory can name the commit in this environment variable
     # or in a REVISION file at the Rails root (one line, the commit hash).
     COMMIT_ENV = 'ASAP_GIT_COMMIT'
     COMMIT_PATTERN = /\A\h{7,64}\z/
+    # The repository the commit links to, and where the Rails root (src/) sits in it.
+    REPOSITORY_URL = ENV.fetch('ASAP_GIT_REPOSITORY_URL', 'https://github.com/DeplanckeLab/asap_web').chomp('/')
+    RAILS_ROOT_IN_REPOSITORY = 'src'
+    RULES_FILE_PATTERN = %r{\A[\w.-]+(/[\w.+-]+)*\z}
 
     module_function
 
     def call(rules_path)
       {
         rules_file: relative_rules_path(rules_path),
-        rules_sha256: rules_sha256(rules_path),
         validator_commit: validator_commit
       }
     end
 
-    # SHA-256 of the rules file, recomputed when the file changes on disk.
-    def rules_sha256(path)
-      return nil if path.blank? || !File.file?(path.to_s)
+    # GitHub page of the commit; nil for a missing or malformed commit.
+    def commit_url(commit)
+      text = commit.to_s.strip
+      text.match?(COMMIT_PATTERN) ? "#{REPOSITORY_URL}/commit/#{text}" : nil
+    end
 
-      key = [path.to_s, File.mtime(path.to_s).to_f, File.size(path.to_s)]
-      @rules_digests ||= {}
-      @rules_digests[key] ||= Digest::SHA256.file(path.to_s).hexdigest
-    rescue SystemCallError
-      nil
+    # GitHub page of the rules file (a path relative to the Rails root) in that commit.
+    def rules_file_url(commit, rules_file)
+      text = commit.to_s.strip
+      path = rules_file.to_s.strip
+      return nil unless text.match?(COMMIT_PATTERN) && path.match?(RULES_FILE_PATTERN) && !path.split('/').include?('..')
+
+      "#{REPOSITORY_URL}/blob/#{text}/#{RAILS_ROOT_IN_REPOSITORY}/#{path}"
     end
 
     # The commit of the code this process loaded: read once, at the first report.
@@ -41,7 +48,6 @@ module Scfair
 
     def reset!
       remove_instance_variable(:@validator_commit) if defined?(@validator_commit)
-      @rules_digests = nil
     end
 
     def relative_rules_path(path)

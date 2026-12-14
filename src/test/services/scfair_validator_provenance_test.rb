@@ -1,20 +1,30 @@
 # frozen_string_literal: true
 
 require 'tmpdir'
-require 'digest'
 require 'minitest/mock'
 require_relative 'test_base_without_fixtures'
 
-# Release review E2: a report names the rules file (SHA-256) and the asap_web commit that produced it.
+# Release review E2: a report names the rules file and the asap_web commit that produced it, linked on GitHub.
 class ScfairValidatorProvenanceTest < TestBaseWithoutFixtures
   teardown { Scfair::ValidatorProvenance.reset! }
 
-  test 'rules_sha256 is the SHA-256 of the rules file in use' do
-    path = Scfair::Rules.for.rules_path
-    provenance = Scfair::ValidatorProvenance.call(path)
+  test 'the provenance names the rules file and the commit, not a SHA-256 of the rules' do
+    provenance = Scfair::ValidatorProvenance.call(Scfair::Rules.for.rules_path)
 
-    assert_equal Digest::SHA256.file(path.to_s).hexdigest, provenance[:rules_sha256]
+    assert_equal %i[rules_file validator_commit], provenance.keys
     assert_equal 'config/scfair/7.1.0/rules.yaml', provenance[:rules_file]
+  end
+
+  test 'GitHub links to the commit and to the rules file in it; nothing for a malformed value' do
+    commit = '0123456789abcdef0123456789abcdef01234567'
+    assert_equal 'https://github.com/DeplanckeLab/asap_web/commit/0123456789abcdef0123456789abcdef01234567',
+                 Scfair::ValidatorProvenance.commit_url(commit)
+    assert_equal 'https://github.com/DeplanckeLab/asap_web/blob/0123456789abcdef0123456789abcdef01234567/src/config/scfair/7.1.0/rules.yaml',
+                 Scfair::ValidatorProvenance.rules_file_url(commit, 'config/scfair/7.1.0/rules.yaml')
+    assert_nil Scfair::ValidatorProvenance.commit_url('main; x')
+    assert_nil Scfair::ValidatorProvenance.rules_file_url(nil, 'config/scfair/7.1.0/rules.yaml')
+    assert_nil Scfair::ValidatorProvenance.rules_file_url(commit, '../../etc/passwd')
+    assert_nil Scfair::ValidatorProvenance.rules_file_url(commit, '/srv/x/rules.yaml')
   end
 
   test 'the commit comes from ASAP_GIT_COMMIT first, and a malformed value is ignored' do
@@ -45,22 +55,32 @@ class ScfairValidatorProvenanceTest < TestBaseWithoutFixtures
 
   test 'the project pipeline keeps the provenance of the file-check result' do
     core = { valid: true, errors: [], warnings: [], info: [], valid_checks: [], schema_version: '7.1.0+scfair1.0',
-             rules_file: 'config/scfair/7.1.0/rules.yaml', rules_sha256: 'ab' * 32, validator_commit: nil }
+             rules_file: 'config/scfair/7.1.0/rules.yaml', validator_commit: 'ab' * 20 }
     result = CompliancePipeline.wrap_file_check_result(core)
 
-    assert_equal 'ab' * 32, result.provenance[:rules_sha256]
+    assert_equal 'ab' * 20, result.provenance[:validator_commit]
     assert_equal 'config/scfair/7.1.0/rules.yaml', result.provenance[:rules_file]
   end
 
-  test 'the report shows the rules SHA-256 and the commit, and nothing for older reports' do
+  test 'the report links rules.yaml and the commit on GitHub, and shows nothing for older reports' do
+    commit = '0123456789abcdef0123456789abcdef01234567'
     html = ApplicationController.render(
       partial: 'compliance/validator_provenance',
-      locals: { result: { rules_file: 'config/scfair/7.1.0/rules.yaml', rules_sha256: 'ab' * 32,
-                          validator_commit: '0123456789abcdef0123456789abcdef01234567' } }
+      locals: { result: { rules_file: 'config/scfair/7.1.0/rules.yaml', validator_commit: commit } }
     )
-    assert_includes html, 'rules.yaml sha256 abababababab'
-    assert_includes html, "title=\"SHA-256 of config/scfair/7.1.0/rules.yaml: #{'ab' * 32}\""
+    assert_includes html, "href=\"https://github.com/DeplanckeLab/asap_web/blob/#{commit}/src/config/scfair/7.1.0/rules.yaml\""
+    assert_includes html, "href=\"https://github.com/DeplanckeLab/asap_web/commit/#{commit}\""
+    assert_includes html, '>rules.yaml</a>'
     assert_includes html, 'asap_web 0123456789'
+    refute_includes html, 'sha256'
+
+    # A report recorded with rules_sha256 links the rules too when it has a commit, and still shows its SHA-256 otherwise.
+    linked = ApplicationController.render(partial: 'compliance/validator_provenance',
+                                          locals: { result: { 'rules_sha256' => 'ab' * 32, 'validator_commit' => commit } })
+    assert_includes linked, '>rules.yaml</a>'
+    sha_only = ApplicationController.render(partial: 'compliance/validator_provenance',
+                                            locals: { result: { 'rules_sha256' => 'ab' * 32 } })
+    assert_includes sha_only, 'rules.yaml sha256 abababababab'
 
     old = ApplicationController.render(partial: 'compliance/validator_provenance', locals: { result: { 'valid' => true } })
     assert_empty old.strip

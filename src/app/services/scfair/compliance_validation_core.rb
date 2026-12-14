@@ -183,7 +183,7 @@ module Scfair
         schema_id: schema[:id],
         schema_version: schema[:schema_version],
         source_url: schema[:source_url],
-        # rules_file, rules_sha256 and validator_commit (asap_web git commit, nil when unknown).
+        # rules_file and validator_commit (asap_web git commit, nil when unknown).
         **ValidatorProvenance.call(Rules.current_bundle.rules_path),
         validated_at: Time.current.iso8601,
         # Validators above used the full values; the report keeps a display-sized copy.

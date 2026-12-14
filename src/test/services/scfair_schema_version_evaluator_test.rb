@@ -3,7 +3,7 @@
 require_relative 'test_base_without_fixtures'
 
 # schema.md schema_version: "This MUST be a valid schema version e.g. the current one": any published
-# scFAIR version passes, anything else is an error.
+# scFAIR version passes, anything else is a warning.
 class ScfairSchemaVersionEvaluatorTest < TestBaseWithoutFixtures
   EXPECTED = '7.1.0+scfair1.0'
 
@@ -38,18 +38,18 @@ class ScfairSchemaVersionEvaluatorTest < TestBaseWithoutFixtures
     assert_match(/is a published scFAIR schema version \(current: 7\.1\.0\+scfair1\.0\)/, result[:valid_checks].first[:message])
   end
 
-  test 'fails when file version is the CELLxGENE numeric schema version' do
+  test 'warns when file version is the CELLxGENE numeric schema version' do
     result = Scfair::SchemaVersionEvaluator.call(
       file_version: '7.1.0',
       expected_identifier: EXPECTED,
       format: 'h5ad'
     )
 
-    assert_empty result[:warnings]
-    assert_equal 1, result[:errors].size
-    assert_equal 'uns/schema_version', result[:errors].first[:field]
-    assert_equal 'failed', result[:valid_checks].first[:status]
-    assert_match(/schema_version "7\.1\.0" is not a published scFAIR schema version/, result[:errors].first[:message])
+    assert_empty result[:errors]
+    assert_equal 1, result[:warnings].size
+    assert_equal 'uns/schema_version', result[:warnings].first[:field]
+    assert_equal 'warning', result[:valid_checks].first[:status]
+    assert_match(/schema_version "7\.1\.0" is not a published scFAIR schema version/, result[:warnings].first[:message])
   end
 
   test 'passes the earlier published version 7.1.0_scfair (required by schema.md Feb-Jun 2026)' do
@@ -63,27 +63,29 @@ class ScfairSchemaVersionEvaluatorTest < TestBaseWithoutFixtures
     assert_equal 'passed', result[:valid_checks].first[:status]
   end
 
-  test 'fails on an unpublished scFAIR-like version' do
+  test 'warns on an unpublished scFAIR-like version' do
     result = Scfair::SchemaVersionEvaluator.call(
       file_version: '7.1.0+scfair2.0',
       expected_identifier: EXPECTED,
       format: 'loom'
     )
 
-    assert_equal 1, result[:errors].size
-    assert_equal '/attrs/schema_version', result[:errors].first[:field]
-    assert_match(/schema_version "7\.1\.0\+scfair2\.0" is not a published scFAIR schema version/, result[:errors].first[:message])
+    assert_empty result[:errors]
+    assert_equal 1, result[:warnings].size
+    assert_equal '/attrs/schema_version', result[:warnings].first[:field]
+    assert_match(/schema_version "7\.1\.0\+scfair2\.0" is not a published scFAIR schema version/, result[:warnings].first[:message])
   end
 
-  test 'fails when major version is lower' do
+  test 'warns when major version is lower' do
     result = Scfair::SchemaVersionEvaluator.call(
       file_version: '5.2.0',
       expected_identifier: EXPECTED,
       format: 'h5ad'
     )
 
-    assert_equal 1, result[:errors].size
-    assert_equal 'failed', result[:valid_checks].first[:status]
+    assert_empty result[:errors]
+    assert_equal 1, result[:warnings].size
+    assert_equal 'warning', result[:valid_checks].first[:status]
   end
 
   test 'returns nothing when schema_version is missing' do

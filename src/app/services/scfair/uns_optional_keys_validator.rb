@@ -200,12 +200,17 @@ module Scfair
       field = "#{@prefix}.#{key}"
       return skip(field, "#{key} not present") unless uns_key?(key)
 
-      # schema.md: "This MUST be the DOI URL of the publication associated with the dataset".
+      # schema.md: "This MUST be the DOI URL of the publication associated with the dataset". A value that
+      # contains a URL (e.g. the citation text CELLxGENE generates, "Publication: <DOI URL> Dataset Version:
+      # <URL> ...") is only a warning: it points to the publication, just not in the required form.
       value = uns_values(key).first.to_s
+      message = "#{key} MUST be the DOI URL of the publication, such as https://doi.org/10.xxxx/xxxxx (found #{value.inspect})"
       if value.match?(@rules[:citation_pattern])
         pass(field, "#{key} is a DOI URL")
+      elsif value.match?(@rules[:citation_url_pattern])
+        warn_check(field, message)
       else
-        fail_check(field, "#{key} MUST be the DOI URL of the publication, such as https://doi.org/10.xxxx/xxxxx (found #{value.inspect})")
+        fail_check(field, message)
       end
     end
 
@@ -246,6 +251,11 @@ module Scfair
 
     def skip(field, message)
       @valid_checks << { field: field, status: 'skipped', message: message }
+    end
+
+    def warn_check(field, message)
+      @warnings << { field: field, message: message }
+      @valid_checks << { field: field, status: 'warning', message: message }
     end
 
     def fail_check(field, message)

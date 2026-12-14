@@ -3,7 +3,8 @@
 module Scfair
   # uns/attrs schema_reference. schema.md: "This MUST be a valid schema URL e.g. the current one": any
   # published scFAIR schema URL passes (rules.yaml schema.published_references); an unknown or malformed
-  # value is an error.
+  # value (e.g. the CELLxGENE schema URL) is a warning, not an error, like schema_version: the URL alone
+  # does not make the content non-compliant, the other checks judge that.
   class SchemaReferenceEvaluator
     def self.call(file_reference:, reference_url:, format:, accepted_urls: nil)
       new(file_reference: file_reference, reference_url: reference_url, format: format, accepted_urls: accepted_urls).call
@@ -38,9 +39,9 @@ module Scfair
       message = "schema_reference #{@file_reference.inspect} is not a published scFAIR schema URL " \
                 "(current: #{@reference_url.inspect})"
       {
-        errors: [{ field: @field, message: message }],
-        warnings: [],
-        valid_checks: [{ field: @field, status: 'failed', message: message }]
+        errors: [],
+        warnings: [{ field: @field, message: message }],
+        valid_checks: [{ field: @field, status: 'warning', message: message }]
       }
     end
 

@@ -83,11 +83,14 @@ class ScfairUnsOptionalKeysValidatorTest < TestBaseWithoutFixtures
     %w[X_approximate_distribution citation].each { |name| assert_equal 'passed', check(ok, name)[:status], name }
   end
 
-  # schema.md citation: "This MUST be the DOI URL of the publication".
-  test 'citation must be the DOI URL itself, not text containing one' do
+  # schema.md citation: "This MUST be the DOI URL of the publication"; a value containing a URL is only a warning.
+  test 'citation must be the DOI URL itself; text containing a URL is a warning' do
     cellxgene = validate({ 'citation' => { values: ['Publication: https://doi.org/10.1002/path.70067 Dataset Version: https://example.org/x.h5ad'] } })
-    assert_equal 'failed', check(cellxgene, 'citation')[:status]
-    assert_match(/MUST be the DOI URL of the publication/, cellxgene[:errors].first[:message])
+    assert_equal 'warning', check(cellxgene, 'citation')[:status]
+    assert_empty cellxgene[:errors]
+    assert_match(/MUST be the DOI URL of the publication/, cellxgene[:warnings].first[:message])
+
+    assert_equal 'warning', check(validate({ 'citation' => { values: ['see https://example.org/paper'] } }), 'citation')[:status]
 
     assert_equal 'failed', check(validate({ 'citation' => { values: ['10.1038/s41586-020-2157-4'] } }), 'citation')[:status]
     assert_equal 'passed', check(validate({ 'citation' => { values: ['http://dx.doi.org/10.1002/path.70067'] } }), 'citation')[:status]

@@ -170,6 +170,11 @@ class IsolatedComplianceUrlDownloadJob < ApplicationJob
       end
     end
 
+    # A file cut short would otherwise be checked as it is and reported as an unsupported format.
+    if total && downloaded != total
+      raise ArgumentError, "The download was incomplete: received #{downloaded} of #{total} bytes. Please try again."
+    end
+
     report_download_progress(task_id, downloaded, total, message: message)
     path
   end

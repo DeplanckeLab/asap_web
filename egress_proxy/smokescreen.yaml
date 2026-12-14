@@ -1,0 +1,10 @@
+# Smokescreen settings that have no command-line flag (entrypoint.sh passes the others, which override this file).
+#
+# Smokescreen's HTTP server bounds every request by read_timeout / write_timeout, counted from the start of the
+# request, not from the last byte: 300 s by default. A plain-http:// download proxied by Smokescreen (not a CONNECT
+# tunnel) was therefore cut after 5 minutes, e.g. a 1.9 GB H5AD at 52 %. These deadlines now cover the largest
+# downloads ASAP accepts, and idle_timeout still closes a connection with no byte in or out for 5 minutes.
+# A zero value would keep the 300 s default: use durations.
+read_timeout: 24h
+write_timeout: 24h
+idle_timeout: 5m

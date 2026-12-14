@@ -153,4 +153,34 @@ class OutboundHttpTest < ActiveSupport::TestCase
     assert_equal 'Could not connect to the remote server',
                  UrlDownloadService.curl_error_message(7, 'curl: (7) Failed to connect to 93.184.216.35 port 443')
   end
+  test 'a body cut short of its Content-Length raises instead of ending as if whole' do
+    server = TCPServer.new('127.0.0.1', 0)
+    port = server.addr[1]
+    thread = Thread.new do
+      client = server.accept
+      client.readpartial(4096)
+      client.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort")
+      client.close
+    end
+    target = OutboundUrlGuard::Target.new(uri: URI("http://127.0.0.1:#{port}/f"), host: '127.0.0.1', port: port,
+                                          address: '127.0.0.1')
+    received = +''
+    assert_raises(EOFError) do
+      OutboundHttp.send(:transport, target, {}) { |res| res.read_body { |chunk| received << chunk } }
+    end
+    assert_equal 'short', received
+  ensure
+    thread&.join(5)
+    server&.close
+  end
+
+  test 'an interrupted download gets its own message' do
+    transport = ->(_target, _headers, &blk) { blk.call(response(Net::HTTPOK, '200', 'Content-Length' => '100')) }
+    error = with_public_dns do
+      assert_raises(OutboundHttp::Error) do
+        OutboundHttp.get('https://files.example.org/f', transport: transport) { |*| raise EOFError, 'end of file reached' }
+      end
+    end
+    assert_equal 'The download was interrupted: the connection closed before the end of the file', error.message
+  end
 end

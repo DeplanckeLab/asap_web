@@ -45,10 +45,10 @@ class ScfairSchemaReferenceEvaluatorTest < TestBaseWithoutFixtures
     end
     # Another tag is not a published reference of this release.
     other = 'https://github.com/scFAIR/scFAIR_schema/blob/7.1.0+scfair2.0/schema/7.1.0/schema.md'
-    refute_empty Scfair::SchemaReferenceEvaluator.call(file_reference: other, reference_url: REFERENCE_URL, format: 'h5ad')[:errors]
+    refute_empty Scfair::SchemaReferenceEvaluator.call(file_reference: other, reference_url: REFERENCE_URL, format: 'h5ad')[:warnings]
   end
 
-  test 'fails when schema_reference is not a published schema URL' do
+  test 'warns when schema_reference is not a published schema URL' do
     wrong_url = 'https://github.com/scFAIR/scFAIR_schema/edit/main/schema/7.1.0/schema.md'
     result = Scfair::SchemaReferenceEvaluator.call(
       file_reference: wrong_url,
@@ -56,16 +56,25 @@ class ScfairSchemaReferenceEvaluatorTest < TestBaseWithoutFixtures
       format: 'h5ad'
     )
 
-    assert_empty result[:warnings]
-    assert_equal 1, result[:errors].size
-    assert_equal 'failed', result[:valid_checks].first[:status]
-    assert_match(/is not a published scFAIR schema URL/, result[:errors].first[:message])
+    assert_empty result[:errors]
+    assert_equal 1, result[:warnings].size
+    assert_equal 'warning', result[:valid_checks].first[:status]
+    assert_match(/is not a published scFAIR schema URL/, result[:warnings].first[:message])
   end
 
-  test 'fails on a malformed value' do
+  test 'warns on the CELLxGENE schema URL' do
+    cellxgene = 'https://github.com/chanzuckerberg/single-cell-curation/blob/main/schema/7.1.0/schema.md'
+    result = Scfair::SchemaReferenceEvaluator.call(file_reference: cellxgene, reference_url: REFERENCE_URL, format: 'h5ad')
+
+    assert_empty result[:errors]
+    assert_equal 'warning', result[:valid_checks].first[:status]
+  end
+
+  test 'warns on a malformed value' do
     result = Scfair::SchemaReferenceEvaluator.call(file_reference: 'scFAIR 7.1.0', reference_url: REFERENCE_URL, format: 'h5ad')
 
-    assert_equal 1, result[:errors].size
+    assert_empty result[:errors]
+    assert_equal 1, result[:warnings].size
   end
 
   test 'uses loom field path for loom format' do

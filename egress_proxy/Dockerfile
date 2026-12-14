@@ -11,6 +11,7 @@ FROM alpine:3.22
 RUN apk add --no-cache ca-certificates && adduser -D -H -s /sbin/nologin smokescreen
 COPY --from=build /out/smokescreen /usr/local/bin/smokescreen
 COPY entrypoint.sh /usr/local/bin/egress-proxy-entrypoint
+COPY smokescreen.yaml /etc/smokescreen/smokescreen.yaml
 USER smokescreen
 EXPOSE 4750
 ENTRYPOINT ["/usr/local/bin/egress-proxy-entrypoint"]

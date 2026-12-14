@@ -147,4 +147,18 @@ class IsolatedComplianceUrlDownloadJobTest < TestBaseWithoutFixtures
     assert_equal false, check.passed
     assert_nil Fu.find_by(id: fu_id), 'Expected remote-download Fu to be deleted after inline validation'
   end
+  test 'download_remote_file! refuses a file shorter than its Content-Length' do
+    response = Net::HTTPOK.new('1.1', '200', 'OK')
+    response['Content-Length'] = '10'
+    response.define_singleton_method(:read_body) { |&blk| blk.call('1234') }
+    dest = File.join(@tmp_root, 'short.download')
+    job = IsolatedComplianceUrlDownloadJob.new
+    job.define_singleton_method(:report_download_progress) { |*_args, **_opts| true }
+
+    get = ->(_url, **_opts, &blk) { blk.call(response, nil, 'http://example.org/f.h5ad') }
+    error = OutboundHttp.stub(:get, get) do
+      assert_raises(ArgumentError) { job.send(:download_remote_file!, SecureRandom.uuid, 'http://example.org/f.h5ad', dest_path: dest) }
+    end
+    assert_equal 'The download was incomplete: received 4 of 10 bytes. Please try again.', error.message
+  end
 end

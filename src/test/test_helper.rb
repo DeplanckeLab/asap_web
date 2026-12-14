@@ -83,6 +83,9 @@ module ActiveSupport
         next unless record&.persisted?
 
         record.destroy!
+        # Run#destroy copies a success/failed run into del_runs, and that row references the step, std_method and
+        # docker_build the test may have registered too: drop the copy so they can be destroyed after it.
+        DelRun.where(run_id: record.id).delete_all if record.is_a?(Run)
       rescue ActiveRecord::InvalidForeignKey, ActiveRecord::DeleteRestrictionError
         record.delete
       end

@@ -4,6 +4,24 @@ require 'test_helper'
 require 'shellwords'
 
 class ProjectS3ArchiveTest < ActiveSupport::TestCase
+  # archive! exempts the guided-tour demo project. In a test database Project.guided_tour_demo_project falls back
+  # to the first project of the table, which can be the test's own: no project is the demo here.
+  setup do
+    ProjectS3Archive.singleton_class.class_eval do
+      alias_method :__orig_guided_tour_demo_project_id_for_test, :guided_tour_demo_project_id
+      define_method(:guided_tour_demo_project_id) { nil }
+      private :guided_tour_demo_project_id
+    end
+  end
+
+  teardown do
+    ProjectS3Archive.singleton_class.class_eval do
+      alias_method :guided_tour_demo_project_id, :__orig_guided_tour_demo_project_id_for_test
+      private :guided_tour_demo_project_id
+      remove_method :__orig_guided_tour_demo_project_id_for_test
+    end
+  end
+
   test 'broadcast_archive_status publishes to the project ActionCable stream' do
     user = register_for_test_cleanup(
       User.create!(email: "s3bcast_#{SecureRandom.hex(4)}@example.com", password: 'password1234')

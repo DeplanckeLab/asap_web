@@ -361,9 +361,9 @@ namespace :compliance do
     compliance_annots = project.annots.where("version_nber > 1 AND latest_version = true")
 
     puts ""
-    puts "  Versioned annots (.vX): #{versioned_annots.count}"
+    puts "  Versioned annots (.vX): #{versioned_annots.count(:all)}"
     versioned_annots.each { |a| puts "    ##{a.id} #{a.name} (v#{a.version_nber})" }
-    puts "  Compliance-created annots (v>1): #{compliance_annots.count}"
+    puts "  Compliance-created annots (v>1): #{compliance_annots.count(:all)}"
     compliance_annots.each { |a| puts "    ##{a.id} #{a.name} (v#{a.version_nber})" }
 
     # -- Step 3: Restore original Annots as canonical --
@@ -483,10 +483,10 @@ namespace :compliance do
     puts "Project ##{project.id} reset complete."
 
     # -- Summary verification --
-    vx_count = project.annots.where("name LIKE ?", "%.v%").count
-    high_v   = project.annots.where("version_nber > 1").count
+    vx_count = project.annots.where("name LIKE ?", "%.v%").count(:all)
+    high_v   = project.annots.where("version_nber > 1").count(:all)
     cm_count = ComplianceMapping.where(project_id: project.id).count
-    total_annots = project.annots.count
+    total_annots = project.annots.count(:all)
     puts "  Verification: total annots=#{total_annots}, .vX annots=#{vx_count}, v>1 annots=#{high_v}, mappings=#{cm_count}"
   end
 

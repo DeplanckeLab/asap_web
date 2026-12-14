@@ -64,8 +64,8 @@ class ConsensusAnnotationMetadataBackupServiceTest < TestBaseWithoutFixtures
             assert_equal result[:backup_path], @annot.name
             assert_equal false, @annot.latest_version
             assert_in_delta @original_created_at.to_f, @annot.created_at.to_f, 1.0
-            assert_equal 1, @project.annots.where(id: @original_id).count
-            assert_equal 0, @project.annots.where(name: @metadata_path).count
+            assert_equal 1, Annot.where(project_id: @project.id, id: @original_id).count
+            assert_equal 0, Annot.where(project_id: @project.id, name: @metadata_path).count
           end
         end
       end

@@ -55,7 +55,19 @@ module Scfair
     end
 
     def validate_container(errors, warnings, valid_checks)
+      validate_anndata_layout(errors, warnings, valid_checks) if container['type'].to_s == 'h5ad'
       validate_zarr_store(errors, warnings, valid_checks) if container['type'].to_s == 'zarr'
+    end
+
+    # schema.md "AnnData": HDF5-backed AnnData "as written by AnnData version 0.8.0 or greater". A file written
+    # by an older anndata (extract container.legacy_anndata_layout) is read and checked all the same: a warning.
+    # A file in the current layout gets no entry (an .h5ad has no file format entries otherwise).
+    def validate_anndata_layout(errors, warnings, valid_checks)
+      layout = container['legacy_anndata_layout'].to_s.strip
+      return if layout.empty?
+
+      record_file_format(errors, warnings, valid_checks, 'file_format.anndata_version', 'warning',
+                         'anndata_legacy_layout', layout: layout)
     end
 
     # schema_spatial.md "File formats": an AnnData-Zarr store is written by AnnData (root encoding-type

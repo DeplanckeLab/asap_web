@@ -13,6 +13,8 @@ module CompliancePipeline
     :facet_metadata,
     # { rules_file:, validator_commit: } (Scfair::ValidatorProvenance).
     :provenance,
+    # The anndata version the file's on-disk layout shows (">=0.8", "0.7", "<0.7"), nil when not shown.
+    :anndata_version,
     keyword_init: true
   )
 
@@ -157,7 +159,8 @@ module CompliancePipeline
       format: hash[:format] || 'loom',
       schema_id: hash[:schema_id] || DEFAULT_SCHEMA_ID,
       facet_metadata: facet_metadata,
-      provenance: hash.slice(:rules_file, :validator_commit)
+      provenance: hash.slice(:rules_file, :validator_commit),
+      anndata_version: hash[:anndata_version]
     )
   end
 

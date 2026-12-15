@@ -11,7 +11,7 @@ require 'fileutils'
 class ScfairMinimalExtractService
   class ExtractionError < StandardError; end
   # The extractor refused the file before reading it (scfair_loom_h5ad_extract_parser.py check_input_file: HDF5
-  # links or storage outside the file, Zarr codecs outside the allow-list, anndata < 0.8 layout).
+  # links or storage outside the file, Zarr codecs outside the allow-list; a file written by anndata < 0.8 is read).
   class RefusedFileError < ExtractionError; end
   # The extractor ran out of time or memory (Scfair::AsapRunScripts limits).
   class LimitExceededError < ExtractionError; end

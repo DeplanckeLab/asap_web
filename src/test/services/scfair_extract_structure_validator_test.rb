@@ -269,4 +269,25 @@ class ScfairExtractStructureValidatorTest < ActiveSupport::TestCase
     assert_equal 'obs/donor_id has 5 values for 6 observations: an obs column MUST have one value per observation (the column was not read)',
                  column[:message]
   end
+
+  # schema.md "AnnData": written by AnnData 0.8.0 or greater; an older layout is read and checked, with a warning.
+  test 'a file written by anndata < 0.8 gets a warning, not an error' do
+    base = { 'file_inventory' => { 'structure' => { 'groups_present' => %w[obs var X] }, 'matrix' => { 'n_obs' => 1, 'n_vars' => 1 } } }
+    layout = 'obs keeps its categories in obs/__categories, the layout of anndata 0.7'
+    legacy = Scfair::ExtractStructureValidator.new(
+      extract: base.merge('container' => { 'type' => 'h5ad', 'legacy_anndata_layout' => layout }), format: 'h5ad'
+    ).call
+
+    assert(legacy[:errors].none? { |entry| entry[:field] == 'file_format.anndata_version' })
+    warning = legacy[:warnings].find { |entry| entry[:field] == 'file_format.anndata_version' }
+    assert_match(/written by anndata < 0\.8 \(#{Regexp.escape(layout)}\)/, warning[:message])
+    assert_match(/rewrite it with anndata >= 0\.8/, warning[:message])
+    assert_match(/not part of the AnnData on-disk specification/, warning[:message])
+    assert_equal 'warning', legacy[:valid_checks].find { |entry| entry[:field] == 'file_format.anndata_version' }[:status]
+
+    current = Scfair::ExtractStructureValidator.new(extract: base.merge('container' => { 'type' => 'h5ad' }), format: 'h5ad').call
+    assert(current[:valid_checks].none? { |entry| entry[:field] == 'file_format.anndata_version' })
+    zarr = Scfair::ExtractStructureValidator.new(extract: base.merge('container' => { 'type' => 'zarr' }), format: 'h5ad').call
+    assert(zarr[:valid_checks].none? { |entry| entry[:field] == 'file_format.anndata_version' })
+  end
 end

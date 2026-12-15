@@ -72,6 +72,7 @@ class CompliancePipelineTest < TestBaseWithoutFixtures
       field_values: { '/attrs/title' => ['x'] },
       check_groups: [{ id: 'uns.required_presence', label: 'Presence', items: [] }],
       format: 'loom',
+      anndata_version: '0.7',
       facet_metadata: { 'n_obs' => 2, 'facets' => { 'donor_id' => [{ 'id' => nil, 'label' => 'd1', 'n_cells' => 2 }] } }
     }
 
@@ -79,6 +80,7 @@ class CompliancePipelineTest < TestBaseWithoutFixtures
 
     assert result.valid?
     assert_equal 'loom', result.format
+    assert_equal '0.7', result.anndata_version
     assert_equal 1, result.check_groups.size
     assert_equal ['x'], result.field_values[:'/attrs/title']
     # Cell counts per metadata value keep their string keys for the output JSON.

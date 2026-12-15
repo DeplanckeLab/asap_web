@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import sys
@@ -2162,9 +2163,18 @@ def parse_anndata(f: Any, data_root: Any = None) -> dict[str, Any]:
 
 
 def parse_h5ad(file_path: Path) -> dict[str, Any]:
+    container: dict[str, Any] = {"type": "h5ad"}
     with h5py.File(file_path, "r") as f:
-        parsed = parse_anndata(f)
-    return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": {"type": "h5ad"}, **parsed}
+        legacy = legacy_anndata_layout(f)
+        container["anndata_version"] = anndata_version(f.attrs, legacy)
+        if not legacy:
+            parsed = parse_anndata(f)
+    if legacy:
+        # Written by anndata < 0.8: read through a view in the current layout; the check warns (h5ad.file_format).
+        container["legacy_anndata_layout"] = legacy
+        with legacy_anndata_view(file_path) as view, h5py.File(view, "r") as f:
+            parsed = parse_anndata(f)
+    return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": container, **parsed}
 
 
 # Multiome (schema_multiome.md): a MuData object in H5MU format, with exactly the modalities "rna" and "atac".
@@ -2257,7 +2267,9 @@ def parse_h5mu(file_path: Path) -> dict[str, Any]:
             inventory_obsm = parsed["file_inventory"]["obsm"]
             inventory_obsm["keys"] = [k for k in inventory_obsm["keys"] if k not in masks]
         parsed["file_inventory"]["structure"]["groups_present"] = top_level_groups(f, ["obs", "uns", "obsm", "mod"])
-        container = {"type": "h5mu", "root_encoding_type": decode_attr(f.attrs.get("encoding-type"))}
+        container = {"type": "h5mu", "root_encoding_type": decode_attr(f.attrs.get("encoding-type")),
+                     # MuData writes each modality with anndata: the version of mod['rna'].
+                     "anndata_version": anndata_version(rna.attrs, None) if is_group(rna) else None}
     return {"source_url": str(file_path.resolve()), "format": "h5ad", "container": container, **parsed,
             "multiome": multiome}
 
@@ -2353,6 +2365,7 @@ def parse_zarr(file_path: Path) -> dict[str, Any]:
         root_attrs = root.attrs
         encoding = decode_attr(root_attrs.get("encoding-type"))
         info["root_encoding_type"] = str(encoding) if encoding is not None else None
+        info["anndata_version"] = anndata_version(root_attrs, None)
         info["spatialdata"] = "spatialdata_attrs" in root_attrs or (
             encoding != "anndata" and any(name in root for name in SPATIALDATA_ELEMENT_GROUPS)
         )
@@ -2488,8 +2501,10 @@ def parse_loom(file_path: Path) -> dict[str, Any]:
 #   unpickle (pickle) or are not needed for AnnData. Every .zarray, .zmetadata and zarr.json of the store is read
 #   first (no zarr needed) and a codec outside ZARR_ALLOWED_CODECS refuses the file. A directory store must not
 #   contain symbolic links.
-# - .h5ad written by anndata < 0.8 (compound obs/var, or categories in obs/__categories): the readers below would
-#   misread its categorical columns, so it is refused with the way to rewrite it.
+# - .h5ad written by anndata < 0.8 (compound obs/var, or categories in obs/__categories) is not refused: the readers
+#   below would misread its categorical columns, so it is read through legacy_anndata_view (obs, var and raw.var
+#   rewritten by the anndata package, the rest linked to the file), and the extract records the layout
+#   (container.legacy_anndata_layout) for the warning of the h5ad.file_format check.
 # scfair_fragments_check.py applies the same guard to the dataset it reads.
 
 
@@ -2576,13 +2591,6 @@ def check_hdf5_input(file_path: Path) -> None:
                 f"the file reads data outside itself: {shown}{more}. The check reads only self-contained files: "
                 "write the file again without external links, external storage or virtual datasets"
             )
-        if file_path.suffix.lower() == ".h5ad":
-            legacy = legacy_anndata_layout(f)
-            if legacy:
-                raise RefusedFileError(
-                    f"{legacy}. Rewrite it with anndata >= 0.8 (adata = anndata.read_h5ad(path); "
-                    "adata.write_h5ad(new_path)) and check the new file"
-                )
 
 
 def legacy_anndata_layout(f: h5py.File) -> str | None:
@@ -2596,6 +2604,129 @@ def legacy_anndata_layout(f: h5py.File) -> str | None:
         if isinstance(node, h5py.Group) and "__categories" in node:
             return f"{name} keeps its categories in {name}/__categories, the layout of anndata 0.7"
     return None
+
+
+# container.anndata_version: the anndata version the on-disk layout shows. anndata >= 0.8 writes the AnnData
+# specification v0.1.0, with the attribute encoding-type "anndata" on the root group (on each modality in a .h5mu);
+# 0.7 kept categories in obs/__categories, < 0.7 wrote obs/var as compound datasets. None: the layout does not
+# show it (no root encoding-type and no older layout, e.g. a 0.7 file without categorical columns, or another writer).
+ANNDATA_VERSION_CURRENT = ">=0.8"
+
+
+def anndata_version(root_attrs: Any, legacy: str | None) -> str | None:
+    if legacy:
+        return "<0.7" if "anndata < 0.7" in legacy else "0.7"
+    return ANNDATA_VERSION_CURRENT if decode_attr(root_attrs.get("encoding-type")) == "anndata" else None
+
+
+# anndata < 0.7 kept raw at the top level ("raw.X", "raw.var", "raw.varm", "raw.cat"): the view has a raw group.
+LEGACY_RAW_KEYS = ("raw.X", "raw.var", "raw.varm", "raw.cat")
+# Groups whose members are matrices: an anndata < 0.7 sparse member (h5sparse_format) is wrapped one by one.
+MATRIX_CONTAINERS = ("layers", "obsm", "varm", "obsp", "varp")
+
+
+def link_legacy_node(out: h5py.Group, name: str, node: Any, source: str, path: str) -> None:
+    """out[name] reads source:path. A sparse matrix in the anndata < 0.7 encoding (attributes h5sparse_format and
+    h5sparse_shape) becomes a csr_matrix / csc_matrix group whose data, indices and indptr link to the file; a group
+    of matrices holding one is rebuilt member by member; anything else is one external link."""
+    if isinstance(node, h5py.Group) and "h5sparse_format" in node.attrs:
+        group = out.create_group(name)
+        group.attrs["encoding-type"] = f"{decode_attr(node.attrs['h5sparse_format'])}_matrix"
+        group.attrs["encoding-version"] = "0.1.0"
+        group.attrs["shape"] = np.asarray(node.attrs.get("h5sparse_shape", node.attrs.get("shape")))
+        for key in node.keys():
+            group[key] = h5py.ExternalLink(source, f"{path}/{key}")
+        return
+    if isinstance(node, h5py.Group) and name.rsplit("/", 1)[-1] in MATRIX_CONTAINERS and \
+            any(isinstance(child, h5py.Group) and "h5sparse_format" in child.attrs for child in node.values()):
+        group = out.create_group(name)
+        for key, value in node.attrs.items():
+            group.attrs[key] = value
+        for key, child in node.items():
+            link_legacy_node(group, key, child, source, f"{path}/{key}")
+        return
+    out[name] = h5py.ExternalLink(source, path)
+
+
+def plain_strings(frame: Any) -> Any:
+    """The dataframe with its string index and string columns as object arrays: pandas reads them as its string
+    dtype, which anndata writes only with allow_write_nullable_strings, in an encoding the readers here do not read."""
+    import pandas as pd  # noqa: PLC0415
+
+    if not isinstance(frame, pd.DataFrame):
+        return frame
+    frame = frame.copy()
+    if pd.api.types.is_string_dtype(frame.index.dtype):
+        frame.index = pd.Index(frame.index.astype(object), name=frame.index.name)
+    for column in frame.columns:
+        series = frame[column]
+        if isinstance(series.dtype, pd.CategoricalDtype):
+            if pd.api.types.is_string_dtype(series.cat.categories.dtype):
+                frame[column] = series.cat.set_categories(series.cat.categories.astype(object))
+        elif pd.api.types.is_string_dtype(series.dtype) and series.dtype != object:
+            frame[column] = series.astype(object)
+    return frame
+
+
+@contextlib.contextmanager
+def legacy_anndata_view(file_path: Path) -> Any:
+    """A temporary .h5ad that reads as the file written by anndata >= 0.8: obs, var and raw.var read by the anndata
+    package (which still reads the anndata 0.7 and < 0.7 layouts) and written again; anndata < 0.7 also gets uns
+    (without the <column>_categories entries), obsm and varm written again. Every other element is an external
+    link to the file, so no matrix is copied. The input guard has run on the file itself."""
+    import tempfile  # noqa: PLC0415
+
+    import anndata  # noqa: PLC0415
+
+    write_elem = anndata.io.write_elem if hasattr(anndata, "io") and hasattr(anndata.io, "write_elem") \
+        else anndata.experimental.write_elem
+    read_elem = anndata.io.read_elem if hasattr(anndata, "io") and hasattr(anndata.io, "read_elem") \
+        else anndata.experimental.read_elem
+    source = str(file_path.resolve())
+    with tempfile.TemporaryDirectory(prefix="scfair_legacy_") as tmp:
+        view = Path(tmp) / "legacy_view.h5ad"
+        with h5py.File(source, "r") as f, h5py.File(view, "w") as out:
+            compound = isinstance(f.get("obs"), h5py.Dataset)
+            written: dict[str, Any] = {}
+            if compound:
+                # The < 0.7 layout is only read whole: X stays on disk (backed), the dataframes and uns are read.
+                adata = anndata.read_h5ad(source, backed="r")
+                written = {"obs": adata.obs, "var": adata.var, "uns": dict(adata.uns)}
+                for key in ("obsm", "varm"):
+                    if isinstance(f.get(key), h5py.Dataset):
+                        written[key] = dict(getattr(adata, key))
+                raw_var = adata.raw.var if adata.raw is not None else None
+                adata.file.close()
+            else:
+                written = {name: read_elem(f[name]) for name in ("obs", "var") if name in f}
+                raw_var = read_elem(f["raw/var"]) if isinstance(f.get("raw"), h5py.Group) and "var" in f["raw"] else None
+            for key, value in f.attrs.items():
+                out.attrs[key] = value
+            if "encoding-type" not in out.attrs:
+                out.attrs["encoding-type"] = "anndata"
+                out.attrs["encoding-version"] = "0.1.0"
+            for key, node in f.items():
+                if key in written or key in LEGACY_RAW_KEYS or key == "raw":
+                    continue
+                link_legacy_node(out, key, node, source, f"/{key}")
+            for key, value in written.items():
+                write_elem(out, key, plain_strings(value))
+            raw_x = f.get("raw/X") if isinstance(f.get("raw"), h5py.Group) else f.get("raw.X")
+            if raw_x is not None:
+                raw = out.create_group("raw")
+                if isinstance(f.get("raw"), h5py.Group):
+                    for key, value in f["raw"].attrs.items():
+                        raw.attrs[key] = value
+                    members = {key: f"/raw/{key}" for key in f["raw"].keys() if key != "var"}
+                else:
+                    raw.attrs["encoding-type"] = "raw"
+                    raw.attrs["encoding-version"] = "0.1.0"
+                    members = {key.split(".", 1)[1]: f"/{key}" for key in ("raw.X", "raw.varm") if key in f}
+                for key, path in members.items():
+                    link_legacy_node(raw, key, f[path], source, path)
+                if raw_var is not None:
+                    write_elem(raw, "var", plain_strings(raw_var))
+        yield view
 
 
 def zarr_codec_names(meta: Any) -> list[str]:
@@ -2751,7 +2882,7 @@ def parse_file(file_path: Path) -> dict[str, Any]:
 
 
 def run_input_guard_self_tests(tmp: Path, assert_true: Any) -> None:
-    """check_input_file: HDF5 links and storage that read other files, Zarr codecs, pre-0.8 AnnData layouts."""
+    """check_input_file: HDF5 links and storage that read other files, Zarr codecs; pre-0.8 AnnData layouts read."""
     import contextlib  # noqa: PLC0415
     import io  # noqa: PLC0415
     import zipfile  # noqa: PLC0415
@@ -2821,18 +2952,63 @@ def run_input_guard_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(refusal(anndata_file("guard_soft.h5ad", harmless_links)) is None,
                 "guard: soft links inside the file and hard-link loops are accepted")
 
+    # Files written by anndata < 0.8 are read (legacy_anndata_view), not refused, and the extract names the layout.
+    string = h5py.string_dtype()
     legacy = tmp / "guard_legacy_07.h5ad"
     with h5py.File(legacy, "w") as h:
-        cats = h.create_group("obs").create_group("__categories")
-        h5_strings(cats, "donor_id", ["d1"])
-    message = refusal(legacy)
-    assert_true(message is not None and "anndata 0.7" in message and "anndata >= 0.8" in message,
-                f"guard: anndata 0.7 layout refused (got {message!r})")
+        for name, index, column, codes, categories in (
+                ("obs", ["c0", "c1", "c2"], "donor_id", [0, 1, 1], ["d1", "d2"]),
+                ("var", ["ENSG00000000001", "ENSG00000000002"], "feature_biotype", [0, 0], ["gene"])):
+            frame = h.create_group(name)
+            frame.attrs.update({"encoding-type": "dataframe", "encoding-version": "0.1.0", "_index": "_index",
+                                "column-order": np.array([column], dtype=object)})
+            frame.create_dataset("_index", data=np.array(index, dtype=object), dtype=string)
+            cats = frame.create_group("__categories").create_dataset(
+                column, data=np.array(categories, dtype=object), dtype=string)
+            frame.create_dataset(column, data=np.array(codes, dtype="i1")).attrs["categories"] = cats.ref
+        h.create_dataset("X", data=np.array([[1, 0], [0, 2], [3, 0]], dtype="f4"))
+    assert_true(refusal(legacy) is None, "guard: the anndata 0.7 layout is not refused")
+    extract = parse_file(legacy)
+    assert_true("anndata 0.7" in str(extract["container"].get("legacy_anndata_layout")),
+                f"legacy: the extract names the anndata 0.7 layout (got {extract['container']!r})")
+    donors = extract.get("obs", {}).get("columns", {}).get("donor_id", {})
+    assert_true(donors.get("distinct_values") == ["d1", "d2"] and str(donors.get("dtype")).startswith("categorical"),
+                f"legacy: anndata 0.7 categories read as values, not codes (got {donors!r})")
+    biotypes = extract.get("var", {}).get("columns", {}).get("feature_biotype", {}).get("per_feature_values")
+    assert_true(biotypes == ["gene", "gene"], f"legacy: anndata 0.7 var categories read (got {biotypes!r})")
+
     compound = tmp / "guard_compound.h5ad"
     with h5py.File(compound, "w") as h:
-        h.create_dataset("obs", data=np.array([(b"c0", b"d1")], dtype=[("index", "S2"), ("donor_id", "S2")]))
-    message = refusal(compound)
-    assert_true(message is not None and "anndata < 0.7" in message, f"guard: compound obs refused (got {message!r})")
+        h.create_dataset("obs", data=np.array([("c0", 1), ("c1", 0)], dtype=[("index", string), ("donor_id", "i1")]))
+        h.create_dataset("var", data=np.array([("ENSG00000000001",)], dtype=[("index", string)]))
+        h.create_dataset("uns/donor_id_categories", data=np.array(["d1", "d2"], dtype=object), dtype=string)
+        sparse = h.create_group("X")  # anndata < 0.7 sparse encoding
+        sparse.attrs["h5sparse_format"] = "csr"
+        sparse.attrs["h5sparse_shape"] = np.array([2, 1])
+        sparse.create_dataset("data", data=np.array([4.0], dtype="f4"))
+        sparse.create_dataset("indices", data=np.array([0], dtype="i4"))
+        sparse.create_dataset("indptr", data=np.array([0, 1, 1], dtype="i4"))
+    assert_true(refusal(compound) is None, "guard: the anndata < 0.7 layout is not refused")
+    extract = parse_file(compound)
+    assert_true("anndata < 0.7" in str(extract["container"].get("legacy_anndata_layout")),
+                f"legacy: the extract names the anndata < 0.7 layout (got {extract['container']!r})")
+    donors = extract.get("obs", {}).get("columns", {}).get("donor_id", {}).get("distinct_values")
+    assert_true(sorted(donors or []) == ["d1", "d2"], f"legacy: categories taken from uns (got {donors!r})")
+    assert_true(extract.get("matrices", {}).get("X", {}).get("encoding") == "csr_matrix",
+                f"legacy: the h5sparse X is read as a csr_matrix (got {extract.get('matrices', {}).get('X')!r})")
+    assert_true("donor_id_categories" not in (extract.get("file_inventory", {}).get("uns", {}).get("top_level_keys") or []),
+                "legacy: uns loses the anndata < 0.7 <column>_categories entries")
+    assert_true(extract["container"].get("anndata_version") == "<0.7",
+                f"legacy: anndata_version <0.7 (got {extract['container']!r})")
+    assert_true(parse_file(legacy)["container"].get("anndata_version") == "0.7", "legacy: anndata_version 0.7")
+    current = parse_file(anndata_file("guard_current.h5ad"))
+    assert_true("legacy_anndata_layout" not in current["container"],
+                "legacy: a file in the current layout has no legacy_anndata_layout")
+    assert_true(current["container"].get("anndata_version") == ">=0.8",
+                f"legacy: anndata_version >=0.8 with the root encoding-type (got {current['container']!r})")
+    unmarked = parse_file(anndata_file("guard_unmarked.h5ad", lambda h: h.attrs.__delitem__("encoding-type")))["container"]
+    assert_true("anndata_version" in unmarked and unmarked["anndata_version"] is None,
+                f"legacy: anndata_version null without a root encoding-type (got {unmarked!r})")
     assert_true(refusal(tmp / "guard_compound.loom") is None, "guard: a missing file is left to the reader")
 
     # main_safe: the refusal reaches stderr as one marked line, without the server path.
@@ -2993,7 +3169,7 @@ def run_zarr_self_tests(tmp: Path, assert_true: Any) -> None:
     assert_true(from_zarr["format"] == "h5ad", "AnnData-Zarr validated with AnnData paths")
     assert_true(
         from_zarr["container"] == {"type": "zarr", "packaging": "directory", "zarr_format": 2, "consolidated": False,
-                                   "root_encoding_type": "anndata", "spatialdata": False},
+                                   "root_encoding_type": "anndata", "anndata_version": ">=0.8", "spatialdata": False},
         "Zarr directory layout recorded",
     )
     zarr.consolidate_metadata(str(zarr_path))
@@ -3071,7 +3247,8 @@ def run_h5mu_self_tests(tmp: Path, assert_true: Any) -> None:
         h.create_dataset("obsm/X_wnn_umap", data=np.zeros((3, 2), dtype=np.float32))
     ex = parse_file(path)
     multiome = ex["multiome"]
-    assert_true(ex["format"] == "h5ad" and ex["container"] == {"type": "h5mu", "root_encoding_type": "MuData"}, "h5mu container")
+    assert_true(ex["format"] == "h5ad" and ex["container"] == {"type": "h5mu", "root_encoding_type": "MuData",
+                                                         "anndata_version": ">=0.8"}, "h5mu container")
     assert_true(multiome["modalities"] == ["atac", "rna"] and multiome["n_obs"] == 3, "h5mu modalities")
     assert_true(multiome["modality"]["rna"]["obs_index_matches"] and not multiome["modality"]["atac"]["obs_index_matches"],
                 "modality obs index compared with the global one")

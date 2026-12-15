@@ -2773,7 +2773,9 @@ checks:
     - '.zarr.zip: an uncompressed ZIP archive (ZIP_STORED) whose root is the root of the Zarr store'
     - 'Consolidated metadata is recommended (warning when absent)'
     - 'The content rules are the same as for an .h5ad file'
+    - '.h5ad written by AnnData 0.8.0 or greater; a file written by an older anndata is read and checked, with a warning'
     messages:
+      anndata_legacy_layout: 'The file was written by anndata < 0.8 (%{layout}); scFAIR expects AnnData written by version 0.8.0 or greater. This older layout is not part of the AnnData on-disk specification (v0.1.0), so only the Python anndata package reads it reliably: tools that implement the specification without that package (e.g. anndataR in R, Muon.jl in Julia) may misread or reject it, and anndata may drop its support in a future release. The file was read and checked; rewrite it with anndata >= 0.8 (adata = anndata.read_h5ad(path); adata.write_h5ad(new_path))'
       zarr_root_passed: 'AnnData-Zarr store written by AnnData (Zarr format %{zarr_format}, root encoding-type "anndata")'
       zarr_root_encoding: 'The root group of an AnnData-Zarr store MUST have the attribute encoding-type "anndata" (written by AnnData write_zarr); found: %{found}'
       zarr_spatialdata: 'This is a SpatialData store: a SpatialData store MUST NOT be submitted in place of an AnnData-Zarr store (write its AnnData table with AnnData write_zarr; the SpatialData store MAY be provided in addition)'

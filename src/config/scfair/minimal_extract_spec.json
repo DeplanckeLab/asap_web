@@ -69,6 +69,8 @@
       "description": "AnnData files only: the container the AnnData object was read from, for the file format rules (schema.md General Requirements \"File formats\", schema_spatial.md \"File formats\").",
       "shape": {
         "type": "string — h5ad | zarr | h5mu",
+        "anndata_version": "string | null — the anndata version the on-disk layout shows: \">=0.8\" (root group, or mod['rna'] in a .h5mu, with encoding-type \"anndata\"), \"0.7\" (categories in obs/__categories), \"<0.7\" (compound obs/var); null when the layout does not show it",
+        "legacy_anndata_layout": "string — h5ad only, present when the file was written by anndata < 0.8: why (compound obs/var, or categories in obs/__categories). Such a file is read with obs, var and raw.var rewritten by the anndata package; the h5ad.file_format check warns",
         "packaging": "string — zarr only: directory (.zarr) | zip (.zarr.zip)",
         "zarr_format": "integer | null — zarr only: 2 (.zgroup at the root) or 3 (zarr.json at the root); null when neither is found",
         "consolidated": "boolean — zarr only: consolidated metadata present (.zmetadata, or consolidated_metadata in the format 3 root zarr.json)",

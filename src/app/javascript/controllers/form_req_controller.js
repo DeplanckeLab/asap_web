@@ -800,7 +800,7 @@ export default class extends Controller {
       if (!minExpr && !maxExpr) {
         return
       }
-      if (container.offsetParent === null) {
+      if (this.isContainerHidden(container)) {
         return
       }
       if (!this.isFieldActive(container)) {
@@ -899,7 +899,7 @@ export default class extends Controller {
           attrExpressionsDebugLog('default_expression_skip', { attrName, reason: 'user_touched' })
           return
         }
-        if (container.offsetParent === null) {
+        if (this.isContainerHidden(container)) {
           attrExpressionsDebugLog('default_expression_skip', { attrName, reason: 'hidden' })
           return
         }
@@ -1237,6 +1237,25 @@ export default class extends Controller {
 
   isFieldActive(container) {
     return this.isDependencySatisfied(container) && this.isVisibleIfSatisfied(container)
+  }
+
+  // True when a field is not displayed (display:none on it or an ancestor, e.g. an unmet visible_if). A field folded
+  // in a closed "More parameters" <details> also has no offsetParent, but it still counts: it keeps its validation and
+  // computed defaults.
+  isContainerHidden(container) {
+    if (container.offsetParent !== null) {
+      return false
+    }
+    const fold = container.closest('details[data-advanced-params]')
+    if (!fold || fold.open || fold.offsetParent === null) {
+      return true
+    }
+    for (let el = container; el && el !== fold; el = el.parentElement) {
+      if (window.getComputedStyle(el).display === 'none') {
+        return true
+      }
+    }
+    return false
   }
 
   syncModuleScoreGenesetSourceFields() {
@@ -1601,7 +1620,13 @@ export default class extends Controller {
       if (!container) {
         return
       }
-      this.setAttrValidationVisuals(container, message, !previousInvalid.has(attrName))
+      const newlyInvalid = !previousInvalid.has(attrName)
+      // A field that turns invalid inside the closed "More parameters" fold: open it so the error is seen.
+      const fold = container.closest('details[data-advanced-params]')
+      if (newlyInvalid && fold && !fold.open) {
+        fold.open = true
+      }
+      this.setAttrValidationVisuals(container, message, newlyInvalid)
     })
 
     this._invalidAttrNames = new Set(invalidFields.keys())
@@ -1650,7 +1675,7 @@ export default class extends Controller {
     const attrContainers = this.attrsContainerTarget.querySelectorAll('[data-attr-name]')
     
     attrContainers.forEach(container => {
-      if (container.offsetParent === null) {
+      if (this.isContainerHidden(container)) {
         return
       }
       if (!this.isFieldActive(container)) {
@@ -1826,7 +1851,7 @@ export default class extends Controller {
     const secondToggle = queryDeSecondMetadataCheckbox(this.attrsContainerTarget)
     const secondOn = !!(secondToggle && secondToggle.checked)
     const g2c = this.attrsContainerTarget.querySelector("#form-container_groups2")
-    if (secondOn && g2c && g2c.offsetParent !== null) {
+    if (secondOn && g2c && !this.isContainerHidden(g2c)) {
       const hidden2 = g2c.querySelector('[data-input-data-selector-target="hiddenField"]')
       if (!hidden2 || !String(hidden2.value || "").trim()) {
         isValid = false
@@ -1913,6 +1938,11 @@ export default class extends Controller {
       return false
     }
     const actualValue = this.resolveConstraintAttrValue(String(entry.attr))
+    // { attr, min }: satisfied when the value is a number at least min (e.g. input_matrix.nber_cols >= 100000)
+    if (entry.min !== undefined && entry.min !== null) {
+      const n = Number(actualValue)
+      return actualValue !== null && actualValue !== '' && Number.isFinite(n) && n >= Number(entry.min)
+    }
     return this.valuesEqualForConstraint(actualValue, entry.equals)
   }
 

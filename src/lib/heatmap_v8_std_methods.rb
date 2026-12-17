@@ -140,6 +140,7 @@ module HeatmapV8StdMethods
       }
     },
     "max_cells" => {
+      "advanced" => true,
       "label" => "Max cells (columns)",
       "description" => "When showing individual cells, cap the number of columns by seeded subsampling above this value.",
       "widget" => "textfield",
@@ -149,6 +150,7 @@ module HeatmapV8StdMethods
       "requires" => ["input_matrix"]
     },
     "seed" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Seed for deterministic subsampling (reproducibility).",
       "widget" => "textfield",
@@ -169,6 +171,7 @@ module HeatmapV8StdMethods
       "default" => true
     },
     "linkage_method" => {
+      "advanced" => true,
       "label" => "Linkage method",
       "widget" => "select",
       "list" => [["Ward", "ward"], ["Average", "average"], ["Complete", "complete"], ["Single", "single"]],
@@ -176,6 +179,7 @@ module HeatmapV8StdMethods
       "not_null" => true
     },
     "distance_metric" => {
+      "advanced" => true,
       "label" => "Distance metric",
       "widget" => "select",
       "list" => [["Euclidean", "euclidean"], ["Correlation", "correlation"], ["Cosine", "cosine"]],

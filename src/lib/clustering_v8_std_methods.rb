@@ -55,6 +55,7 @@ module ClusteringV8StdMethods
       "min_val" => 2
     },
     "metric" => {
+      "advanced" => true,
       "label" => "Distance metric",
       "description" => "Distance metric for FindNeighbors.",
       "widget" => "select",
@@ -74,6 +75,7 @@ module ClusteringV8StdMethods
       "widget" => "textfield"
     },
     "seed" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Random seed for FindClusters (seed.use).",
       "widget" => "textfield",
@@ -95,6 +97,7 @@ module ClusteringV8StdMethods
       "min_val" => 2
     },
     "metric" => {
+      "advanced" => true,
       "label" => "Distance metric",
       "description" => "Distance metric for sc.pp.neighbors.",
       "widget" => "select",
@@ -116,6 +119,7 @@ module ClusteringV8StdMethods
       "widget" => "textfield"
     },
     "random_state" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Random seed for sc.tl.leiden / sc.tl.louvain.",
       "widget" => "textfield",

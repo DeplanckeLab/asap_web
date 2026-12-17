@@ -1,6 +1,11 @@
 import { Controller } from "@hotwired/stimulus"
 import { applyCspNonce } from "lib/csp_nonce"
 
+// Points drawn per plot trace; the filter and counts use every cell.
+const MAX_PLOT_POINTS = 50000
+const CUTOFF_DEBOUNCE_MS = 250
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
 export default class extends Controller {
   static values = {
     hData: Object,
@@ -37,6 +42,7 @@ export default class extends Controller {
 
   disconnect() {
     this._cancelled = true;
+    clearTimeout(this._cutoffTimer);
     if (this.boundResizePlot) {
       window.removeEventListener("resize", this.boundResizePlot);
     }
@@ -139,121 +145,82 @@ export default class extends Controller {
     this.updateInputMatrixPayload()
 
     // Get data from window object (set by script tag in the view)
-    let hData, hFloat, listP, nberCells;
-    
-    if (typeof window.cellFilteringData !== 'undefined' && window.cellFilteringData.hData) {
-      hData = window.cellFilteringData.hData;
-      hFloat = window.cellFilteringData.hFloat || {};
-      listP = window.cellFilteringData.listP || [];
-      nberCells = window.cellFilteringData.nberCells || 0;
-      console.log("Loaded data from window.cellFilteringData");
-      console.log("hData keys:", Object.keys(hData || {}));
-    } else {
-      console.error("window.cellFilteringData not found!");
-      console.log("window.cellFilteringData:", window.cellFilteringData);
-      console.log("Available window properties:", Object.keys(window).filter(k => k.toLowerCase().includes('cell')));
+    if (typeof window.cellFilteringData === 'undefined' || !window.cellFilteringData || !window.cellFilteringData.hData) {
+      console.error("cell-filtering: window.cellFilteringData not found");
       this.updateCounts(0, 0);
       return;
     }
-    
-    console.log("hData keys:", Object.keys(hData || {}));
-    console.log("nberCells:", nberCells);
-    
-    if (!hData || Object.keys(hData).length === 0) {
-      console.error("No h_data available");
-      this.updateCounts(0, 0);
-      return;
-    }
-
-    this.h_discarded = {};
-    this.h_data = hData;
-    this.h_float = hFloat || {};
-    this.list_p = listP || [];
-    this.nber_cells = nberCells || 0;
-    
-    // Decompress data (pako is guaranteed by _ensureDependenciesAndInitialize)
-    this.decompressData();
+    const d = window.cellFilteringData;
+    if (!this.loadData(d.hData, d.hFloat, d.listP, d.nberCells)) return;
 
     // Read-only mode for results pages: use persisted discarded cells from run attrs
     // and render plots without relying on editable form fields.
     if (this.readOnlyValue) {
-      const discarded = Array.isArray(this.discardedColsValue) ? this.discardedColsValue : [];
-      this.h_discarded = {};
-      discarded.forEach((idx) => {
+      const n = this.nCells();
+      const discarded = new Uint8Array(n);
+      let count = 0;
+      (Array.isArray(this.discardedColsValue) ? this.discardedColsValue : []).forEach((idx) => {
         const i = parseInt(idx, 10);
-        if (!Number.isNaN(i)) this.h_discarded[i] = 1;
+        if (i >= 0 && i < n && !discarded[i]) { discarded[i] = 1; count++; }
       });
-      const discardedCount = Object.keys(this.h_discarded).length;
-      const keptCount = Math.max(0, this.nber_cells - discardedCount);
-      this.updateCounts(keptCount, discardedCount);
+      this.discarded = discarded;
+      this.discardedCount = count;
+      this.updateCounts(Math.max(0, this.nber_cells - count), count);
       this.plot(1);
       return;
     }
 
-    // Editable form mode
+    // Editable form mode (changeCutoff draws the selected plot)
     this.changeCutoff(false);
-    this.plot(1);
   }
-  
-  initializeWithData(hData, hFloat, listP, nberCells) {
-    
-    console.log("hData keys:", Object.keys(hData || {}));
-    console.log("nberCells:", nberCells);
-    
-    if (!hData || Object.keys(hData).length === 0) {
-      console.error("No h_data available");
-      this.updateCounts(0, 0);
-      return;
-    }
 
-    this.h_discarded = {};
+  initializeWithData(hData, hFloat, listP, nberCells) {
+    if (!this.loadData(hData, hFloat, listP, nberCells)) return;
+    this.changeCutoff(false);
+  }
+
+  loadData(hData, hFloat, listP, nberCells) {
+    const metricKeys = Object.keys(hData || {}).filter((k) => hData[k] && typeof hData[k] === 'object');
+    if (metricKeys.length === 0) {
+      console.error("cell-filtering: no QC data available");
+      this.updateCounts(0, 0);
+      return false;
+    }
     this.h_data = hData;
     this.h_float = hFloat || {};
     this.list_p = listP || [];
     this.nber_cells = nberCells || 0;
-    
-    // Decompress data
-    this.decompressData();
-    
-    // Initialize UI
-    this.changeCutoff(false);
-    this.plot(1);
+    this.discarded = new Uint8Array(0);
+    this.discardedCount = 0;
+    this._depthOrder = null;
+    this._shuffledOrder = null;
+    this.decompressData(metricKeys);
+    return true;
   }
 
-  decompressData() {
-    console.log("Starting data decompression...");
-    const list_p = Object.keys(this.h_data);
+  nCells() {
+    const depth = this.h_data && this.h_data.depth && this.h_data.depth.values;
+    return depth ? depth.length : 0;
+  }
+
+  // Each metric arrives as base64 of deflated little-endian unsigned ints: 2 bytes (older files, and percentages
+  // stored x10) or 4 bytes (counts, "bytes": 4). Decoded once into typed arrays.
+  decompressData(metricKeys) {
     const h_float = this.h_float || {};
-    
-    for (let i = 0; i < list_p.length; i++) {
-      const k = list_p[i];
-      if (this.h_data[k] && this.h_data[k].values) {
-        try {
-          const values = this.h_data[k].values;
-          
-          // Check if values are already an array (already decompressed)
-          if (Array.isArray(values)) {
-            console.log(k, "values are already an array, length:", values.length);
-            // Values are already decompressed, use them directly
-            this.h_data[k].values = values;
-          } else if (typeof values === 'string') {
-            // Values are a base64 string, need to decompress
-            console.log("Decompressing", k, "from base64 string...");
-            const uncompressed = this.uncompress(values);
-            console.log("Uncompressed", k, "length:", uncompressed.length);
-            this.h_data[k].values = this.convert_short_endians_to_array(uncompressed, h_float[k] || 0);
-            console.log("Converted", k, "to array, length:", this.h_data[k].values.length);
-          } else {
-            console.warn("Unknown values type for", k, ":", typeof values);
-          }
-        } catch(e) {
-          console.error("Error processing", k, ":", e);
+    metricKeys.forEach((k) => {
+      const entry = this.h_data[k];
+      if (!entry || entry.values === undefined || entry.values === null) return;
+      try {
+        if (typeof entry.values === 'string') {
+          const bytes = entry.bytes === 4 ? 4 : 2;
+          entry.values = this.decodeValues(this.uncompress(entry.values), bytes, h_float[k] == 1);
+        } else if (!Array.isArray(entry.values) && !ArrayBuffer.isView(entry.values)) {
+          console.warn("cell-filtering: unknown values type for", k, typeof entry.values);
         }
-      } else {
-        console.warn("No values found for", k);
+      } catch (e) {
+        console.error("cell-filtering: error decoding", k, e);
       }
-    }
-    console.log("Data decompression complete");
+    });
   }
 
   uncompress(base64data) {
@@ -262,134 +229,95 @@ export default class extends Controller {
         console.error("pako library is not loaded. Please include pako.min.js");
         return new Uint8Array(0);
       }
-      
       if (!base64data || typeof base64data !== 'string') {
-        console.error("Invalid base64data:", typeof base64data, base64data);
+        console.error("Invalid base64data:", typeof base64data);
         return new Uint8Array(0);
       }
-      
-      // Clean the base64 string - remove whitespace, newlines, and quotes if JSON-encoded
       let cleanBase64 = base64data.trim();
-      
-      // Remove surrounding quotes if it's a JSON string
       if ((cleanBase64.startsWith('"') && cleanBase64.endsWith('"')) ||
           (cleanBase64.startsWith("'") && cleanBase64.endsWith("'"))) {
         cleanBase64 = cleanBase64.slice(1, -1);
       }
-      
-      // Remove all whitespace and newlines
-      cleanBase64 = cleanBase64.replace(/\s/g, '').replace(/\n/g, '');
-      
-      // Validate base64 format (base64 can contain A-Z, a-z, 0-9, +, /, and = for padding)
+      cleanBase64 = cleanBase64.replace(/\s/g, '');
       if (!/^[A-Za-z0-9+/=]*$/.test(cleanBase64)) {
         console.error("Invalid base64 characters in string");
-        console.error("First 100 chars:", cleanBase64.substring(0, 100));
-        console.error("Invalid chars found:", cleanBase64.match(/[^A-Za-z0-9+/=]/g));
         return new Uint8Array(0);
       }
-      
-      const compressData = atob(cleanBase64);
-      const binData = new Uint8Array(compressData.split('').map(e => e.charCodeAt(0)));
-      return pako.inflate(binData);
-    } catch(e) {
-      console.error("Error in uncompress:", e);
-      console.error("base64data type:", typeof base64data);
-      console.error("base64data length:", base64data ? base64data.length : 0);
-      console.error("base64data first 50 chars:", base64data ? base64data.substring(0, 50) : 'null');
+      const bin = atob(cleanBase64);
+      const len = bin.length;
+      const compressed = new Uint8Array(len);
+      for (let i = 0; i < len; i++) compressed[i] = bin.charCodeAt(i);
+      return pako.inflate(compressed);
+    } catch (e) {
+      console.error("Error in uncompress:", e, "length:", base64data ? base64data.length : 0);
       return new Uint8Array(0);
     }
   }
 
-  convert_short_endians_to_array(se, is_float) {
-    try {
-      const a = [];
-      for (let i = 0; i < se.length / 2; i++) {
-        const bytes = new Uint8Array([se[i*2], se[i*2+1], 0, 0]);
-        if (is_float == 1) {
-          a.push(new Uint32Array(bytes.buffer)[0] / 10);
-        } else {
-          a.push(new Uint32Array(bytes.buffer)[0]);
-        }
-      }
-      return a;
-    } catch(e) {
-      console.error("Error in convert_short_endians_to_array:", e);
-      return [];
+  decodeValues(u8, bytes, isFloat) {
+    const n = Math.floor(u8.length / bytes);
+    let raw;
+    if (LITTLE_ENDIAN) {
+      const buf = (u8.byteOffset % bytes === 0) ? u8 : u8.slice();
+      raw = bytes === 4 ? new Uint32Array(buf.buffer, buf.byteOffset, n) : new Uint16Array(buf.buffer, buf.byteOffset, n);
+    } else {
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.length);
+      raw = bytes === 4 ? new Uint32Array(n) : new Uint16Array(n);
+      for (let i = 0; i < n; i++) raw[i] = bytes === 4 ? dv.getUint32(i * 4, true) : dv.getUint16(i * 2, true);
     }
+    if (!isFloat) return raw;
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i++) out[i] = raw[i] / 10;
+    return out;
   }
 
   changeCutoff(update_manually_discarded) {
     this.beginRecompute();
-    console.log("changeCutoff called");
     try {
-      if (!this.h_data || !this.h_data.depth || !this.h_data.depth.values) {
+      const n = this.nCells();
+      if (n === 0) {
         console.error("changeCutoff: Data not available");
         this.updateCounts(0, 0);
         return;
       }
 
-      this.h_manually_discarded = {};
-      this.h_discarded = {};
-      
+      const discarded = new Uint8Array(n);
+
       // Metadata composition (single or multi-annot set operations)
-      this.getMetadataDiscardedIndices().forEach((idx) => {
-        this.h_manually_discarded[idx] = 1;
-      });
-      
       const list_manually_discarded = [];
-      const depth_values_length = this.h_data.depth.values ? this.h_data.depth.values.length : 0;
-      console.log("Processing", depth_values_length, "cells");
-      
-      for (let i = 0; i < depth_values_length; i++) {
-        if (this.h_manually_discarded[i]) {
+      this.getMetadataDiscardedIndices().forEach((idx) => {
+        const i = Number(idx);
+        if (Number.isInteger(i) && i >= 0 && i < n && !discarded[i]) {
+          discarded[i] = 1;
           list_manually_discarded.push(i);
-          this.h_discarded[i] = 1;
         }
-      }
-      
-      // Get filter parameters
-      const list_p = this.list_p || [];
-      const list_p_lower = list_p.filter(p => p.type === 'lower').map(p => p.name);
-      const list_p_greater = list_p.filter(p => p.type === 'greater').map(p => p.name);
-      
-      // Apply filters
-      for (let i = 0; i < list_p_lower.length; i++) {
-        const param_name = list_p_lower[i];
-        const disableBtn = document.getElementById('disable-btn-' + param_name);
-        if (this.isFilterEnabled(disableBtn)) {
-          if (this.h_data[param_name]) {
-            const threshold = parseFloat(document.getElementById(param_name + '_value').value);
-            const values = this.h_data[param_name].values;
-            for (let j = 0; j < values.length; j++) {
-              if (values[j] <= threshold) {
-                this.h_discarded[j] = 1;
-              }
-            }
-          }
+      });
+      list_manually_discarded.sort((a, b) => a - b);
+
+      // QC thresholds: "lower" discards cells at or below the value, "greater" at or above it.
+      (this.list_p || []).forEach((p) => {
+        if (p.type !== 'lower' && p.type !== 'greater') return;
+        if (!this.isFilterEnabled(document.getElementById('disable-btn-' + p.name))) return;
+        const metric = this.h_data[p.name];
+        if (!metric || !metric.values) return;
+        const input = document.getElementById(p.name + '_value');
+        const threshold = parseFloat(input ? input.value : '');
+        if (Number.isNaN(threshold)) return;
+        const values = metric.values;
+        const len = Math.min(values.length, n);
+        if (p.type === 'lower') {
+          for (let j = 0; j < len; j++) if (values[j] <= threshold) discarded[j] = 1;
+        } else {
+          for (let j = 0; j < len; j++) if (values[j] >= threshold) discarded[j] = 1;
         }
-      }
-      
-      for (let i = 0; i < list_p_greater.length; i++) {
-        const param_name = list_p_greater[i];
-        const disableBtn = document.getElementById('disable-btn-' + param_name);
-        if (this.isFilterEnabled(disableBtn)) {
-          if (this.h_data[param_name]) {
-            const threshold = parseFloat(document.getElementById(param_name + '_value').value);
-            const values = this.h_data[param_name].values;
-            for (let j = 0; j < values.length; j++) {
-              if (values[j] >= threshold) {
-                this.h_discarded[j] = 1;
-              }
-            }
-          }
-        }
-      }
-      
-      const list_discarded = Object.keys(this.h_discarded);
+      });
+
+      const list_discarded = [];
+      for (let i = 0; i < n; i++) if (discarded[i]) list_discarded.push(i);
+      this.discarded = discarded;
+      this.discardedCount = list_discarded.length;
       const kept_count = this.nber_cells - list_discarded.length;
-      
-      console.log("changeCutoff: Updating UI - Kept:", kept_count, "Discarded:", list_discarded.length);
-      
+
       // Update hidden fields
       const discardedColsInput = document.getElementById('attrs_discarded_cols');
       if (discardedColsInput) {
@@ -403,15 +331,11 @@ export default class extends Controller {
       if (nberManuallyDiscardedInput) {
         nberManuallyDiscardedInput.value = list_manually_discarded.length;
       }
-      
-      // Update UI
+
       this.updateCounts(kept_count, list_discarded.length);
-      
-      // Update plot
+
       const plotSelect = document.getElementById('sel_plot');
-      if (plotSelect) {
-        this.plot(parseInt(plotSelect.value) || 1);
-      }
+      this.plot(plotSelect ? (parseInt(plotSelect.value) || 1) : 1);
     } finally {
       this.endRecompute();
     }
@@ -466,84 +390,168 @@ export default class extends Controller {
     this.setSubmitButtonState(disabled, disabled ? "At least one discarded cell is required." : "");
   }
 
+  // Plots draw at most MAX_PLOT_POINTS points per trace (Plotly slows down past that); the filter itself and the
+  // counts always use every cell.
+  isDiscarded(i) {
+    return this.discarded && this.discarded[i] === 1;
+  }
+
+  depthOrder() {
+    if (!this._depthOrder) {
+      const vals = this.h_data.depth.values;
+      const order = new Uint32Array(vals.length);
+      for (let i = 0; i < order.length; i++) order[i] = i;
+      order.sort((a, b) => vals[b] - vals[a]);
+      this._depthOrder = order;
+    }
+    return this._depthOrder;
+  }
+
+  // A fixed pseudo-random order of the cells (seeded), so the cells drawn stay the same between redraws.
+  shuffledOrder() {
+    if (!this._shuffledOrder) {
+      const n = this.nCells();
+      const order = new Uint32Array(n);
+      for (let i = 0; i < n; i++) order[i] = i;
+      let seed = 42;
+      const rand = () => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      for (let i = n - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
+      }
+      this._shuffledOrder = order;
+    }
+    return this._shuffledOrder;
+  }
+
+  // Indices of the cells of a group ('all', 'kept', 'discarded'): all of them up to MAX_PLOT_POINTS, else a random
+  // subset of that size.
+  groupIndices(group) {
+    const n = this.nCells();
+    const want = group === 'all' ? () => true : (group === 'kept' ? (i) => !this.isDiscarded(i) : (i) => this.isDiscarded(i));
+    const size = group === 'all' ? n : (group === 'kept' ? n - this.discardedCount : this.discardedCount);
+    const out = [];
+    if (size <= MAX_PLOT_POINTS) {
+      for (let i = 0; i < n; i++) if (want(i)) out.push(i);
+    } else {
+      const order = this.shuffledOrder();
+      for (let k = 0; k < n && out.length < MAX_PLOT_POINTS; k++) if (want(order[k])) out.push(order[k]);
+    }
+    return { idx: out, sampled: size > MAX_PLOT_POINTS };
+  }
+
+  // Ranks (0-based) for the ordered-depth curve: all of them, or about MAX_PLOT_POINTS spaced evenly on the log axis.
+  depthRanks(n) {
+    const ranks = [];
+    if (n <= MAX_PLOT_POINTS) {
+      for (let r = 0; r < n; r++) ranks.push(r);
+      return ranks;
+    }
+    const ratio = Math.pow(n, 1 / (MAX_PLOT_POINTS - 1));
+    let x = 1;
+    let last = -1;
+    for (let k = 0; k < MAX_PLOT_POINTS; k++) {
+      const r = Math.min(n - 1, Math.round(x) - 1);
+      if (r > last) { ranks.push(r); last = r; }
+      x *= ratio;
+    }
+    if (last !== n - 1) ranks.push(n - 1);
+    return ranks;
+  }
+
+  sampledTitle(title, sampled) {
+    if (!sampled) return title;
+    return `${title}<br><sub>At most ${MAX_PLOT_POINTS.toLocaleString()} random cells drawn per group, of ${this.nCells().toLocaleString()}</sub>`;
+  }
+
+  violinTraces(metric) {
+    const vals = this.h_data[metric] && this.h_data[metric].values;
+    if (!vals) return { traces: [], sampled: false };
+    const groups = [['all', 'All', 'blue'], ['kept', 'Kept', 'red'], ['discarded', 'Discarded', '#CCCCCC']];
+    let sampled = false;
+    const traces = groups.map(([group, name, color]) => {
+      const g = this.groupIndices(group);
+      sampled = sampled || g.sampled;
+      return { y: g.idx.map((i) => vals[i]), name, marker: { color }, type: 'violin' };
+    });
+    return { traces, sampled };
+  }
+
+  scatterTraces(xMetric, yMetric) {
+    const xv = this.h_data[xMetric] && this.h_data[xMetric].values;
+    const yv = this.h_data[yMetric] && this.h_data[yMetric].values;
+    if (!xv || !yv) return { traces: [], sampled: false };
+    let sampled = false;
+    const traces = [['kept', 'Kept', 'red'], ['discarded', 'Discarded', '#CCCCCC']].map(([group, name, color]) => {
+      const g = this.groupIndices(group);
+      sampled = sampled || g.sampled;
+      return { x: g.idx.map((i) => xv[i]), y: g.idx.map((i) => yv[i]), name, marker: { color }, mode: 'markers', type: 'scattergl' };
+    });
+    return { traces, sampled };
+  }
+
   plot(plot_i) {
-    console.log("plot:", plot_i);
-    
     if (typeof Plotly === 'undefined') {
       console.error("Plotly is not loaded");
       return;
     }
-    
-    const traces = [];
+    if (!this.h_data || !this.h_data.depth || !this.h_data.depth.values) return;
+
+    let traces = [];
     let layout = {};
-    
+    const violin = (metric, title) => {
+      const r = this.violinTraces(metric);
+      traces = r.traces;
+      layout = { title: this.sampledTitle(title, r.sampled), yaxis: { zeroline: false }, hovermode: "closest" };
+    };
+    const scatter = (xMetric, yMetric, title, xTitle, yTitle) => {
+      const r = this.scatterTraces(xMetric, yMetric);
+      traces = r.traces;
+      layout = { title: this.sampledTitle(title, r.sampled), xaxis: { title: xTitle }, yaxis: { title: yTitle }, hovermode: "closest" };
+    };
+
     if (plot_i == 1) {
       const vals = this.h_data.depth.values;
-      const sorted_indices = [...vals.keys()].sort((a, b) => vals[b] - vals[a]);
-      const color_vector = sorted_indices.map((i) => (this.h_discarded[i]) ? '#CCCCCC' : 'red');
+      const order = this.depthOrder();
+      const ranks = this.depthRanks(vals.length);
       traces.push({
-        x: [...Array(vals.length).keys()],
-        y: sorted_indices.map(x => vals[x]),
-        marker: { color: color_vector },
+        x: ranks.map((r) => r + 1),
+        y: ranks.map((r) => vals[order[r]]),
+        marker: { color: ranks.map((r) => (this.isDiscarded(order[r]) ? '#CCCCCC' : 'red')) },
         legendgroup: 'group',
         mode: 'lines+markers',
         type: 'scattergl'
       });
+      const title = ranks.length < vals.length
+        ? `Ordered depth by cell<br><sub>${ranks.length.toLocaleString()} of ${vals.length.toLocaleString()} cells drawn, evenly spaced on the log axis</sub>`
+        : 'Ordered depth by cell';
       layout = {
-        title: 'Ordered depth by cell',
+        title,
         xaxis: { title: 'Cell barcodes', type: 'log' },
         yaxis: { title: 'UMI counts', type: 'log' },
         hovermode: "closest"
       };
     } else if (plot_i == 2) {
-      traces.push(
-        { y: this.h_data.detected_genes.values, name: 'All', marker: { color: 'blue' }, type: 'violin' },
-        { y: this.h_data.detected_genes.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, type: 'violin' },
-        { y: this.h_data.detected_genes.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, type: 'violin' }
-      );
-      layout = { title: 'Detected genes', yaxis: { zeroline: false }, hovermode: "closest" };
+      violin('detected_genes', 'Detected genes');
     } else if (plot_i == 3) {
-      traces.push(
-        { y: this.h_data.depth.values, name: 'All', marker: { color: 'blue' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.depth.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.depth.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, mode: 'lines+markers', type: 'violin' }
-      );
-      layout = { title: 'Depth', yaxis: { zeroline: false }, hovermode: "closest" };
+      violin('depth', 'Depth');
     } else if (plot_i == 4) {
-      traces.push(
-        { y: this.h_data.protein_coding.values, name: 'All', marker: { color: 'blue' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.protein_coding.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.protein_coding.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, mode: 'lines+markers', type: 'violin' }
-      );
-      layout = { title: 'Percent protein-coding genes', yaxis: { zeroline: false }, hovermode: "closest" };
+      violin('protein_coding', 'Percent protein-coding genes');
     } else if (plot_i == 5) {
-      traces.push(
-        { y: this.h_data.mito.values, name: 'All', marker: { color: 'blue' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.mito.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.mito.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, mode: 'lines+markers', type: 'violin' }
-      );
-      layout = { title: 'Percent mitochondrial genes', yaxis: { zeroline: false }, hovermode: "closest" };
+      violin('mito', 'Percent mitochondrial genes');
     } else if (plot_i == 6) {
-      traces.push(
-        { y: this.h_data.ribo.values, name: 'All', marker: { color: 'blue' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.ribo.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, mode: 'lines+markers', type: 'violin' },
-        { y: this.h_data.ribo.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, mode: 'lines+markers', type: 'violin' }
-      );
-      layout = { title: 'Percent ribosomal genes', yaxis: { zeroline: false }, hovermode: "closest" };
+      violin('ribo', 'Percent ribosomal genes');
     } else if (plot_i == 7) {
-      traces.push(
-        { x: this.h_data.depth.values.filter((e, i) => !this.h_discarded[i]), y: this.h_data.mito.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, mode: 'markers', type: 'scattergl' },
-        { x: this.h_data.depth.values.filter((e, i) => this.h_discarded[i]), y: this.h_data.mito.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, mode: 'markers', type: 'scattergl' }
-      );
-      layout = { title: 'Depth vs. Percent mitochondrial genes', xaxis: { title: 'Depth' }, yaxis: { title: 'Percent mitochondrial genes' }, hovermode: "closest" };
+      scatter('depth', 'mito', 'Depth vs. Percent mitochondrial genes', 'Depth', 'Percent mitochondrial genes');
     } else if (plot_i == 8) {
-      traces.push(
-        { x: this.h_data.depth.values.filter((e, i) => !this.h_discarded[i]), y: this.h_data.detected_genes.values.filter((e, i) => !this.h_discarded[i]), name: 'Kept', marker: { color: 'red' }, mode: 'markers', type: 'scattergl' },
-        { x: this.h_data.depth.values.filter((e, i) => this.h_discarded[i]), y: this.h_data.detected_genes.values.filter((e, i) => this.h_discarded[i]), name: 'Discarded', marker: { color: '#CCCCCC' }, mode: 'markers', type: 'scattergl' }
-      );
-      layout = { title: 'Depth vs Detected genes', xaxis: { title: 'Depth' }, yaxis: { title: 'Detected genes' }, hovermode: "closest" };
+      scatter('depth', 'detected_genes', 'Depth vs Detected genes', 'Depth', 'Detected genes');
     }
-    
+
     if (traces.length > 0) {
       const plotEl = document.getElementById("cell_filtering_plotly_plot");
       const plotHeight = plotEl ? Math.max(plotEl.clientHeight, 320) : 400;
@@ -568,8 +576,15 @@ export default class extends Controller {
   }
 
   // Action methods for event handlers
+  // Typing fires on every key: recompute once the user pauses. The submit button stays disabled meanwhile, so the
+  // hidden discarded-cell fields are never stale when the form is sent.
   filterInputChange() {
-    this.changeCutoff(false);
+    this.beginRecompute();
+    clearTimeout(this._cutoffTimer);
+    this._cutoffTimer = setTimeout(() => {
+      this._cutoffTimer = null;
+      if (!this._cancelled) this.changeCutoff(false);
+    }, CUTOFF_DEBOUNCE_MS);
   }
 
   disableButtonClick(event) {

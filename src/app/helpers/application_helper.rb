@@ -562,12 +562,26 @@ module ApplicationHelper
     FormAttrConstraints.required?(attr_name, attr)
   end
 
+  # Parameters flagged "advanced" in the method definition are folded under "More parameters". A required one with no
+  # default, one that can become required (required_if) or a hidden one always stays in view. Folded fields are still
+  # validated, and the fold opens when one of them turns invalid (form_req_controller.js).
+  def form_attr_advanced?(attr_name, attr)
+    return false unless attr.is_a?(Hash) && [true, 'true', 1, '1'].include?(attr['advanced'])
+    return false if attr['widget'] == 'hidden'
+    return false if form_attr_required?(attr_name, attr) && attr['default'].to_s.strip.empty?
+
+    Array((attr['constraints'] || {})['required_if']).empty?
+  end
+
   def format_form_attr_constraint_rule(prefix, rule)
     return nil unless rule.is_a?(Hash)
 
     attr = rule['attr'] || rule[:attr]
     equals = rule['equals'] || rule[:equals]
+    min = rule['min'] || rule[:min]
     return nil if attr.blank?
+    return "#{prefix} from #{number_with_delimiter(min.to_i)} cells in the input" if min.present? && attr.to_s.end_with?('nber_cols')
+    return "#{prefix} when #{attr} is at least #{min}" if min.present?
 
     "#{prefix} when #{attr} is #{equals}"
   end

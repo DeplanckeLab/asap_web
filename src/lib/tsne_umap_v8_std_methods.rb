@@ -64,6 +64,7 @@ module TsneUmapV8StdMethods
           "min_val" => 1
         },
         "random_state" => {
+          "advanced" => true,
           "label" => "Random seed",
           "description" => "Random seed for sc.tl.tsne.",
           "widget" => "textfield",
@@ -72,6 +73,7 @@ module TsneUmapV8StdMethods
           "min_val" => 0
         },
         "learning_rate" => {
+          "advanced" => true,
           "label" => "Learning rate",
           "description" => "Learning rate for t-SNE ('auto' or a positive number).",
           "widget" => "textfield",
@@ -105,6 +107,7 @@ module TsneUmapV8StdMethods
           "min_val" => 2
         },
         "metric" => {
+          "advanced" => true,
           "label" => "Distance metric",
           "description" => "Distance metric for the kNN graph (sc.pp.neighbors).",
           "widget" => "select",
@@ -127,6 +130,7 @@ module TsneUmapV8StdMethods
           "max_val" => 1
         },
         "random_state" => {
+          "advanced" => true,
           "label" => "Random seed",
           "description" => "Random seed for UMAP.",
           "widget" => "textfield",

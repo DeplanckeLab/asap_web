@@ -100,7 +100,7 @@ class ReqsController < ApplicationController
       nber_cols = Basic.input_matrix_nber_cols_from_attrs_or_payload(h_attr_values)
       nber_cols = @project.nber_cols.to_i if nber_cols <= 0
       unless Basic.method_allowed_for_large_dataset?(@std_method, nber_cols)
-        msg = Basic.large_dataset_block_message(nber_cols, @std_method.label.presence || @std_method.name)
+        msg = Basic.large_dataset_block_message(nber_cols, @std_method.label.presence || @std_method.name, std_method: @std_method)
         respond_to do |format|
           format.html { redirect_to project_path(@project.key), alert: msg }
           format.json { render json: { error: msg }, status: :unprocessable_entity }
@@ -700,10 +700,7 @@ class ReqsController < ApplicationController
         entries = normalize_required_if_entries(constraints['required_if'])
         next if entries.empty?
 
-        is_required = entries.all? do |entry|
-          actual = fetch_attr_value(h_attr_values, entry[:attr])
-          values_equal_for_constraint?(actual, entry[:equals])
-        end
+        is_required = entries.all? { |entry| required_if_entry_satisfied?(h_attr_values, entry) }
         next unless is_required
 
         value = fetch_attr_value(h_attr_values, attr_name)
@@ -763,7 +760,8 @@ class ReqsController < ApplicationController
                    else
                      entry[:equals]
                    end
-          { attr: attr.to_s, equals: equals }
+          min = entry.key?('min') ? entry['min'] : entry[:min]
+          { attr: attr.to_s, equals: equals, min: min }
         end
       end
 
@@ -777,6 +775,36 @@ class ReqsController < ApplicationController
     def fetch_attr_value(h_attr_values, key)
       return nil unless h_attr_values
       h_attr_values[key.to_s] || h_attr_values[key.to_sym]
+    end
+
+    # { attr:, equals: } compares values; { attr:, min: } holds when the value is a number >= min. attr may be a
+    # path into an input_data selection ("input_matrix.nber_cols"), as in form_req_controller.js.
+    def required_if_entry_satisfied?(h_attr_values, entry)
+      actual = constraint_attr_value(h_attr_values, entry[:attr])
+      return values_equal_for_constraint?(actual, entry[:equals]) if entry[:min].nil?
+
+      number = Float(actual.to_s, exception: false)
+      !number.nil? && number >= entry[:min].to_f
+    end
+
+    def constraint_attr_value(h_attr_values, path)
+      parts = path.to_s.split('.').map(&:strip).reject(&:blank?)
+      return nil if parts.empty?
+
+      value = fetch_attr_value(h_attr_values, parts.first)
+      value = Basic.safe_parse_json(value, value) if value.is_a?(String) && value.start_with?('{', '[')
+      parts.drop(1).each do |part|
+        value = value.first if value.is_a?(Array)
+        return nil unless value.is_a?(Hash)
+
+        value = value[part] || value[part.to_sym]
+      end
+      # The selection may lack the cell count: read it from the selected matrix, as the large-dataset gate does
+      if value.nil? && parts == %w[input_matrix nber_cols]
+        cols = Basic.input_matrix_nber_cols_from_attrs_or_payload(h_attr_values)
+        value = cols if cols.positive?
+      end
+      value
     end
 
     def normalize_boolean_like(value)

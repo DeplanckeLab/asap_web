@@ -85,7 +85,15 @@
               <h4 class="text-sm font-medium text-gray-700"><%= section_title %></h4>
             <% end %>
             <% if horiz_element['attr_list'] %>
-              <% horiz_element['attr_list'].each do |attr_name| %>
+              <%# Parameters flagged "advanced" come last, folded under "More parameters" (closed by default). %>
+              <% shown_attr_names = horiz_element['attr_list'].select { |n| a = @h_attrs[n]; a && a['widget'] && !a['obsolete'] } %>
+              <% advanced_attr_names = shown_attr_names.select { |n| form_attr_advanced?(n, @h_attrs[n]) } %>
+              <% (shown_attr_names - advanced_attr_names + advanced_attr_names).each do |attr_name| %>
+              <% if attr_name == advanced_attr_names.first %>
+              <details class="rounded-md border border-gray-200 bg-gray-50" data-advanced-params="1">
+                <summary class="cursor-pointer select-none px-3 py-2 text-sm font-medium text-gray-700 hover:text-gray-900">More parameters (<%= advanced_attr_names.size %>)<span class="ml-2 text-xs font-normal text-gray-500">usually left at their defaults</span></summary>
+                <div class="px-3 pt-3 pb-1 border-t border-gray-200 bg-white rounded-b-md">
+              <% end %>
               <% attr = @h_attrs[attr_name] %>
               <% next unless attr && attr['widget'] && !attr['obsolete'] %>
               <% form_attr_name = "attrs[" + attr_name + "]" %>
@@ -471,6 +479,10 @@
                 <div id="validation_<%= attr_name %>" class="text-xs text-red-600 mt-1"></div>
                 </div>
               </div>
+              <% if attr_name == advanced_attr_names.last %>
+                </div>
+              </details>
+              <% end %>
               <% end %>
             <% end %>
           </div>

@@ -86,8 +86,8 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
   test 'large_dataset_block_message includes threshold and selected cell count' do
     ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
     msg = Basic.large_dataset_block_message(370_115)
-    assert_match(/100000/, msg)
-    assert_match(/370115/, msg)
+    assert_match(/100,000/, msg)
+    assert_match(/370,115/, msg)
     assert_match(/selected input/i, msg)
     assert_match(/cell filtering/i, msg)
     assert_match(/\ASome methods of this step/, msg)
@@ -97,7 +97,26 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
     msg = Basic.large_dataset_block_message(370_115, 'DESeq2')
     assert_match(/\ADESeq2 is not available/, msg)
-    assert_match(/370115/, msg)
+    assert_match(/370,115/, msg)
+  end
+
+  test 'a closed method gives its own reason, others say they were not tested' do
+    ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
+    deseq2 = StdMethod.new(name: 'deseq2')
+    other = StdMethod.new(name: 'some_method')
+    assert_match(/loads the whole matrix into memory\. Choose another method/,
+                 Basic.large_dataset_block_message(370_115, 'DESeq2', std_method: deseq2))
+    assert_equal 'not offered from 100,000 cells: it loads the whole matrix into memory',
+                 Basic.large_dataset_method_unavailable_reason(deseq2)
+    assert_equal 'not offered from 100,000 cells: not tested on this many cells',
+                 Basic.large_dataset_method_unavailable_reason(other)
+  end
+
+  test 'large_dataset_step_notice names the greyed-out methods' do
+    ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
+    msg = Basic.large_dataset_step_notice(1_306_127, %w[DESeq2 CCA])
+    assert_match(/\AFrom 100,000 cells \(the selected input has 1,306,127 cells\), these methods are not offered: DESeq2, CCA\./, msg)
+    assert_match(/this method is not offered: DESeq2\./, Basic.large_dataset_step_notice(1_306_127, %w[DESeq2]))
   end
 
   test 'large_dataset_ok flags cover the methods tested at 1M cells and leave DESeq2, CCA and RPCA out' do
@@ -125,12 +144,11 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     assert_not LargeDatasetOkV8Flags.send(:command_matches?, { 'program' => 'Rscript filtering.R' }, filtering)
   end
 
-  test 'large_dataset_analysis_notice refers to current uploaded dataset' do
+  test 'large_dataset_analysis_notice describes the uploaded dataset and points to each step' do
     ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
     msg = Basic.large_dataset_analysis_notice(370_115)
-    assert_match(/100000/, msg)
-    assert_match(/370115/, msg)
-    assert_match(/current uploaded dataset/i, msg)
+    assert_match(/\AThis dataset has 370,115 cells\. From 100,000 cells/, msg)
+    assert_match(/each step says which of its methods are unavailable and why/, msg)
     assert_no_match(/selected input/i, msg)
     assert_match(/cell filtering/i, msg)
   end

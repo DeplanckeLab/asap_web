@@ -7651,26 +7651,54 @@ module Basic
       std_method_step(std_method)&.name.to_s == 'de'
     end
 
+    # Why a method is closed from large_dataset_min_cells cells, by StdMethod name (other methods: not tested).
+    LARGE_DATASET_CLOSED_REASONS = {
+      'deseq2' => 'it loads the whole matrix into memory',
+      'cca' => 'its anchors need too much memory (it stops above 200,000 cells)',
+      'rpca' => 'its anchors need too much memory (it stops above 200,000 cells)'
+    }.freeze
+
+    def large_dataset_closed_reason(std_method)
+      LARGE_DATASET_CLOSED_REASONS[std_method&.name.to_s] || 'not tested on this many cells'
+    end
+
+    # Short reason shown next to a greyed-out method in the step form.
+    def large_dataset_method_unavailable_reason(std_method)
+      "not offered from #{delimited(large_dataset_min_cells)} cells: #{large_dataset_closed_reason(std_method)}"
+    end
+
     # method_label: the blocked method (run submission); nil for the step form, where some methods are greyed out.
-    def large_dataset_block_message(nber_cols, method_label = nil)
+    def large_dataset_block_message(nber_cols, method_label = nil, std_method: nil)
       n = large_dataset_min_cells
       what = method_label.present? ? "#{method_label} is" : "Some methods of this step are"
-      "#{what} not available for datasets of #{n} cells or more (the selected input has #{nber_cols.to_i} cells): " \
-        "not tested at this size, or needing too much memory. Choose another method, or reduce the number of " \
-        "cells with a selection at the cell filtering step."
+      reason = std_method ? large_dataset_closed_reason(std_method) : 'not tested at this size, or needing too much memory'
+      "#{what} not available for datasets of #{delimited(n)} cells or more (the selected input has " \
+        "#{delimited(nber_cols)} cells): #{reason}. Choose another method, or select fewer cells at the cell " \
+        "filtering step."
+    end
+
+    # Step-form notice when the size greys out some methods; each method in the list gives its reason.
+    def large_dataset_step_notice(nber_cols, method_labels)
+      "From #{delimited(large_dataset_min_cells)} cells (the selected input has #{delimited(nber_cols)} cells), " \
+        "#{method_labels.size == 1 ? 'this method is' : 'these methods are'} not offered: " \
+        "#{method_labels.join(', ')}. The method list says why. To use them, select fewer cells at the cell " \
+        "filtering step."
     end
 
     def de_large_dataset_method_block_message(nber_cols)
       large_dataset_block_message(nber_cols)
     end
 
-    # Analysis-view banner (no form input selected yet).
+    # Parsing-step notice for the uploaded dataset; each step form then names its own unavailable methods.
     def large_dataset_analysis_notice(nber_cols)
       n = large_dataset_min_cells
-      "The current uploaded dataset has #{nber_cols.to_i} cells. From #{n} cells, ASAP offers only the methods " \
-        "tested at this size (up to about 1 million cells): DESeq2, CCA and RPCA integration, and a few others are " \
-        "unavailable, and doublet detection needs the cell metadata naming the sample of each cell. To use the other " \
-        "methods, reduce the number of cells with a selection at the cell filtering step."
+      "This dataset has #{delimited(nber_cols)} cells. From #{delimited(n)} cells, ASAP offers only the methods " \
+        "tested at this size (on about 1 million cells): the form of each step says which of its methods are " \
+        "unavailable and why. To use them all, select fewer cells at the cell filtering step."
+    end
+
+    def delimited(number)
+      ActiveSupport::NumberHelper.number_to_delimited(number.to_i)
     end
 
     # Cell count used when filtering form dataset pickers (matrices / cell metadata).

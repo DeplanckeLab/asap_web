@@ -181,6 +181,10 @@
                               <span class="text-xs text-red-600 italic">(not available)</span>
                             <% end %>
                           </div>
+                          <% unavailable_reasons = Array((@h_unavailable_reasons || {})[method.id]).uniq %>
+                          <% if is_unavailable && unavailable_reasons.any? %>
+                            <div class="mt-0.5 text-xs text-gray-600"><%= unavailable_reasons.join('; ').upcase_first %></div>
+                          <% end %>
                         </div>
                         <% if logo_url.present? %>
                           <img src="<%= logo_url %>" alt="" class="ml-3 h-8 w-auto max-w-[4.5rem] flex-shrink-0 object-contain" />

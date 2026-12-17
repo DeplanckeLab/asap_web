@@ -245,8 +245,16 @@ docker-compose exec website bin/rake reference_data:clustering_v8_std_methods
 docker-compose exec website bin/rake reference_data:tsne_umap_v8_std_methods
 docker-compose exec website bin/rake reference_data:seurat_tsne_umap_v8_std_methods
 docker-compose exec website bin/rake reference_data:doublet_v8_std_methods
+docker-compose exec website bin/rake reference_data:pca_v8_std_methods
+docker-compose exec website bin/rake reference_data:heatmap_v8_std_methods
+docker-compose exec website bin/rake reference_data:markers_v8_std_methods
 docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
 ```
+
+- All eight tasks also mark the parameters usually left at their defaults (seeds,
+  distance metrics, solver options, fit spans...) as `"advanced"`: the forms fold them
+  under "More parameters", closed by default. A method's own fields can be flagged the
+  same way from the admin std_methods page (`"advanced": true` in `attrs_json`).
 
 - `hvg`: the Seurat vst options Loess span and Clip max now reach Seurat (Clip max
   defaults to `auto`, Seurat's own default); dispersion no longer shows the cutoffs,
@@ -255,10 +263,12 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
   does not have.
 - `tsne_umap` / `seurat_tsne_umap`: t-SNE allows at most 3 dimensions, and 2 from
   100,000 cells (FFT t-SNE).
-- `doublet`: new optional field "Sample (capture lane)" (`--sample_meta`), required by
-  the scripts from 100,000 cells; the "Variable features metadata" field is gone (no
-  script ever accepted `--features`); scrublet's expected doublet rate is now passed
-  as `--doublet_rate`, the option the script reads.
+- `doublet`: new field "Sample (capture)" (`--sample_meta`), a cell metadata naming the
+  10x channel of each cell; the form requires it from 100,000 cells in the input matrix,
+  as the scripts do. The cluster-label and sample fields list only cell metadata. The
+  "Variable features metadata" field is gone (no script ever accepted `--features`);
+  scrublet's expected doublet rate is now passed as `--doublet_rate`, the option the
+  script reads.
 - `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
   timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
   CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:
@@ -268,6 +278,11 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
 
 Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier
 runs (more genes at FDR < 0.05); fold-changes and averages are unchanged.
+
+The cell filtering page now keeps its QC file (`parsing/compressed_zip_annot.json`) and
+rebuilds it only when `parsing/output.loom` is newer; above 20,000 cells it used to be
+rebuilt at every visit. Files written by earlier versions are rebuilt once, at the
+first visit, in the new format (depth no longer wraps above 65,535).
 
 Test on dev, then promote it with step 15.
 

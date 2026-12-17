@@ -71,7 +71,7 @@ module DoubletV8StdMethods
       "label" => "Cluster labels (homotypic adjustment)",
       "description" => "Optional cluster labels for DoubletFinder homotypic doublet adjustment.",
       "widget" => "input_data",
-      "valid_types" => [["dataset"], ["mdata", "col_mdata"], ["discrete_mdata"]],
+      "valid_types" => [["dataset"], ["col_mdata"], ["discrete_mdata"]],
       "source_steps" => %w[clustering],
       "constraints" => { "in_loom" => ["input_matrix"] },
       "req_data_structure" => "array",
@@ -79,17 +79,22 @@ module DoubletV8StdMethods
       "min_nber_items" => 0,
       "default" => nil
     },
-    # Doublets form only between cells captured together, so the tools are run on each sample (capture lane)
-    # separately. The scripts require it from 100,000 cells (doublet.scoring.v8.R / .py LARGE_DATASET_MIN_CELLS) and
-    # stop with an error naming this field when it is missing; the form cannot make a field required above a size.
+    # Doublets form only between cells captured together (scDblFinder: "Doublets can only arise within a given
+    # sample or capture"), so the tools are run on each capture separately. The scripts require it from 100,000 cells
+    # (doublet.scoring.v8.R / .py LARGE_DATASET_MIN_CELLS); required_if makes the form ask for it at that size.
     "sample_meta" => {
-      "label" => "Sample (capture lane)",
-      "description" => "Cell metadata naming the sample or 10x lane of each cell: doublets are scored in each sample " \
-                       "separately. Optional below 100,000 cells, required from 100,000 cells.",
+      "label" => "Sample (capture)",
+      "description" => "Cell metadata naming the capture of each cell: one 10x channel (GEM well), often the sample " \
+                       "or batch column. Doublets only form between cells captured together, so each capture is " \
+                       "scored separately. With hashed samples sharing a channel, pick the channel, not the sample. " \
+                       "Required from 100,000 cells.",
       "widget" => "input_data",
-      "valid_types" => [["dataset"], ["mdata", "col_mdata"], ["discrete_mdata"]],
+      "valid_types" => [["dataset"], ["col_mdata"], ["discrete_mdata"]],
       "source_steps" => %w[parsing import_metadata cell_filtering],
-      "constraints" => { "in_loom" => ["input_matrix"] },
+      "constraints" => {
+        "in_loom" => ["input_matrix"],
+        "required_if" => [{ "attr" => "input_matrix.nber_cols", "min" => 100_000 }]
+      },
       "req_data_structure" => "array",
       "max_nber_items" => 1,
       "min_nber_items" => 0,
@@ -99,6 +104,7 @@ module DoubletV8StdMethods
 
   DOUBLET_FINDER_ATTRS_JSON = {
     "pk" => {
+      "advanced" => true,
       "description" => "Neighborhood size (pK) for DoubletFinder paramSweep / scoring.",
       "label" => "pK",
       "type" => "float",
@@ -109,6 +115,7 @@ module DoubletV8StdMethods
       "not_null" => true
     },
     "seed_use" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Random seed used by DoubletFinder (seed.use).",
       "widget" => "textfield",
@@ -118,6 +125,7 @@ module DoubletV8StdMethods
       "not_null" => true
     },
     "n_features" => {
+      "advanced" => true,
       "label" => "Number of variable genes",
       "description" => "Number of variable genes for internal PCA (n_features).",
       "widget" => "textfield",
@@ -127,6 +135,7 @@ module DoubletV8StdMethods
       "not_null" => true
     },
     "pN" => {
+      "advanced" => true,
       "label" => "Artificial doublet proportion (pN)",
       "description" => "Proportion of artificial doublets for DoubletFinder (pN).",
       "widget" => "textfield",
@@ -160,6 +169,7 @@ module DoubletV8StdMethods
       "not_null" => false
     },
     "random_state" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Random seed for scrublet.",
       "widget" => "textfield",

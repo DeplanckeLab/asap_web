@@ -250,6 +250,11 @@
     <div class="px-6 py-5 space-y-6 flex-1 min-w-0 overflow-x-hidden">
 
       <!-- Warnings and Errors -->
+      <% if Basic.large_dataset?(@project.nber_cols) %>
+        <div class="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950" role="status">
+          <%= Basic.large_dataset_analysis_notice(@project.nber_cols) %>
+        </div>
+      <% end %>
 
 
       <% if @parsing_errors && @parsing_errors.any? %>

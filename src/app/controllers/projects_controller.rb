@@ -9795,7 +9795,7 @@ class ProjectsController < ApplicationController
 
     raw_cols = biggest_annot.nber_cols.to_i
     unless Basic.method_allowed_for_large_dataset?(std_method, raw_cols)
-      msg = Basic.large_dataset_block_message(raw_cols, std_method.label.presence || std_method.name)
+      msg = Basic.large_dataset_block_message(raw_cols, std_method.label.presence || std_method.name, std_method: std_method)
       render json: empty_payload.merge(
         error: msg,
         prevent_submit: true,
@@ -12694,13 +12694,6 @@ class ProjectsController < ApplicationController
       @runs = apply_publication_snapshot_to_runs(@project.runs.includes(:annots))
       prepare_steps_with_status
 
-      analysis_nber_cols = analysis_selected_matrix_nber_cols
-      @large_dataset_analysis_nber_cols = analysis_nber_cols
-      @large_dataset_analysis_notice =
-        if show_large_dataset_analysis_banner?(analysis_nber_cols)
-          Basic.large_dataset_analysis_notice(analysis_nber_cols)
-        end
-
       @parsing_step = parsing_step_for_project(@project)
       @parsing_step_id = @parsing_step&.id
       pipeline_step_names_by_id = @steps_with_status.each_with_object({}) do |entry, map|
@@ -12985,44 +12978,6 @@ class ProjectsController < ApplicationController
       return max_cols if max_cols.positive?
 
       @project.nber_cols.to_i
-    end
-
-    # v<8 can have several cell-filtering runs. Hide the analysis banner when any
-    # successful filtering output has fewer cells than the large-dataset threshold.
-    def show_large_dataset_analysis_banner?(nber_cols)
-      return false unless Basic.large_dataset?(nber_cols)
-      return true if version_v8_or_later?(@project.version_id)
-
-      !any_cell_filtering_output_below_large_dataset_threshold?
-    end
-
-    def any_cell_filtering_output_below_large_dataset_threshold?
-      threshold = Basic.large_dataset_min_cells
-      cell_filtering_output_nber_cols_by_run_id.any? { |_run_id, cols| cols.positive? && cols < threshold }
-    end
-
-    # Successful cell-filtering runs -> kept cell counts (output /matrix or output.json).
-    def cell_filtering_output_nber_cols_by_run_id
-      cf_step = cell_filtering_step_for_project
-      return {} unless cf_step
-
-      cf_runs = Run.where(project_id: @project.id, step_id: cf_step.id, status_id: 3).to_a
-      return {} if cf_runs.empty?
-
-      run_ids = cf_runs.map(&:id)
-      cols_by_run = Annot.light.where(project_id: @project.id, run_id: run_ids, name: '/matrix')
-                         .group(:run_id)
-                         .maximum(:nber_cols)
-                         .transform_values(&:to_i)
-
-      cf_runs.each do |run|
-        next if cols_by_run[run.id].to_i.positive?
-
-        cols = cell_filtering_kept_cells_from_output_json(run, cf_step)
-        cols_by_run[run.id] = cols if cols.positive?
-      end
-
-      cols_by_run
     end
 
     def cell_filtering_kept_cells_from_output_json(run, step = nil)
@@ -17593,124 +17548,37 @@ class ProjectsController < ApplicationController
       @h_data = {}
       @h_data_json = nil
       @cell_filtering_discarded_indices = []
-      
+      project_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')) + @project.user_id.to_s + @project.key
+
       if @parsing_run
-        project_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')) + @project.user_id.to_s + @project.key
         loom_file = project_dir + 'parsing' + 'output.loom'
-        compressed_zip_annot_json_file = project_dir + 'parsing' + 'compressed_zip_annot.json'
-        
-        # Generate QC data file if it doesn't exist or is invalid
-        # First try to load existing file to check if it's valid
-        if File.exist?(compressed_zip_annot_json_file) && File.size(compressed_zip_annot_json_file) > 2
-          if @project.nber_cols && @project.nber_cols > 20000
-            @h_data_json = File.read(compressed_zip_annot_json_file)
-          else
-            loaded_data = Basic.safe_parse_json(File.read(compressed_zip_annot_json_file), {})
-            @h_data = loaded_data if loaded_data.is_a?(Hash) && !loaded_data.empty?
-          end
-        end
-        
-        # Generate if file doesn't exist or doesn't have all 5 metrics
-        file_exists = File.exist?(compressed_zip_annot_json_file)
-        file_valid = false
-        if file_exists
-          begin
-            file_valid = File.size(compressed_zip_annot_json_file) > 2
-          rescue => e
-            Rails.logger.warn("[prepare_cell_filtering_data] Error checking file size: #{e.message}")
-            file_valid = false
-          end
-        end
-        data_valid = @h_data && @h_data.keys.size == 5
-        
-        if !file_valid || !data_valid
-          Rails.logger.info("[prepare_cell_filtering_data] Generating QC data file from LOOM file")
-          
-          if File.exist?(loom_file)
-            # Use H5DataService to extract metadata (runs in docker container)
-            begin
-              h_cmd = {
-                "depth" => H5DataService.asap_command('-T', 'ExtractMetadata', '-loom', loom_file.to_s, '-meta', '/col_attrs/_Depth'),
-                "ribo" => H5DataService.asap_command('-T', 'ExtractMetadata', '-prec', '1', '-loom', loom_file.to_s, '-meta', '/col_attrs/_Ribosomal_Content'),
-                "mito" => H5DataService.asap_command('-T', 'ExtractMetadata', '-prec', '1', '-loom', loom_file.to_s, '-meta', '/col_attrs/_Mitochondrial_Content'),
-                "detected_genes" => H5DataService.asap_command('-T', 'ExtractMetadata', '-loom', loom_file.to_s, '-meta', '/col_attrs/_Detected_Genes'),
-                "protein_coding" => H5DataService.asap_command('-T', 'ExtractMetadata', '-prec', '1', '-loom', loom_file.to_s, '-meta', '/col_attrs/_Protein_Coding_Content')
-              }
-              
-              File.open(compressed_zip_annot_json_file, "w", encoding: 'ascii-8bit') do |fw|
-                h_cmd.each_key do |k|
-                  begin
-                    stdout, stderr, status = Open3.capture3(*h_cmd[k])
-                    if status.success? && !stdout.empty?
-                      tmp_json = stdout.gsub(/\n/, '').encode('ASCII', :replace => '0')
-                      parsed_data = Basic.safe_parse_json(tmp_json, {})
-                      if parsed_data['values'] && parsed_data['values'].is_a?(Array)
-                        # Convert values: multiply by 10 for float types, then pack as shorts
-                        values = parsed_data['values'].map { |e| (@h_float[k] == 1) ? (e * 10).to_i : e.to_i }
-                        packed = values.pack("S*")
-                        compressed = Zlib::Deflate.deflate(packed)
-                        encoded = Base64.encode64(compressed).gsub("\n", "")
-                        @h_data[k] = {'values' => encoded}
-                        Rails.logger.info("[prepare_cell_filtering_data] Extracted #{values.length} values for #{k}")
-                      end
-                    else
-                      Rails.logger.warn("[prepare_cell_filtering_data] Failed to extract #{k}: #{stderr}")
-                    end
-                  rescue => e
-                    Rails.logger.error("[prepare_cell_filtering_data] Error extracting #{k}: #{e.message}")
-                  end
-                end
-                fw.write(@h_data.to_json)
-              end
-              
-              Rails.logger.info("[prepare_cell_filtering_data] QC data file generated with #{@h_data.keys.size} metrics")
-            rescue => e
-              Rails.logger.error("[prepare_cell_filtering_data] Error generating QC data: #{e.message}")
-              Rails.logger.error("[prepare_cell_filtering_data] Backtrace: #{e.backtrace.first(5).join("\n")}")
-            end
-          else
-            Rails.logger.warn("[prepare_cell_filtering_data] LOOM file not found: #{loom_file}")
-          end
-        end
-        
-        # Load compressed data if it exists (after generation attempt)
-        if File.exist?(compressed_zip_annot_json_file) && File.size(compressed_zip_annot_json_file) > 2
-          if @project.nber_cols && @project.nber_cols > 20000
-            @h_data_json = File.read(compressed_zip_annot_json_file)
-            Rails.logger.info("[prepare_cell_filtering_data] Loaded h_data_json (large dataset mode), size: #{@h_data_json.length}")
-          else
-            loaded_data = Basic.safe_parse_json(File.read(compressed_zip_annot_json_file), {})
-            if loaded_data.is_a?(Hash) && !loaded_data.empty?
-              @h_data = loaded_data
-              Rails.logger.info("[prepare_cell_filtering_data] Loaded h_data with keys: #{@h_data.keys.inspect}, total keys: #{@h_data.keys.size}")
-            else
-              Rails.logger.warn("[prepare_cell_filtering_data] Failed to load h_data, got: #{loaded_data.class}")
-            end
-          end
-        else
-          Rails.logger.warn("[prepare_cell_filtering_data] QC data file doesn't exist or is too small: #{compressed_zip_annot_json_file}")
-        end
+        qc_file = project_dir + 'parsing' + 'compressed_zip_annot.json'
+        @h_data_json = cell_filtering_qc_json(loom_file, qc_file)
+        Rails.logger.warn("[prepare_cell_filtering_data] No QC data for #{loom_file}") if @h_data_json.blank?
       else
         Rails.logger.warn("[prepare_cell_filtering_data] No parsing run, cannot load QC data")
       end
 
-      # For completed cell filtering runs, derive discarded cell indices by comparing
-      # parsing and filtered CellID vectors. This keeps result plots accurate even when
-      # run attrs do not store discarded indices in a directly usable format.
+      # For a completed run, the results page colours the discarded cells. The run attrs list them; only when they
+      # are missing or do not match the kept-cell count are they derived by comparing the parsing and filtered CellIDs
+      # (two full string vectors, slow on a million cells).
       begin
         if @current_run && @current_run.status_id == 3 && @parsing_run
+          stored = cell_filtering_stored_discarded_indices(@current_run, project_dir)
+          kept = cell_filtering_kept_cells_from_output_json(@current_run, @step)
+          stored_matches = stored.any? && (kept <= 0 || @project.nber_cols.to_i <= 0 || stored.size + kept == @project.nber_cols.to_i)
           parsing_loom = project_dir + 'parsing' + 'output.loom'
           filtered_loom = project_dir + 'cell_filtering' + 'output.loom'
 
-          if File.exist?(parsing_loom) && File.exist?(filtered_loom)
+          if !stored_matches && File.exist?(parsing_loom) && File.exist?(filtered_loom)
             parsing_cells = H5DataService.get_metadata_vector(parsing_loom.to_s, '/col_attrs/CellID')
             filtered_cells = H5DataService.get_metadata_vector(filtered_loom.to_s, '/col_attrs/CellID')
 
             if parsing_cells.is_a?(Array) && filtered_cells.is_a?(Array) && parsing_cells.any?
-              kept = Set.new(filtered_cells.map { |v| v.to_s })
+              kept_ids = Set.new(filtered_cells.map { |v| v.to_s })
               @cell_filtering_discarded_indices = []
               parsing_cells.each_with_index do |cell_id, idx|
-                @cell_filtering_discarded_indices << idx unless kept.include?(cell_id.to_s)
+                @cell_filtering_discarded_indices << idx unless kept_ids.include?(cell_id.to_s)
               end
             end
           end
@@ -17741,6 +17609,116 @@ class ProjectsController < ApplicationController
       if @step
         @std_method = StdMethod.where(step_id: @step.id, obsolete: false).first
       end
+    end
+
+    # QC metrics of the parsed cells for the cell filtering page, as the JSON string the page embeds:
+    # {"format":2, "<metric>":{"values":<base64 deflated little-endian ints>,"bytes":2|4}, ...}.
+    # Percentages are stored x10. A metric uses 4 bytes per cell only when it exceeds 65,535 (depth often does; the
+    # older format wrapped it in 16 bits), else 2, to keep the embedded data small. The file is built once per parsing
+    # output (five ExtractMetadata calls, run in parallel) under a lock and written atomically; it is reused while it is
+    # newer than parsing/output.loom. It is written only when all five metrics were read, so a failure is retried.
+    CELL_FILTERING_QC_FORMAT = 2
+    CELL_FILTERING_QC_METRICS = {
+      'depth' => '/col_attrs/_Depth',
+      'ribo' => '/col_attrs/_Ribosomal_Content',
+      'mito' => '/col_attrs/_Mitochondrial_Content',
+      'detected_genes' => '/col_attrs/_Detected_Genes',
+      'protein_coding' => '/col_attrs/_Protein_Coding_Content'
+    }.freeze
+
+    def cell_filtering_qc_json(loom_file, qc_file)
+      cached = cell_filtering_qc_cached_json(loom_file, qc_file)
+      return cached if cached
+      return nil unless File.exist?(loom_file)
+
+      File.open("#{qc_file}.lock", File::RDWR | File::CREAT, 0o644) do |lock|
+        lock.flock(File::LOCK_EX)
+        cached = cell_filtering_qc_cached_json(loom_file, qc_file)
+        return cached if cached
+
+        h_data = cell_filtering_qc_extract(loom_file)
+        return nil if h_data.empty?
+
+        json = { 'format' => CELL_FILTERING_QC_FORMAT }.merge(h_data).to_json
+        if h_data.size == CELL_FILTERING_QC_METRICS.size
+          tmp = "#{qc_file}.tmp#{Process.pid}"
+          File.binwrite(tmp, json)
+          File.rename(tmp, qc_file)
+          Rails.logger.info("[prepare_cell_filtering_data] QC data file written: #{qc_file} (#{json.bytesize} bytes)")
+        else
+          Rails.logger.warn("[prepare_cell_filtering_data] Only #{h_data.keys.inspect} read; QC data file not cached")
+        end
+        json
+      end
+    rescue StandardError => e
+      Rails.logger.error("[prepare_cell_filtering_data] Error building QC data: #{e.class} - #{e.message}")
+      nil
+    end
+
+    def cell_filtering_qc_cached_json(loom_file, qc_file)
+      return nil unless File.exist?(qc_file) && File.size(qc_file) > 2
+      return nil if File.exist?(loom_file) && File.mtime(qc_file) < File.mtime(loom_file)
+      return nil unless File.open(qc_file, 'rb') { |f| f.read(32).to_s }.start_with?(%({"format":#{CELL_FILTERING_QC_FORMAT}))
+
+      File.read(qc_file)
+    rescue StandardError
+      nil
+    end
+
+    def cell_filtering_qc_extract(loom_file)
+      threads = CELL_FILTERING_QC_METRICS.map do |key, meta|
+        Thread.new do
+          args = ['-T', 'ExtractMetadata']
+          args += ['-prec', '1'] if @h_float[key] == 1
+          args += ['-loom', loom_file.to_s, '-meta', meta]
+          stdout, stderr, status = Open3.capture3(*H5DataService.asap_command(*args))
+          unless status.success? && !stdout.empty?
+            Rails.logger.warn("[prepare_cell_filtering_data] Failed to extract #{key}: #{stderr.to_s[0, 500]}")
+            next nil
+          end
+          values = Basic.safe_parse_json(stdout, {})['values']
+          next nil unless values.is_a?(Array)
+
+          ints = values.map do |e|
+            v = e.is_a?(Numeric) ? e : e.to_f
+            v = v * 10 if @h_float[key] == 1
+            v.to_f.finite? ? v.round.clamp(0, 4_294_967_295) : 0
+          end
+          bytes = (ints.max || 0) > 65_535 ? 4 : 2
+          packed = ints.pack(bytes == 4 ? 'V*' : 'v*')
+          [key, { 'values' => Base64.strict_encode64(Zlib::Deflate.deflate(packed)), 'bytes' => bytes }]
+        rescue StandardError => e
+          Rails.logger.error("[prepare_cell_filtering_data] Error extracting #{key}: #{e.class} - #{e.message}")
+          nil
+        end
+      end
+      threads.filter_map(&:value).to_h
+    end
+
+    # Discarded cell indices stored by a cell filtering run (attrs discarded_cols, else manually_discarded_cols; a
+    # write_in_file attr holds a SHA and the list is in <output_dir>/<attr>.json).
+    def cell_filtering_stored_discarded_indices(run, project_dir)
+      attrs = Basic.safe_parse_json(run.attrs_json.to_s, {})
+      step = @step || Step.find_by(id: run.step_id)
+      step_dir = project_dir + (step&.name.presence || 'cell_filtering')
+      output_dir = step&.multiple_runs ? (step_dir + run.id.to_s) : step_dir
+      %w[discarded_cols manually_discarded_cols].each do |name|
+        payload = attrs[name]
+        if payload.is_a?(String)
+          parsed = Basic.safe_parse_json(payload, nil)
+          payload = if !parsed.nil?
+                      parsed
+                    elsif File.exist?(output_dir + "#{name}.json")
+                      Basic.safe_parse_json(File.read(output_dir + "#{name}.json"), {})
+                    end
+        end
+        list = payload.is_a?(Hash) ? payload[name] : payload
+        indices = Array(list).filter_map { |v| Integer(v) rescue nil }
+        return indices if indices.any?
+      end
+      []
+    rescue StandardError
+      []
     end
 
     def prepare_doublet_calling_data
@@ -17971,6 +17949,7 @@ class ProjectsController < ApplicationController
         Rails.logger.error("[prepare_std_form_data] No docker image found for version #{@project.version}")
         @std_methods = []
         @h_unavailable_methods = {}
+        @h_unavailable_reasons = {}
         @h_obj_attrs_by_std_method = {}
         @h_std_methods_by_name = {}
         return
@@ -18008,6 +17987,7 @@ class ProjectsController < ApplicationController
       # Check available methods based on available annotations
       # Use the same logic as step unlocking - check if required datasets are available
       @h_unavailable_methods = {}
+      @h_unavailable_reasons = {} # std_method id => reasons shown next to the greyed-out method
 
       # Get data classes for validation
       h_data_classes = {}
@@ -18129,6 +18109,9 @@ class ProjectsController < ApplicationController
           # If this required parameter doesn't have a matching dataset, mark method as unavailable
           unless has_valid_dataset
             @h_unavailable_methods[std_method.id] = true
+            needed = format_valid_types(valid_types).presence || attr_config['label'].presence || attr_name.to_s
+            from = source_steps.map { |ssn| @h_steps_by_name[ssn]&.label.presence || ssn.to_s.humanize }.uniq
+            (@h_unavailable_reasons[std_method.id] ||= []) << "needs #{needed} from #{from.to_sentence(two_words_connector: ' or ', last_word_connector: ' or ')}"
             break # No need to check other parameters for this method
           end
         end
@@ -18137,16 +18120,17 @@ class ProjectsController < ApplicationController
       # Large selected input matrices: only steps/methods with large_dataset_ok may run.
       form_nber_cols = analysis_selected_matrix_nber_cols
       if Basic.large_dataset?(form_nber_cols)
-        blocked_any = false
+        blocked_labels = []
         @std_methods.each do |std_method|
           next if Basic.method_allowed_for_large_dataset?(std_method, form_nber_cols)
 
           @h_unavailable_methods[std_method.id] = true
-          blocked_any = true
+          (@h_unavailable_reasons[std_method.id] ||= []) << Basic.large_dataset_method_unavailable_reason(std_method)
+          blocked_labels << (std_method.label.presence || std_method.name)
         end
         # Shown only when the size greys out at least one method of this step.
-        if blocked_any
-          @large_dataset_method_notice = Basic.large_dataset_block_message(form_nber_cols)
+        if blocked_labels.any?
+          @large_dataset_method_notice = Basic.large_dataset_step_notice(form_nber_cols, blocked_labels)
           @de_large_dataset_method_notice = @large_dataset_method_notice if @step.name.to_s == 'de'
         end
       end

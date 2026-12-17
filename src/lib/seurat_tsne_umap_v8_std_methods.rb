@@ -45,6 +45,7 @@ module SeuratTsneUmapV8StdMethods
 
   SEED_USE_ATTR = {
     "seed_use" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Random seed (seed.use).",
       "widget" => "textfield",
@@ -98,6 +99,7 @@ module SeuratTsneUmapV8StdMethods
           "min_val" => 2
         },
         "metric" => {
+          "advanced" => true,
           "label" => "Distance metric",
           "description" => "Distance metric for the kNN graph (RunUMAP metric).",
           "widget" => "select",

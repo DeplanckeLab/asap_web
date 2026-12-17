@@ -50,24 +50,28 @@ module HvgV8StdMethods
       "min_val" => 1
     },
     "loess_span" => {
+      "advanced" => true,
       "label" => "Loess span",
       "widget" => "textfield",
       "description" => "Span of the loess fit of log(variance) on log(mean)",
       "default" => "0.3"
     },
     "clip_max" => {
+      "advanced" => true,
       "label" => "Clip max",
       "widget" => "textfield",
       "description" => "After standardization, values above this are clipped. auto: square root of the number of cells (Seurat's default)",
       "default" => "auto"
     },
     "mean_cutoff" => {
+      "advanced" => true,
       "label" => "Mean cutoff",
       "widget" => "textfield",
       "description" => "Min and max mean expression cutoffs as 'min,max' (e.g. '0.1,8')",
       "default" => "0.1,8"
     },
     "dispersion_cutoff" => {
+      "advanced" => true,
       "label" => "Dispersion cutoff",
       "widget" => "textfield",
       "description" => "Min and max dispersion cutoffs as 'min,max' (e.g. '1,Inf')",

@@ -65,6 +65,7 @@ module PcaV8StdMethods
     },
     "nber_dims" => SCANPY_NBER_DIMS_ATTR,
     "no_zero_center" => {
+      "advanced" => true,
       "label" => "Disable zero-centering",
       "description" => "Disable zero-centering in sc.pp.pca (default is zero-centering enabled).",
       "widget" => "checkbox",
@@ -72,6 +73,7 @@ module PcaV8StdMethods
       "default" => false
     },
     "svd_solver" => {
+      "advanced" => true,
       "label" => "SVD solver",
       "widget" => "select",
       "default" => "arpack",
@@ -79,6 +81,7 @@ module PcaV8StdMethods
       "not_null" => true
     },
     "random_state" => {
+      "advanced" => true,
       "label" => "Random seed",
       "widget" => "textfield",
       "type" => "int",
@@ -86,6 +89,7 @@ module PcaV8StdMethods
       "min_val" => 0
     },
     "chunked" => {
+      "advanced" => true,
       "label" => "Process in chunks",
       "description" => "Memory-efficient chunked processing.",
       "widget" => "checkbox",
@@ -93,6 +97,7 @@ module PcaV8StdMethods
       "default" => false
     },
     "chunk_size" => {
+      "advanced" => true,
       "label" => "Chunk size",
       "description" => "Chunk size when chunked processing is enabled.",
       "widget" => "textfield",
@@ -106,6 +111,7 @@ module PcaV8StdMethods
 
   SEURAT_ATTRS_JSON = SHARED_ATTRS_JSON.merge(
     "weight_by_var" => {
+      "advanced" => true,
       "label" => "Weight by variance",
       "description" => "Weight cell embeddings by variance (RunPCA weight.by.var).",
       "widget" => "checkbox",
@@ -113,6 +119,7 @@ module PcaV8StdMethods
       "default" => true
     },
     "seed_use" => {
+      "advanced" => true,
       "label" => "Random seed",
       "description" => "Random seed for RunPCA (seed.use).",
       "widget" => "textfield",

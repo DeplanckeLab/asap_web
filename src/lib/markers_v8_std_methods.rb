@@ -15,6 +15,7 @@ module MarkersV8StdMethods
   STD_METHOD_NAME = 'asap_markers'
 
   PREVIEW_CELL_FRACTION_ATTR = {
+    'advanced' => true,
     'label' => 'Preview cell fraction',
     'widget' => 'textfield',
     'type' => 'float',
@@ -27,6 +28,7 @@ module MarkersV8StdMethods
   }.freeze
 
   PREVIEW_MAX_CELLS_ATTR = {
+    'advanced' => true,
     'label' => 'Preview max cells',
     'widget' => 'textfield',
     'type' => 'integer',

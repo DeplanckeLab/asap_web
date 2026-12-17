@@ -1,6 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
 import consumer from "channels/consumer"
 import { formatNumberWithDelimiter } from "lib/number_format"
+import { archiveChoices } from "lib/archive_datasets"
 
 // Connects to data-controller="file-upload"
 export default class extends Controller {
@@ -1623,12 +1624,18 @@ export default class extends Controller {
   }
 
   buildArchiveFileSelectionUI(listFiles, detectedFormat) {
+    // 10x MTX triplets are offered as one dataset each (their matrix member), without barcodes / features.
+    const choices = archiveChoices(listFiles)
+    const mtxCount = choices.filter((c) => c.kind === 'mtx').length
+    const message = mtxCount > 0 && mtxCount === choices.length
+      ? `${mtxCount} MTX dataset${mtxCount > 1 ? 's' : ''} (matrix, barcodes and features files) found in this archive. Please select one to process:`
+      : 'Multiple files found in this archive. Please select one file to process:'
     let html = `
       <div class="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20 p-4 mb-4">
         <div class="flex items-center gap-3 mb-4">
           ${this.getFileFormatIcon(detectedFormat)}
           <p class="text-sm font-medium text-blue-900 dark:text-blue-200">
-            Multiple files found in this archive. Please select one file to process:
+            ${this.escapeHtml(message)}
           </p>
         </div>
         <div class="mb-4">
@@ -1636,16 +1643,16 @@ export default class extends Controller {
             id="archive-file-select"
             class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white text-sm"
           >
-            <option value="">Select a file from this archive</option>
+            <option value="">${mtxCount > 0 ? 'Select a dataset from this archive' : 'Select a file from this archive'}</option>
     `
     
-    listFiles.forEach((fileObj, index) => {
-      const filename = fileObj?.filename || fileObj || `File ${index + 1}`
+    choices.forEach(({ index, filename, label, kind }) => {
       const isSelected = this.selectedFileIndex === index
+      const text = kind === 'mtx' ? `${label} (MTX)` : label
       
       html += `
-            <option value="${index}" ${isSelected ? 'selected' : ''} data-filename="${this.escapeHtml(filename)}">
-              ${this.escapeHtml(filename)}
+            <option value="${index}" ${isSelected ? 'selected' : ''} data-filename="${this.escapeHtml(filename)}" title="${this.escapeHtml(filename)}">
+              ${this.escapeHtml(text)}
             </option>
       `
     })
@@ -1716,10 +1723,11 @@ export default class extends Controller {
           return
         }
         
-        // Store selected filename without extension for dataset label
-        let selectedFilenameWithoutExt = filename
+        // Store selected filename without extension for dataset label (an MTX dataset's own name, not its matrix file's)
+        const mtxChoice = archiveChoices(listFiles).find((c) => c.index === this.selectedFileIndex && c.kind === 'mtx')
+        let selectedFilenameWithoutExt = mtxChoice ? mtxChoice.label.split('/').pop() : filename
         const lastDotIndex = selectedFilenameWithoutExt.lastIndexOf('.')
-        if (lastDotIndex > 0) {
+        if (!mtxChoice && lastDotIndex > 0) {
           selectedFilenameWithoutExt = selectedFilenameWithoutExt.substring(0, lastDotIndex)
         }
         const previousSelection = this.selectedArchiveEntry || this.selectedDatasetName

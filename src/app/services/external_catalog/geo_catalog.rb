@@ -6,7 +6,7 @@ require 'json'
 
 module ExternalCatalog
   # GEO Series (GSE) catalog. Picks one matrix file per series:
-  # SC: loom > h5ad > RDS > MTX; bulk: counts table > archive
+  # SC: loom > h5ad > RDS > MTX > RAW archive; bulk: counts table > archive
   # (HT-seq series_matrix is metadata-only and is not cataloged).
   class GeoCatalog
     EUTILS = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils'.freeze
@@ -24,6 +24,10 @@ module ExternalCatalog
       single[- ]?cell|scRNA|snRNA|single[- ]?nucleus|10x\s*genomics|
       drop-?seq|smart-?seq|sci-RNA|CITE-seq|scATAC
     /xi.freeze
+    # GEO "suppfile" types (supplementary file formats of the series) that are single-cell matrices.
+    SC_SUPPFILE_TYPES = %w[MTX H5AD LOOM].freeze
+    # Supplementary types ASAP can read as a matrix inside a RAW.tar of a single-cell series.
+    SC_ARCHIVE_MATRIX_SUPPFILE_TYPES = %w[MTX H5AD LOOM RDS H5].freeze
 
     def initialize(logger: Rails.logger, email: ENV['NCBI_EMAIL'], api_key: ENV['NCBI_API_KEY'])
       @logger = logger
@@ -204,7 +208,7 @@ module ExternalCatalog
       return nil if ftp.blank?
 
       gdstype = summary['gdstype'].to_s
-      sc = single_cell_series?(title, gdstype)
+      sc = single_cell_series?(title, gdstype, summary['summary'], summary['suppfile'])
       return nil if mode.to_s == 'sc' && !sc
       return nil if mode.to_s == 'bulk' && sc
 
@@ -218,13 +222,19 @@ module ExternalCatalog
 
       files = list_geo_files(ftp, accession)
       companion_files = nil
+      n_datasets = nil
       if sc
         picked = FormatPriority.pick_geo_sc_file(files.map { |f| f[:name] })
+        # Per-sample matrices often exist only inside the series RAW.tar (e.g. GSE296540: one MTX
+        # triplet per sample); the import asks which member to use.
+        picked ||= sc_archive_file(files, summary['suppfile'])
         return nil unless picked
 
         name, kind = picked
         meta = files.find { |f| f[:name] == name }
         project_type = 'sc'
+        # A single-cell RAW.tar holds one matrix per sample: the count of datasets to choose from.
+        n_datasets = positive_int(summary['n_samples']) if kind == :archive_table
         if kind == :mtx
           companions = FormatPriority.find_mtx_companions(files.map { |f| f[:name] }, name)
           unless companions
@@ -258,7 +268,7 @@ module ExternalCatalog
       filesize = meta[:filesize].to_i
       filesize = remote_filesize(meta[:url]) if filesize <= 0
       # Tiny RAW.tar usually contains only a README, not a matrix.
-      return nil if !sc && kind == :archive_table && filesize < MIN_BULK_ARCHIVE_BYTES
+      return nil if kind == :archive_table && filesize < MIN_BULK_ARCHIVE_BYTES
 
       Entry.new(
         source: 'geo',
@@ -276,7 +286,8 @@ module ExternalCatalog
         pmids: pmids,
         identifiers: identifiers,
         source_page_url: "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=#{accession}",
-        companion_files: companion_files
+        companion_files: companion_files,
+        n_datasets: n_datasets
       )
     rescue StandardError => e
       @logger.warn("[ExternalCatalog::GeoCatalog] #{accession}: #{e.class} #{e.message}")
@@ -301,9 +312,24 @@ module ExternalCatalog
       [[], pmids, identifiers.compact]
     end
 
-    def single_cell_series?(title, gdstype)
-      text = "#{title} #{gdstype}"
-      text.match?(SC_HINT)
+    # Single-cell when the title, type or description says so, or when the series deposits sparse
+    # single-cell matrices (suppfile MTX / H5AD / LOOM) under a title that does not.
+    def single_cell_series?(title, gdstype, description = nil, suppfile = nil)
+      return true if "#{title} #{gdstype} #{description}".match?(SC_HINT)
+
+      (suppfile_types(suppfile) & SC_SUPPFILE_TYPES).any?
+    end
+
+    # "MTX, TSV" -> ["MTX", "TSV"]
+    def suppfile_types(suppfile)
+      suppfile.to_s.split(/[,;]/).map { |t| t.strip.upcase }.reject(&:blank?)
+    end
+
+    def sc_archive_file(files, suppfile)
+      return nil if (suppfile_types(suppfile) & SC_ARCHIVE_MATRIX_SUPPFILE_TYPES).empty?
+
+      name = files.map { |f| f[:name] }.find { |n| FormatPriority.geo_bulk_archive?(n) }
+      name && [name, :archive_table]
     end
 
     def extract_tax_id(summary)

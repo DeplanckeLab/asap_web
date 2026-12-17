@@ -23,6 +23,9 @@ module ExternalCatalog
     :collection_description,
     # Optional MTX sidecars: [{ role: 'barcodes'|'features', url:, filename: }, ...]
     :companion_files,
+    # Datasets the user chooses from in an archive (e.g. one matrix per sample in a GEO RAW.tar), when no
+    # single matrix size is known.
+    :n_datasets,
     keyword_init: true
   ) do
     def provider_name

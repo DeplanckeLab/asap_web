@@ -1072,6 +1072,20 @@ module ExternalCatalog
       paths = groups.map { |g| g['group'].to_s }.reject(&:blank?)
 
       if paths.empty?
+        # An archive the preparser did not open itself (e.g. a GEO RAW.tar with one MTX triplet per sample)
+        # lists its members in list_files and no group: a member must be chosen, never a project made of it.
+        members = archive_members_awaiting_choice(output, file_type)
+        if members.any?
+          if @ask_user_choice
+            raise NeedsUserChoice.new(
+              "Archive members (#{members.join(', ')}): waiting for a choice", reason: :archive, fu: fu,
+              organism_id: organism&.id
+            )
+          end
+
+          raise Error, "Archive members need a choice: #{members.join(', ')}"
+        end
+
         # Some formats still parse with empty list_groups in edge cases; persist type only.
         return [nil, {}, file_type]
       end
@@ -1148,6 +1162,13 @@ module ExternalCatalog
         nber_cols: selected && (selected['nber_cols'] || selected['nb_cells'])
       }
       [sel_name, dims, file_type]
+    end
+
+    # Members of an ARCHIVE* preparsing output (list_files), [] for any other format.
+    def archive_members_awaiting_choice(output, file_type)
+      return [] unless file_type.to_s.upcase.start_with?('ARCHIVE')
+
+      Basic.mtx_archive_list_paths(output['list_files'])
     end
 
     def normalize_sel_path(path)

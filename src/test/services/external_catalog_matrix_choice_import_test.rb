@@ -75,6 +75,29 @@ class ExternalCatalogMatrixChoiceImportTest < ActiveSupport::TestCase
     assert_equal 'RNA', importer(ask: false).send(:choose_matrix_selection!, @fu, nil).first
   end
 
+  # GEO RAW.tar with one MTX triplet per sample (e.g. GSE296540): preparsing lists the members, no group.
+  test 'UI import pauses for an archive whose members are only listed' do
+    members = %w[
+      GSM1_Rep1_barcodes.tsv.gz GSM1_Rep1_features.tsv.gz GSM1_Rep1_matrix.mtx.gz
+      GSM2_Rep2_barcodes.tsv.gz GSM2_Rep2_features.tsv.gz GSM2_Rep2_matrix.mtx.gz
+    ]
+    File.write(
+      @dir.join('output.json'),
+      { 'detected_format' => 'ARCHIVE', 'file_path' => 'input_file.tar', 'list_groups' => [],
+        'list_files' => members }.to_json
+    )
+    err = assert_raises(ExternalCatalog::ProjectImporter::NeedsUserChoice) do
+      importer(ask: true).send(:choose_matrix_selection!, @fu, nil)
+    end
+    assert_equal :archive, err.reason
+    assert_equal @fu, err.fu
+    assert_raises(ExternalCatalog::ProjectImporter::Error) { importer(ask: false).send(:choose_matrix_selection!, @fu, nil) }
+
+    # A format without groups and without archive members still goes on (type only).
+    File.write(@dir.join('output.json'), { 'detected_format' => 'MEX', 'list_groups' => [] }.to_json)
+    assert_equal [nil, {}, 'MEX'], importer(ask: true).send(:choose_matrix_selection!, @fu, nil)
+  end
+
   test 'batch import uses the recommended matrix and its dimensions' do
     sel, dims, file_type = importer(ask: false).send(:choose_matrix_selection!, @fu, nil)
     assert_equal '/layers/raw_count_cellbender', sel

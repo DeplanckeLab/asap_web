@@ -248,6 +248,8 @@
                 <%= number_with_delimiter(candidate.n_vars) %> genes
               <% elsif candidate.n_obs.to_i.positive? %>
                 <%= number_with_delimiter(candidate.n_obs) %> <%= candidate.matrix_obs_unit %>
+              <% elsif candidate.n_datasets %>
+                <%= pluralize(number_with_delimiter(candidate.n_datasets), 'dataset') %>
               <% elsif candidate.n_vars.to_i.positive? %>
                 <%= number_with_delimiter(candidate.n_vars) %> genes
               <% else %>

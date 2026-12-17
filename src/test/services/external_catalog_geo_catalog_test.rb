@@ -239,4 +239,62 @@ class ExternalCatalogGeoCatalogTest < ActiveSupport::TestCase
 
     assert_nil @catalog.send(:entry_from_summary, summary, mode: 'sc')
   end
+
+  # GSE296540: neutral title, "single-cell" only in the description, matrices only inside RAW.tar.
+  def gse296540_like_summary(overrides = {})
+    {
+      'accession' => 'GSE999020',
+      'title' => 'A High-Resolution Map Predicts Lineage and Birth Order Underlying Neuronal Identity',
+      'summary' => 'We have used single-cell RNA-sequencing to profile dissected central brains.',
+      'ftplink' => 'ftp://ftp.ncbi.nlm.nih.gov/geo/series/GSE999nnn/GSE999020/',
+      'gdstype' => 'Expression profiling by high throughput sequencing',
+      'suppfile' => 'MTX, TSV',
+      'n_samples' => 4,
+      'taxon' => 'Drosophila melanogaster',
+      'taxid' => '7227',
+      'pubmedids' => []
+    }.merge(overrides)
+  end
+
+  def stub_raw_tar_only(size: 498_964_480)
+    @catalog.define_singleton_method(:list_geo_files) do |_ftp, _accession|
+      [{ name: 'GSE999020_RAW.tar', url: 'https://example.com/GSE999020_RAW.tar', filesize: size }]
+    end
+  end
+
+  test 'entry_from_summary catalogs a single-cell RAW.tar series as sc, not bulk' do
+    stub_raw_tar_only
+    assert_nil @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'bulk')
+
+    entry = @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'sc')
+    assert entry
+    assert_equal 'sc', entry.project_type_tag
+    assert_equal :archive_table, entry.format_kind
+    assert_equal 'GSE999020_RAW.tar', entry.filename
+    assert_nil entry.n_obs
+    assert_equal 4, entry.n_datasets
+
+    candidate = ExternalCatalogCandidate.upsert_from_entry!(entry)
+    assert_equal 4, candidate.reload.n_datasets
+    assert_equal 4, candidate.to_entry.n_datasets
+  ensure
+    ExternalCatalogCandidate.where(source: 'geo', external_id: 'GSE999020').delete_all
+  end
+
+  test 'single-cell matrix types in suppfile mark a series sc without any wording' do
+    stub_raw_tar_only
+    summary = gse296540_like_summary('summary' => 'We profiled central brains.', 'suppfile' => 'H5AD')
+    assert_equal 'sc', @catalog.send(:entry_from_summary, summary, mode: 'all').project_type_tag
+
+    bulk = gse296540_like_summary('summary' => 'We profiled central brains.', 'suppfile' => 'TXT')
+    assert_equal 'bulk', @catalog.send(:entry_from_summary, bulk, mode: 'all').project_type_tag
+  end
+
+  test 'single-cell RAW.tar is skipped without a matrix suppfile type or when tiny' do
+    stub_raw_tar_only
+    assert_nil @catalog.send(:entry_from_summary, gse296540_like_summary('suppfile' => 'BAM, FASTQ'), mode: 'sc')
+
+    stub_raw_tar_only(size: 10_240)
+    assert_nil @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'sc')
+  end
 end

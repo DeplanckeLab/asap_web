@@ -788,8 +788,15 @@ class ExternalCatalogCandidate < ApplicationRecord
       collection_id: collection_id.presence || external_catalog_collection&.external_key,
       collection_title: external_catalog_collection&.title,
       collection_description: external_catalog_collection&.description,
-      companion_files: companion_files_from_attrs
+      companion_files: companion_files_from_attrs,
+      n_datasets: n_datasets
     )
+  end
+
+  # Datasets in the candidate's archive (one per GEO sample in a single-cell RAW.tar), nil when unknown.
+  def n_datasets
+    n = parsed_attrs['n_datasets'].to_i
+    n.positive? ? n : nil
   end
 
   def companion_files_from_attrs
@@ -850,6 +857,11 @@ class ExternalCatalogCandidate < ApplicationRecord
       attrs['companion_files'] = companions
     else
       attrs.delete('companion_files')
+    end
+    if entry.n_datasets.to_i.positive?
+      attrs['n_datasets'] = entry.n_datasets.to_i
+    else
+      attrs.delete('n_datasets')
     end
 
     record.assign_attributes(

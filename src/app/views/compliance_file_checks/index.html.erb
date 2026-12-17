@@ -143,6 +143,13 @@
 
     <div class="mt-6 hidden border-t border-gray-200 pt-6" data-isolated-compliance-target="resultWrap">
       <h2 class="text-xl font-semibold text-gray-900 mb-4">Validation Results</h2>
+      <div class="mb-4 hidden" data-isolated-compliance-target="shareWrap"></div>
+      <template data-isolated-compliance-target="shareTemplate">
+        <div class="rounded-lg border border-gray-200 bg-white p-4" data-controller="compliance-share-link"
+             data-compliance-share-link-url-value="">
+          <%= render 'standalone_compliance_checks/share_panel_body' %>
+        </div>
+      </template>
       <div data-isolated-compliance-target="resultBody"></div>
     </div>
   </div>

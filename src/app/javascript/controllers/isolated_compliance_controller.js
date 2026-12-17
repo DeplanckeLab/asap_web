@@ -38,6 +38,8 @@ class IsolatedComplianceController extends Controller {
     "transferProgressDetail",
     "resultWrap",
     "resultBody",
+    "shareWrap",
+    "shareTemplate",
     "detailModal",
     "detailDialog",
     "detailSplit",
@@ -830,6 +832,7 @@ class IsolatedComplianceController extends Controller {
         showResultBanner: true,
         revealResultWrap: true
       })
+      this.renderSharePanel(data.check_id)
       if (data.result?.schema_id && this.hasSchemaIdValue) {
         this.schemaIdValue = data.result.schema_id
       }
@@ -848,6 +851,19 @@ class IsolatedComplianceController extends Controller {
       this.restoreStatusText()
       this.runButtonTarget.disabled = false
     }
+  }
+
+  // Share link panel of the stored check (compliance-share-link controller); hidden when the check id is unknown.
+  renderSharePanel(checkId) {
+    if (!this.hasShareWrapTarget || !this.hasShareTemplateTarget) return
+
+    this.shareWrapTarget.replaceChildren()
+    this.shareWrapTarget.classList.toggle("hidden", !checkId)
+    if (!checkId) return
+
+    const panel = this.shareTemplateTarget.content.firstElementChild.cloneNode(true)
+    panel.dataset.complianceShareLinkEndpointValue = `/standalone_compliance_checks/${encodeURIComponent(checkId)}/share`
+    this.shareWrapTarget.appendChild(panel)
   }
 
   transferProgressDetailText(data) {

@@ -168,7 +168,13 @@ Rails.application.routes.draw do
   resources :ratings, only: [:index]
   resources :storage_usages, only: [:index]
   resources :server_errors, only: [:index, :show]
-  resources :standalone_compliance_checks, only: [:index, :show]
+  resources :standalone_compliance_checks, only: [:index, :show] do
+    member do
+      post :share
+      delete :share, action: :unshare
+    end
+  end
+  get '/compliance/shared/:token', to: 'standalone_compliance_checks#shared', as: :shared_standalone_compliance_check
   resources :external_catalog_candidates, only: [:index, :show, :destroy] do
     member do
       post :create_project

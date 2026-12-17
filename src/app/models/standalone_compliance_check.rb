@@ -127,4 +127,63 @@ class StandaloneComplianceCheck < ApplicationRecord
   def guest?
     user_id.blank?
   end
+
+  # The check's owner: the signed-in user who ran it, or for a guest check the browser session that ran it
+  # (sandbox_key). Admin catalog checks have no owner here (they are public anyway).
+  def owned_by?(user:, sandbox_key:)
+    return user_id == user.id if user && user_id.present?
+    return false if user_id.present? || admin_run?
+
+    key = sandbox_key.to_s.strip
+    key.present? && sandbox_key_value.present? && ActiveSupport::SecurityUtils.secure_compare(sandbox_key_value, key)
+  end
+
+  def shared?
+    share_token.present?
+  end
+
+  # Creates the share link token once; sharing again returns the same link until it is revoked. Written with SQL and
+  # read back from the database: a link is returned only once it is stored. (A Puma worker that loaded this model before
+  # the share_token column existed drops the attribute from update! without an error, and returned links that never
+  # worked.) Two concurrent requests get the same token: only the first write applies.
+  def ensure_share_token!
+    stored = self.class.where(id: id).pick(:share_token)
+    unless stored
+      self.class.where(id: id, share_token: nil)
+          .update_all(share_token: SecureRandom.urlsafe_base64(24), updated_at: Time.current)
+      stored = self.class.where(id: id).pick(:share_token)
+    end
+    raise ActiveRecord::ActiveRecordError, "Share link of check #{id} was not stored" if stored.blank?
+
+    sync_share_token_attribute(stored)
+    stored
+  rescue ActiveRecord::RecordNotUnique
+    retry
+  end
+
+  def revoke_share_token!
+    self.class.where(id: id).update_all(share_token: nil, updated_at: Time.current)
+    sync_share_token_attribute(nil)
+  end
+
+  def self.find_shared!(token)
+    token = token.to_s
+    raise ActiveRecord::RecordNotFound if token.length < 20
+
+    find_by!(share_token: token)
+  end
+
+  private
+
+  # Sets the in-memory value to the stored one, without marking it as a change to save.
+  def sync_share_token_attribute(value)
+    return unless has_attribute?(:share_token)
+
+    self[:share_token] = value
+    clear_attribute_changes([:share_token])
+  end
+
+  def sandbox_key_value
+    self[:sandbox_key].to_s.strip
+  end
 end

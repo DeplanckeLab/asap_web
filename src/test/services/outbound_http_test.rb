@@ -102,10 +102,45 @@ class OutboundHttpTest < ActiveSupport::TestCase
     assert_equal 'Could not connect to the remote server', error.message
   end
 
-  test 'a refusal from the egress proxy is reported as a blocked URL' do
-    answers = { 'http://files.example.org/f' => response(Net::HTTPServiceUnavailable, '503', 'X-Smokescreen-Error' => 'denied') }
+  # Smokescreen answers 407 when its rules refuse the destination, 502/504 when it cannot reach an allowed one.
+  test 'a refusal from the egress proxy (407) is reported as a blocked URL' do
+    answers = { 'http://files.example.org/f' => response(Net::HTTPProxyAuthenticationRequired, '407',
+                                                         'X-Smokescreen-Error' => "Egress proxying is denied to host 'x'") }
     assert_raises(OutboundUrlGuard::Blocked) do
       with_public_dns { OutboundHttp.get('http://files.example.org/f', transport: fake_transport(answers, [])) { |*| flunk } }
+    end
+  end
+
+  test 'a remote server the egress proxy could not reach is a network error, not a blocked URL' do
+    cases = {
+      ['502', 'Failed to connect to remote host: dial tcp 193.62.193.165:443: connect: connection refused'] =>
+        'The remote server refused the connection',
+      ['502', 'Timed out connecting to remote host: dial tcp 193.62.193.165:443: i/o timeout'] =>
+        'The remote server did not respond in time',
+      ['504', 'gateway timeout'] => 'The remote server did not respond in time',
+      ['502', 'Failed to resolve remote hostname'] => 'Could not connect to the remote server'
+    }
+    cases.each do |(code, reason), message|
+      answers = { 'http://files.example.org/f' => response(Net::HTTPBadGateway, code, 'X-Smokescreen-Error' => reason) }
+      error = assert_raises(OutboundHttp::Error) do
+        with_public_dns { OutboundHttp.get('http://files.example.org/f', transport: fake_transport(answers, [])) { |*| flunk } }
+      end
+      assert_equal message, error.message, reason
+    end
+  end
+
+  test 'an HTTPS tunnel the egress proxy did not open reports the same way' do
+    refused = response(Net::HTTPBadGateway, '502', 'X-Smokescreen-Error' => 'Failed to connect to remote host: connection refused')
+    tunnel = ->(_target, _headers, &_blk) { raise Net::HTTPFatalError.new('502 "Bad gateway"', refused) }
+    error = assert_raises(OutboundHttp::Error) do
+      with_public_dns { OutboundHttp.get('https://files.example.org/f', transport: tunnel) { |*| flunk } }
+    end
+    assert_equal 'The remote server refused the connection', error.message
+
+    denied = response(Net::HTTPProxyAuthenticationRequired, '407', 'X-Smokescreen-Error' => 'denied')
+    tunnel = ->(_target, _headers, &_blk) { raise Net::HTTPClientException.new('407', denied) }
+    assert_raises(OutboundUrlGuard::Blocked) do
+      with_public_dns { OutboundHttp.get('https://files.example.org/f', transport: tunnel) { |*| flunk } }
     end
   end
 

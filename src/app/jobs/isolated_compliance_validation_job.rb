@@ -40,7 +40,7 @@ class IsolatedComplianceValidationJob < ApplicationJob
     end
 
     result = service.validate
-    StandaloneComplianceCheckRecorder.record_completed!(
+    check = StandaloneComplianceCheckRecorder.record_completed!(
       task_id: task_id,
       result: result,
       filename: meta[:filename],
@@ -61,7 +61,9 @@ class IsolatedComplianceValidationJob < ApplicationJob
       message: result[:valid] ? 'Validation completed successfully' : 'Validation completed with issues',
       result: result,
       fu_id: fu_id,
-      fragments: fragments
+      fragments: fragments,
+      # The stored check, for the page's share link (POST /standalone_compliance_checks/:id/share).
+      check_id: check.id
     }.compact
     write_status(task_id, completed_payload)
     broadcast(task_id, completed_payload)

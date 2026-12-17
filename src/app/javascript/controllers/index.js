@@ -197,6 +197,9 @@ console.log('Compliance fix controller registered')
 import IsolatedComplianceController from "controllers/isolated_compliance_controller"
 application.register("isolated-compliance", IsolatedComplianceController)
 
+import ComplianceShareLinkController from "controllers/compliance_share_link_controller"
+application.register("compliance-share-link", ComplianceShareLinkController)
+
 import DnaAccessibilityUploadController from "controllers/dna_accessibility_upload_controller"
 application.register("dna-accessibility-upload", DnaAccessibilityUploadController)
 

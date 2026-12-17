@@ -46,9 +46,10 @@ class IsolatedComplianceValidationJobTest < TestBaseWithoutFixtures
 
     path = File.join(Dir.tmpdir, "isolated-compliance-#{SecureRandom.hex(4)}.loom")
     File.write(path, 'x')
+    written = []
 
     ScfairComplianceService.stub(:new, ->(**kwargs) { FakeComplianceService.new(**kwargs) }) do
-      IsolatedComplianceStatusStore.stub(:write, true) do
+      IsolatedComplianceStatusStore.stub(:write, ->(_task_id, payload) { written << payload }) do
         ActionCable.server.stub(:broadcast, true) do
           IsolatedComplianceValidationJob.perform_now(
             SecureRandom.uuid,
@@ -73,6 +74,8 @@ class IsolatedComplianceValidationJobTest < TestBaseWithoutFixtures
     assert_equal 'completed', record.status
     assert_equal true, record.admin_run
     assert_equal '203.0.113.50', record.creator_ip
+    # The completed status names the stored check, for the page's share link.
+    assert_equal record.id, written.reverse.find { |p| p[:status] == 'completed' }&.dig(:check_id)
     refute File.exist?(path), 'Remote URL downloads should be deleted after validation'
     assert_nil Fu.find_by(id: fu_id), 'Remote download Fu should be destroyed after validation'
   ensure

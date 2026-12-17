@@ -69,9 +69,9 @@ class OutboundHttp
       # A file-system error from the caller's block (e.g. ENOSPC while writing) is not a network failure.
       raise if in_caller_block && e.is_a?(SystemCallError)
 
-      proxy_denied = e.respond_to?(:response) && e.response && e.response['X-Smokescreen-Error'].present?
       Rails.logger.warn("[OutboundHttp] #{url}: #{e.class}: #{e.message}")
-      raise OutboundUrlGuard::Blocked, OutboundUrlGuard::BLOCKED_MESSAGE if proxy_denied
+      # An HTTPS tunnel the proxy did not open raises with the proxy's answer.
+      refuse_if_proxy_denied!(e.response) if e.respond_to?(:response) && e.response
       raise Error, network_error_message(e)
     end
 
@@ -118,12 +118,29 @@ class OutboundHttp
       raise Error, 'The server redirected to an invalid URL'
     end
 
-    # Smokescreen answers a refused plain-HTTP request itself, marked with this header.
-    def refuse_if_proxy_denied!(response)
-      return if response['X-Smokescreen-Error'].blank?
+    # Smokescreen marks its own answers with X-Smokescreen-Error: 407 when its egress rules refuse the destination
+    # (a blocked URL), 502 or 504 when it could not reach an allowed destination (the remote server refused the
+    # connection, was unreachable or did not answer): a network error, not a blocked URL.
+    PROXY_DENIED_STATUS = '407'
 
-      Rails.logger.warn("[OutboundHttp] egress proxy refused: #{response['X-Smokescreen-Error']}")
-      raise OutboundUrlGuard::Blocked, OutboundUrlGuard::BLOCKED_MESSAGE
+    def refuse_if_proxy_denied!(response)
+      reason = response['X-Smokescreen-Error'].to_s
+      return if reason.blank?
+
+      Rails.logger.warn("[OutboundHttp] egress proxy #{response.code}: #{reason}")
+      raise OutboundUrlGuard::Blocked, OutboundUrlGuard::BLOCKED_MESSAGE if response.code.to_s == PROXY_DENIED_STATUS
+
+      raise Error, proxy_unreachable_message(response.code.to_s, reason)
+    end
+
+    def proxy_unreachable_message(code, reason)
+      if code == '504' || reason.match?(/timeout|timed out/i)
+        'The remote server did not respond in time'
+      elsif reason.match?(/connection refused/i)
+        'The remote server refused the connection'
+      else
+        'Could not connect to the remote server'
+      end
     end
 
     def network_error_message(error)

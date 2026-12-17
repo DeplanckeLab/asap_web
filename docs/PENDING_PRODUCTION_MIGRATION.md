@@ -207,6 +207,12 @@ asap_run v8.11 is rebuilt from the updated `Dockerfile.v8.11` (asap_run commits 
   AnnData-Zarr stores (`.zarr.zip` uploads and file checks), and so do
   preparsing/parsing of `.zarr.zip` uploads.
 - openTSNE 1.0.4, for t-SNE from 100,000 cells.
+- glmGamPoi 1.22.0 (Bioconductor 3.22), the model fit SCTransform v2 expects. Without
+  it, sctransform fitted each gene with MASS, slower, and the runs showed "iteration
+  limit reached", "alternation limit reached" and "NaNs produced". SCTransform results
+  change very slightly (tested on 120,000 cells: 2,947 of the 3,000 variable genes
+  unchanged, per-gene correlation at least 0.9998). Its install line sits after the
+  Python packages, so the rebuild does not reinstall the other R packages.
 - The scripts that run the v8 single-cell methods on up to about 1 million cells
   (tested on 1,074,610 cells x 30,000 genes).
 

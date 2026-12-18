@@ -34,7 +34,7 @@
 # Not done here (release-specific or optional, see docs/PENDING_PRODUCTION_MIGRATION.md):
 #   asap_data:load_genome_sequences, retag_asap_run_major.sh, .env changes.
 
-set -euo pipefail
+set -Eeuo pipefail  # -E: the ERR trap below also fires inside the phase functions
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=asap_run_common.sh
@@ -109,7 +109,8 @@ phase_preflight() {
 
   echo "Prod runs ${prod_head:0:8}; dev runs ${DEV_COMMIT:0:8}."
   echo "Commits to deploy: $(git -C "${PROD_DIR}" rev-list --count "${prod_head}..${DEV_COMMIT}")"
-  git -C "${PROD_DIR}" log --oneline "${prod_head}..${DEV_COMMIT}" | head -20
+  # git stops after 20 itself: "| head -20" killed git log with SIGPIPE, which pipefail turned into a silent exit
+  git -C "${PROD_DIR}" log --oneline -20 "${prod_head}..${DEV_COMMIT}"
   echo "New migrations:"
   git -C "${PROD_DIR}" diff --name-only --diff-filter=A "${prod_head}" "${DEV_COMMIT}" -- src/db/migrate | sed 's/^/  /'
   echo "asap_run pin: dev $(dev_rb 'puts "RESULT=#{DockerImage.where.not(runtime_tag: nil).pluck(:tag, :runtime_tag).inspect}"'), prod $(prod_rb 'puts "RESULT=#{DockerImage.where.not(runtime_tag: nil).pluck(:tag, :runtime_tag).inspect}"')"

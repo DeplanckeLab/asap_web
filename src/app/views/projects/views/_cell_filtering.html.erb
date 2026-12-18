@@ -90,7 +90,7 @@
       # Prepare JSON data for Stimulus controller
       h_data_for_stimulus = (@h_data_json.present?) ? @h_data_json : (@h_data.present? ? @h_data.to_json : '{}')
       h_float_for_stimulus = @h_float.to_json
-      list_p_for_stimulus = @list_p.map { |e| { name: e[:name], type: e[:type].to_s } }.to_json
+      list_p_for_stimulus = @list_p.map { |e| { name: e[:name], type: e[:type].to_s, label: e[:label].to_s } }.to_json
     %>
     <script nonce="<%= content_security_policy_nonce %>">
       // Set data for Stimulus controller (avoiding HTML attribute escaping issues)

@@ -130,6 +130,7 @@ export default class extends Controller {
     if (attempt >= 100) {
       console.error("cell-filtering: dependencies not ready after waiting", status);
       this.updateCounts(0, 0);
+      if (!status.hasData) this.showPlotMessage("The QC values could not be read for this dataset. Reload the page to try again.");
       return;
     }
 
@@ -184,6 +185,7 @@ export default class extends Controller {
     if (metricKeys.length === 0) {
       console.error("cell-filtering: no QC data available");
       this.updateCounts(0, 0);
+      this.showPlotMessage("The QC values could not be read for this dataset. Reload the page to try again.");
       return false;
     }
     this.h_data = hData;
@@ -198,9 +200,10 @@ export default class extends Controller {
     return true;
   }
 
+  // Cells in the QC data: the length of any metric that was read (the server leaves out a metric it could not read).
   nCells() {
-    const depth = this.h_data && this.h_data.depth && this.h_data.depth.values;
-    return depth ? depth.length : 0;
+    const entry = Object.values(this.h_data || {}).find((e) => e && e.values && typeof e.values !== 'string');
+    return entry ? entry.values.length : (this.nber_cells || 0);
   }
 
   // Each metric arrives as base64 of deflated little-endian unsigned ints: 2 bytes (older files, and percentages
@@ -295,11 +298,12 @@ export default class extends Controller {
       list_manually_discarded.sort((a, b) => a - b);
 
       // QC thresholds: "lower" discards cells at or below the value, "greater" at or above it.
+      const missingMetrics = [];
       (this.list_p || []).forEach((p) => {
         if (p.type !== 'lower' && p.type !== 'greater') return;
         if (!this.isFilterEnabled(document.getElementById('disable-btn-' + p.name))) return;
         const metric = this.h_data[p.name];
-        if (!metric || !metric.values) return;
+        if (!metric || !metric.values) { missingMetrics.push(p.label || p.name); return; }
         const input = document.getElementById(p.name + '_value');
         const threshold = parseFloat(input ? input.value : '');
         if (Number.isNaN(threshold)) return;
@@ -312,6 +316,7 @@ export default class extends Controller {
         }
       });
 
+      this.missingThresholdMetrics = missingMetrics;
       const list_discarded = [];
       for (let i = 0; i < n; i++) if (discarded[i]) list_discarded.push(i);
       this.discarded = discarded;
@@ -386,6 +391,11 @@ export default class extends Controller {
 
   applySubmitAvailability() {
     if (!this.hasSubmitButtonTarget) return;
+    const missing = this.missingThresholdMetrics || [];
+    if (missing.length > 0) {
+      this.setSubmitButtonState(true, `The QC values of ${missing.join(', ')} could not be read: reload the page to try again.`);
+      return;
+    }
     const disabled = this.lastDiscardedCount <= 0;
     this.setSubmitButtonState(disabled, disabled ? "At least one discarded cell is required." : "");
   }
@@ -500,7 +510,7 @@ export default class extends Controller {
       console.error("Plotly is not loaded");
       return;
     }
-    if (!this.h_data || !this.h_data.depth || !this.h_data.depth.values) return;
+    if (!this.h_data) return;
 
     let traces = [];
     let layout = {};
@@ -515,7 +525,7 @@ export default class extends Controller {
       layout = { title: this.sampledTitle(title, r.sampled), xaxis: { title: xTitle }, yaxis: { title: yTitle }, hovermode: "closest" };
     };
 
-    if (plot_i == 1) {
+    if (plot_i == 1 && this.h_data.depth && this.h_data.depth.values) {
       const vals = this.h_data.depth.values;
       const order = this.depthOrder();
       const ranks = this.depthRanks(vals.length);
@@ -552,8 +562,13 @@ export default class extends Controller {
       scatter('depth', 'detected_genes', 'Depth vs Detected genes', 'Depth', 'Detected genes');
     }
 
+    if (traces.length === 0) {
+      this.showPlotMessage("These QC values could not be read for this dataset. Reload the page to try again.");
+      return;
+    }
     if (traces.length > 0) {
       const plotEl = document.getElementById("cell_filtering_plotly_plot");
+      if (plotEl && plotEl.dataset.messageShown) { plotEl.innerHTML = ""; delete plotEl.dataset.messageShown; }
       const plotHeight = plotEl ? Math.max(plotEl.clientHeight, 320) : 400;
 
       layout.autosize = true;
@@ -566,6 +581,18 @@ export default class extends Controller {
         responsive: true
       });
     }
+  }
+
+  showPlotMessage(text) {
+    const plotEl = document.getElementById("cell_filtering_plotly_plot");
+    if (!plotEl) return;
+    if (typeof Plotly !== 'undefined' && plotEl.data) Plotly.purge(plotEl);
+    plotEl.innerHTML = "";
+    const p = document.createElement("p");
+    p.className = "p-4 text-sm text-gray-600";
+    p.textContent = text;
+    plotEl.appendChild(p);
+    plotEl.dataset.messageShown = "1";
   }
 
   resizePlot() {

@@ -17529,9 +17529,11 @@ class ProjectsController < ApplicationController
     # QC metrics of the parsed cells for the cell filtering page, as the JSON string the page embeds:
     # {"format":2, "<metric>":{"values":<base64 deflated little-endian ints>,"bytes":2|4}, ...}.
     # Percentages are stored x10. A metric uses 4 bytes per cell only when it exceeds 65,535 (depth often does; the
-    # older format wrapped it in 16 bits), else 2, to keep the embedded data small. The file is built once per parsing
-    # output (five ExtractMetadata calls, run in parallel) under a lock and written atomically; it is reused while it is
-    # newer than parsing/output.loom. It is written only when all five metrics were read, so a failure is retried.
+    # older format wrapped it in 16 bits), else 2, to keep the embedded data small. The file is built from one
+    # ExtractMetadata call per metric under a lock, written atomically, and reused while it is newer than
+    # parsing/output.loom. On production some of the parallel calls fail now and then, so every metric read is kept in
+    # the file, a failed one is retried at once on its own, and a metric still missing is extracted again at the next
+    # visit (only that one).
     CELL_FILTERING_QC_FORMAT = 2
     CELL_FILTERING_QC_METRICS = {
       'depth' => '/col_attrs/_Depth',
@@ -17542,26 +17544,34 @@ class ProjectsController < ApplicationController
     }.freeze
 
     def cell_filtering_qc_json(loom_file, qc_file)
-      cached = cell_filtering_qc_cached_json(loom_file, qc_file)
-      return cached if cached
-      return nil unless File.exist?(loom_file)
+      cached = cell_filtering_qc_cached(loom_file, qc_file)
+      return cached[:json] if cached && cached[:complete]
+      return cached&.dig(:json) unless File.exist?(loom_file)
 
       File.open("#{qc_file}.lock", File::RDWR | File::CREAT, 0o644) do |lock|
         lock.flock(File::LOCK_EX)
-        cached = cell_filtering_qc_cached_json(loom_file, qc_file)
-        return cached if cached
+        cached = cell_filtering_qc_cached(loom_file, qc_file)
+        return cached[:json] if cached && cached[:complete]
 
-        h_data = cell_filtering_qc_extract(loom_file)
+        h_data = cached ? cached[:metrics] : {}
+        missing = CELL_FILTERING_QC_METRICS.keys - h_data.keys
+        read = cell_filtering_qc_extract(loom_file, missing)
+        retry_keys = missing - read.keys
+        read.merge!(cell_filtering_qc_extract(loom_file, retry_keys, parallel: false)) if retry_keys.any?
+        h_data = h_data.merge(read)
         return nil if h_data.empty?
 
-        json = { 'format' => CELL_FILTERING_QC_FORMAT }.merge(h_data).to_json
-        if h_data.size == CELL_FILTERING_QC_METRICS.size
-          tmp = "#{qc_file}.tmp#{Process.pid}"
+        ordered = CELL_FILTERING_QC_METRICS.keys.filter_map { |k| [k, h_data[k]] if h_data.key?(k) }.to_h
+        json = { 'format' => CELL_FILTERING_QC_FORMAT }.merge(ordered).to_json
+        if read.any?
+          tmp = "#{qc_file}.tmp#{SecureRandom.hex(6)}"
           File.binwrite(tmp, json)
           File.rename(tmp, qc_file)
-          Rails.logger.info("[prepare_cell_filtering_data] QC data file written: #{qc_file} (#{json.bytesize} bytes)")
-        else
-          Rails.logger.warn("[prepare_cell_filtering_data] Only #{h_data.keys.inspect} read; QC data file not cached")
+          Rails.logger.info("[prepare_cell_filtering_data] QC data file written: #{qc_file} (#{ordered.keys.join(', ')})")
+        end
+        still_missing = CELL_FILTERING_QC_METRICS.keys - ordered.keys
+        if still_missing.any?
+          Rails.logger.warn("[prepare_cell_filtering_data] Not read: #{still_missing.inspect}; retried at the next visit")
         end
         json
       end
@@ -17570,25 +17580,32 @@ class ProjectsController < ApplicationController
       nil
     end
 
-    def cell_filtering_qc_cached_json(loom_file, qc_file)
+    # The QC file when it is newer than the Loom and in the current format: { json:, metrics:, complete: }, else nil.
+    def cell_filtering_qc_cached(loom_file, qc_file)
       return nil unless File.exist?(qc_file) && File.size(qc_file) > 2
       return nil if File.exist?(loom_file) && File.mtime(qc_file) < File.mtime(loom_file)
       return nil unless File.open(qc_file, 'rb') { |f| f.read(32).to_s }.start_with?(%({"format":#{CELL_FILTERING_QC_FORMAT}))
 
-      File.read(qc_file)
+      json = File.read(qc_file)
+      h = JSON.parse(json)
+      metrics = h.slice(*CELL_FILTERING_QC_METRICS.keys).select { |_k, v| v.is_a?(Hash) && v['values'].is_a?(String) }
+      { json: json, metrics: metrics, complete: metrics.size == CELL_FILTERING_QC_METRICS.size }
     rescue StandardError
       nil
     end
 
-    def cell_filtering_qc_extract(loom_file)
-      threads = CELL_FILTERING_QC_METRICS.map do |key, meta|
-        Thread.new do
+    # { metric => encoded entry } for the metrics read; parallel: one thread per metric.
+    def cell_filtering_qc_extract(loom_file, keys = CELL_FILTERING_QC_METRICS.keys, parallel: true)
+      work = lambda do |key|
+        begin
+          meta = CELL_FILTERING_QC_METRICS.fetch(key)
           args = ['-T', 'ExtractMetadata']
           args += ['-prec', '1'] if @h_float[key] == 1
           args += ['-loom', loom_file.to_s, '-meta', meta]
           stdout, stderr, status = Open3.capture3(*H5DataService.asap_command(*args))
           unless status.success? && !stdout.empty?
-            Rails.logger.warn("[prepare_cell_filtering_data] Failed to extract #{key}: #{stderr.to_s[0, 500]}")
+            Rails.logger.warn("[prepare_cell_filtering_data] Failed to extract #{key} (exit #{status.exitstatus.inspect}): " \
+                              "#{stderr.to_s[0, 500]}#{stdout.to_s[0, 300]}")
             next nil
           end
           values = Basic.safe_parse_json(stdout, {})['values']
@@ -17607,7 +17624,8 @@ class ProjectsController < ApplicationController
           nil
         end
       end
-      threads.filter_map(&:value).to_h
+      results = parallel ? keys.map { |k| Thread.new { work.call(k) } }.map(&:value) : keys.map { |k| work.call(k) }
+      results.compact.to_h
     end
 
     # Discarded cell indices stored by a cell filtering run (attrs discarded_cols, else manually_discarded_cols; a

@@ -2,8 +2,8 @@ require "test_helper"
 require "minitest/mock"
 require "tmpdir"
 
-# The cell filtering QC file (parsing/compressed_zip_annot.json) is built once from five ExtractMetadata calls and
-# reused while it is newer than parsing/output.loom.
+# The cell filtering QC file (parsing/compressed_zip_annot.json) is built from one ExtractMetadata call per metric and
+# reused while it is newer than parsing/output.loom; a metric that fails is retried, and kept out until it is read.
 class CellFilteringQcCacheTest < ActiveSupport::TestCase
   METAS = {
     "/col_attrs/_Depth" => [70_000, 1_500_000, 12],
@@ -25,12 +25,20 @@ class CellFilteringQcCacheTest < ActiveSupport::TestCase
 
   teardown { FileUtils.remove_entry(@dir) }
 
-  def fake_capture(fail_meta: nil)
+  # fail_meta fails fail_times times (nil: always), then succeeds; @metas_called lists every metric extracted.
+  def fake_capture(fail_meta: nil, fail_times: nil)
+    @metas_called ||= []
+    failures = 0
     lambda do |*cmd|
       @calls += 1
       meta = cmd[cmd.index("-meta") + 1]
-      ok = meta != fail_meta
-      status = Struct.new(:ok) { def success? = ok }.new(ok)
+      @metas_called << meta
+      ok = true
+      if meta == fail_meta && (fail_times.nil? || failures < fail_times)
+        failures += 1
+        ok = false
+      end
+      status = Struct.new(:ok) { def success? = ok; def exitstatus = ok ? 0 : 1 }.new(ok)
       [ok ? { "values" => METAS.fetch(meta) }.to_json : "", ok ? "" : "boom", status]
     end
   end
@@ -73,14 +81,44 @@ class CellFilteringQcCacheTest < ActiveSupport::TestCase
     assert JSON.parse(File.read(@qc))["format"] == 2
   end
 
-  test "a failed metric is shown but not cached, so the next visit retries" do
-    json = Open3.stub(:capture3, fake_capture(fail_meta: "/col_attrs/_Ribosomal_Content")) do
+  test "a metric failing once in the parallel calls is retried on its own and the file is complete" do
+    json = Open3.stub(:capture3, fake_capture(fail_meta: "/col_attrs/_Depth", fail_times: 1)) do
       @controller.send(:cell_filtering_qc_json, @loom, @qc)
     end
+    assert_equal 6, @calls, "5 parallel calls and 1 retry"
+    assert_equal [70_000, 1_500_000, 12], decode(JSON.parse(json), "depth")
+    assert_equal json, File.read(@qc)
+  end
+
+  test "a metric still failing is left out, the others are kept, and only it is extracted at the next visit" do
+    failing = fake_capture(fail_meta: "/col_attrs/_Ribosomal_Content")
+    json = Open3.stub(:capture3, failing) { @controller.send(:cell_filtering_qc_json, @loom, @qc) }
     h = JSON.parse(json)
-    assert_equal %w[depth detected_genes mito protein_coding format].sort, h.keys.sort
-    refute File.exist?(@qc)
+    assert_equal %w[depth detected_genes format mito protein_coding], h.keys.sort
+    assert_equal 6, @calls
+    assert_equal json, File.read(@qc), "the metrics read are cached"
+    assert json.start_with?('{"format":2')
     assert_empty Dir.children(@dir).grep(/\.tmp/)
+
+    @metas_called = []
+    json2 = Open3.stub(:capture3, fake_capture) { @controller.send(:cell_filtering_qc_json, @loom, @qc) }
+    assert_equal ["/col_attrs/_Ribosomal_Content"], @metas_called
+    assert_equal [400, 25, 71], decode(JSON.parse(json2), "ribo")
+    assert_equal %w[depth ribo mito detected_genes protein_coding], JSON.parse(File.read(@qc)).keys - ["format"]
+
+    @metas_called = []
+    Open3.stub(:capture3, fake_capture) { @controller.send(:cell_filtering_qc_json, @loom, @qc) }
+    assert_empty @metas_called, "a complete file is not rebuilt"
+  end
+
+  test "nothing read: no file and nil" do
+    always = lambda do |*_cmd|
+      @calls += 1
+      ["", "boom", Struct.new(:x) { def success? = false; def exitstatus = 1 }.new(0)]
+    end
+    assert_nil Open3.stub(:capture3, always) { @controller.send(:cell_filtering_qc_json, @loom, @qc) }
+    assert_equal 10, @calls
+    refute File.exist?(@qc)
   end
 
   test "stored discarded indices are read from attrs or the write_in_file JSON" do

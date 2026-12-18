@@ -40,13 +40,18 @@ module ExternalCatalog
     # Spatial first when present, then UMAP, t-SNE, PCA, else the first 2D embedding.
     PREFERRED_EMBEDDING_METHODS = %i[spatial umap tsne pca].freeze
 
+    # Providers whose catalog entries are one dataset per file: importing them never asks how many datasets
+    # their file holds (several matrices of one H5AD still go to the form).
+    SINGLE_DATASET_SOURCES = %w[cellxgene ebi_sc broad_scp matkp hca hubmap allen_abc bgee].freeze
+
     class Error < StandardError; end
     class SkipEntry < StandardError; end
 
     # Raised (only when the importer was built with ask_user_choice: true) once the file is downloaded and
     # preparsed, when the import needs the user: species missing from the catalog or not in ASAP (reason
     # :organism), several H5AD matrices without /raw/X (:matrix), a text matrix whose delimiter / gene column /
-    # header must be checked (:text), several archive members (:archive) or datasets (:dataset). The download
+    # header must be checked (:text), several archive members (:archive) or datasets (:dataset), or an archive /
+    # H5AD / RDS whose number of datasets is not known (:unknown_datasets). The download
     # is kept (fu): the user continues in the project form, and complete_form_import finishes the import.
     class NeedsUserChoice < StandardError
       attr_reader :reason, :fu, :organism_id, :suggested_organism_id, :suggestion, :tax_id, :organism_label
@@ -220,6 +225,14 @@ module ExternalCatalog
         raise NeedsUserChoice.new(
           "Text matrix Fu##{fu.id}: waiting for its parsing parameters", reason: :text, fu: fu, organism_id: organism.id
         )
+      end
+      if dataset_count_unknown?(entry)
+        message = "#{entry.filename}: number of datasets not known (#{entry.n_datasets.inspect}): waiting for a choice"
+        if @ask_user_choice
+          raise NeedsUserChoice.new(message, reason: :unknown_datasets, fu: fu, organism_id: organism.id)
+        end
+
+        raise SkipEntry, message
       end
       report_progress!(step: 'preparsing')
       sel_name, dims, file_type = choose_matrix_selection!(fu, organism)
@@ -562,8 +575,21 @@ module ExternalCatalog
       raise SkipEntry, message
     end
 
+    # An archive (tar / tgz), H5AD or RDS may hold several datasets. Unless its provider records one dataset per
+    # file (SINGLE_DATASET_SOURCES) or the catalog listed exactly one (entry.n_datasets), the user checks its
+    # content in the project form; a batch import skips it rather than guess.
+    def dataset_count_unknown?(entry)
+      return false if SINGLE_DATASET_SOURCES.include?(entry.source.to_s)
+      return false if entry.n_datasets.to_i == 1
+
+      kind = entry.format_kind.to_s
+      name = entry.filename.to_s.downcase
+      %w[h5ad rds archive_table].include?(kind) || name.end_with?('.tar', '.tar.gz', '.tgz')
+    end
+
     def h5ad_entry?(entry)
-      entry.format_kind.to_s == 'h5ad' && normalized_mtx_companions(entry).nil?
+      entry.format_kind.to_s == 'h5ad' && normalized_mtx_companions(entry).nil? &&
+        !entry.filename.to_s.downcase.end_with?('.gz')
     end
 
     # Text matrices the importer rewrites itself (GEO tables, MATKP) have fixed parsing parameters.

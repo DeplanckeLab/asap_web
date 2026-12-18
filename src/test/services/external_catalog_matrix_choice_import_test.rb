@@ -98,6 +98,34 @@ class ExternalCatalogMatrixChoiceImportTest < ActiveSupport::TestCase
     assert_equal [nil, {}, 'MEX'], importer(ask: true).send(:choose_matrix_selection!, @fu, nil)
   end
 
+  def entry(source:, format_kind:, filename:, n_datasets: nil)
+    ExternalCatalog::Entry.new(source: source, external_id: 'X1', format_kind: format_kind, filename: filename,
+                               n_datasets: n_datasets)
+  end
+
+  test 'archives, H5AD and RDS of unknown dataset count go to the form' do
+    imp = importer(ask: true)
+    unknown = ->(e) { imp.send(:dataset_count_unknown?, e) }
+
+    # GEO files whose content the catalog does not list.
+    assert unknown.(entry(source: 'geo', format_kind: 'h5ad', filename: 'GSE1_atlas.h5ad'))
+    assert unknown.(entry(source: 'geo', format_kind: 'h5ad', filename: 'GSE1_atlas.h5ad.gz'))
+    assert unknown.(entry(source: 'geo', format_kind: 'rds', filename: 'GSE1_seurat.rds.gz'))
+    assert unknown.(entry(source: 'geo', format_kind: 'archive_table', filename: 'GSE1_filtered_feature_bc_matrix.tar.gz'))
+    assert unknown.(entry(source: 'geo', format_kind: 'archive_table', filename: 'GSE1_RAW.tar'))
+    # Listed RAW.tar: several datasets still need a choice, exactly one does not.
+    assert unknown.(entry(source: 'geo', format_kind: 'archive_table', filename: 'GSE1_RAW.tar', n_datasets: 3))
+    refute unknown.(entry(source: 'geo', format_kind: 'archive_table', filename: 'GSE1_RAW.tar', n_datasets: 1))
+
+    # A single matrix file, a counts table, and providers with one dataset per file.
+    refute unknown.(entry(source: 'geo', format_kind: 'mtx', filename: 'GSE1_matrix.mtx.gz'))
+    refute unknown.(entry(source: 'geo', format_kind: 'counts_table', filename: 'GSE1_counts.txt.gz'))
+    %w[cellxgene ebi_sc broad_scp matkp hca hubmap allen_abc bgee].each do |source|
+      refute unknown.(entry(source: source, format_kind: 'h5ad', filename: 'a.h5ad')), source
+    end
+    refute unknown.(entry(source: 'matkp', format_kind: 'zip', filename: 'a.zip'))
+  end
+
   test 'batch import uses the recommended matrix and its dimensions' do
     sel, dims, file_type = importer(ask: false).send(:choose_matrix_selection!, @fu, nil)
     assert_equal '/layers/raw_count_cellbender', sel

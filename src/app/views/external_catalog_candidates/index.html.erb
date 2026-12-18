@@ -250,6 +250,11 @@
                 <%= number_with_delimiter(candidate.n_obs) %> <%= candidate.matrix_obs_unit %>
               <% elsif candidate.n_datasets %>
                 <%= pluralize(number_with_delimiter(candidate.n_datasets), 'dataset') %>
+                <% if (cells = candidate.archive_matrices_with_dims.map { |m| m['nber_cols'].to_i }).any? %>
+                  <span class="block text-xs text-gray-500" title="Cells per matrix, read from the MTX headers">
+                    <%= number_with_delimiter(cells.min) %><% if cells.max != cells.min %>–<%= number_with_delimiter(cells.max) %><% end %> cells
+                  </span>
+                <% end %>
               <% elsif candidate.n_vars.to_i.positive? %>
                 <%= number_with_delimiter(candidate.n_vars) %> genes
               <% else %>

@@ -256,14 +256,40 @@ class ExternalCatalogGeoCatalogTest < ActiveSupport::TestCase
     }.merge(overrides)
   end
 
-  def stub_raw_tar_only(size: 498_964_480)
+  def stub_raw_tar_only(size: 498_964_480, filelist: nil)
     @catalog.define_singleton_method(:list_geo_files) do |_ftp, _accession|
-      [{ name: 'GSE999020_RAW.tar', url: 'https://example.com/GSE999020_RAW.tar', filesize: size }]
+      files = [{ name: 'GSE999020_RAW.tar', url: 'https://example.com/GSE999020_RAW.tar', filesize: size }]
+      files << { name: 'filelist.txt', url: 'https://example.com/filelist.txt', filesize: 0 } if filelist
+      files
+    end
+    return unless filelist
+
+    @catalog.define_singleton_method(:raw_archive_listing) do |_url, tables: false|
+      members = ExternalCatalog::GeoRawArchive.parse_filelist(filelist)
+      [members, ExternalCatalog::GeoRawArchive.datasets(members, tables: tables)]
+    end
+    # MTX headers: 32,285 genes, 1,000 cells per sample.
+    @catalog.define_singleton_method(:raw_archive_mtx_dims!) do |_url, _members, datasets|
+      datasets.each do |d|
+        d['matrices'].each { |m| m.merge!('nber_rows' => 32_285, 'nber_cols' => 1000, 'nnz' => 5000) if m['kind'] == 'mtx' }
+      end
     end
   end
 
+  # GSE296540's filelist.txt, two of its four samples.
+  RAW_FILELIST = <<~TXT
+    #Archive/File	Name	Time	Size	Type
+    Archive	GSE999020_RAW.tar	01/12/2026 10:38:11	498964480	TAR
+    File	GSM8972280_FemaleBrainRep1_barcodes.tsv.gz	07/12/2022 07:49:01	161643	TSV
+    File	GSM8972280_FemaleBrainRep1_features.tsv.gz	07/12/2022 08:56:19	115176	TSV
+    File	GSM8972280_FemaleBrainRep1_matrix.mtx.gz	07/12/2022 08:56:19	102602801	MTX
+    File	GSM8972281_FemaleBrainRep2_barcodes.tsv.gz	07/12/2022 07:50:57	177246	TSV
+    File	GSM8972281_FemaleBrainRep2_features.tsv.gz	07/12/2022 08:56:33	115176	TSV
+    File	GSM8972281_FemaleBrainRep2_matrix.mtx.gz	07/12/2022 08:56:33	110520588	MTX
+  TXT
+
   test 'entry_from_summary catalogs a single-cell RAW.tar series as sc, not bulk' do
-    stub_raw_tar_only
+    stub_raw_tar_only(filelist: RAW_FILELIST)
     assert_nil @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'bulk')
 
     entry = @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'sc')
@@ -272,13 +298,48 @@ class ExternalCatalogGeoCatalogTest < ActiveSupport::TestCase
     assert_equal :archive_table, entry.format_kind
     assert_equal 'GSE999020_RAW.tar', entry.filename
     assert_nil entry.n_obs
-    assert_equal 4, entry.n_datasets
+    # Counted from filelist.txt, not from the series' sample count (4).
+    assert_equal 2, entry.n_datasets
+    assert_equal %w[GSM8972280_FemaleBrainRep1 GSM8972281_FemaleBrainRep2], entry.datasets.map { |d| d['name'] }
 
     candidate = ExternalCatalogCandidate.upsert_from_entry!(entry)
-    assert_equal 4, candidate.reload.n_datasets
-    assert_equal 4, candidate.to_entry.n_datasets
+    assert_equal 2, candidate.reload.n_datasets
+    assert_equal 2, candidate.to_entry.n_datasets
+    matrix = candidate.archive_datasets.first['matrices'].first
+    assert_equal 'GSM8972280_FemaleBrainRep1_matrix.mtx.gz', matrix['file']
+    assert_equal [32_285, 1000], [matrix['nber_rows'], matrix['nber_cols']]
+    assert_equal 2, candidate.archive_matrices_with_dims.size
   ensure
     ExternalCatalogCandidate.where(source: 'geo', external_id: 'GSE999020').delete_all
+  end
+
+  test 'without filelist.txt the RAW.tar datasets stay unknown' do
+    stub_raw_tar_only
+    entry = @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'sc')
+    assert_equal :archive_table, entry.format_kind
+    assert_nil entry.n_datasets
+    assert_nil entry.datasets
+  end
+
+  test 'a RAW.tar whose filelist lists no matrix is no single-cell archive' do
+    stub_raw_tar_only(filelist: "#Archive/File\tName\tTime\tSize\tType\nFile\tGSM1_peaks.bed.gz\tx\t1000\tBED\n")
+    assert_nil @catalog.send(:entry_from_summary, gse296540_like_summary('title' => 'Single-cell atlas'), mode: 'sc')
+  end
+
+  # GSE294341: a lone top-level MTX (only cell metadata beside it), the per-sample triplets in the RAW.tar.
+  test 'a lone MTX without companions falls back to the RAW.tar' do
+    stub_raw_tar_only(filelist: RAW_FILELIST)
+    @catalog.define_singleton_method(:list_geo_files) do |_ftp, _accession|
+      [
+        { name: 'GSE999020_RAW.tar', url: 'https://example.com/GSE999020_RAW.tar', filesize: 498_964_480 },
+        { name: 'GSE999020_UMI_counts.mtx.gz', url: 'https://example.com/umi.mtx.gz', filesize: 1000 },
+        { name: 'GSE999020_cells_metadata.csv.gz', url: 'https://example.com/meta.csv.gz', filesize: 1000 },
+        { name: 'filelist.txt', url: 'https://example.com/filelist.txt', filesize: 0 }
+      ]
+    end
+    entry = @catalog.send(:entry_from_summary, gse296540_like_summary, mode: 'sc')
+    assert_equal 'GSE999020_RAW.tar', entry.filename
+    assert_equal 2, entry.n_datasets
   end
 
   test 'single-cell matrix types in suppfile mark a series sc without any wording' do
@@ -288,6 +349,30 @@ class ExternalCatalogGeoCatalogTest < ActiveSupport::TestCase
 
     bulk = gse296540_like_summary('summary' => 'We profiled central brains.', 'suppfile' => 'TXT')
     assert_equal 'bulk', @catalog.send(:entry_from_summary, bulk, mode: 'all').project_type_tag
+  end
+
+  # A bulk series whose description only mentions single-cell work (no single-cell matrix) stays bulk.
+  test 'description-only single-cell series without a single-cell matrix falls back to bulk' do
+    @catalog.define_singleton_method(:list_geo_files) do |_ftp, _accession|
+      [{ name: 'GSE999020_counts.txt.gz', url: 'https://example.com/GSE999020_counts.txt.gz', filesize: 5000 }]
+    end
+    summary = gse296540_like_summary('suppfile' => 'TXT', 'n_samples' => 6)
+
+    %w[bulk all].each do |mode|
+      entry = @catalog.send(:entry_from_summary, summary, mode: mode)
+      assert entry, mode
+      assert_equal 'bulk', entry.project_type_tag
+      assert_equal :counts_table, entry.format_kind
+      assert_equal 6, entry.n_obs
+      assert_nil entry.n_datasets
+    end
+    assert_nil @catalog.send(:entry_from_summary, summary, mode: 'sc')
+    # Too few samples for a bulk project: nothing.
+    assert_nil @catalog.send(:entry_from_summary, summary.merge('n_samples' => 1), mode: 'all')
+
+    # A single-cell title is firm: never bulk, even without a single-cell matrix.
+    titled = summary.merge('title' => 'Single-cell atlas of the fly brain')
+    %w[bulk all sc].each { |mode| assert_nil @catalog.send(:entry_from_summary, titled, mode: mode), mode }
   end
 
   test 'single-cell RAW.tar is skipped without a matrix suppfile type or when tiny' do

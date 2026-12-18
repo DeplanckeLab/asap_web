@@ -26,6 +26,9 @@ module ExternalCatalog
     # Datasets the user chooses from in an archive (e.g. one matrix per sample in a GEO RAW.tar), when no
     # single matrix size is known.
     :n_datasets,
+    # Those datasets when listed: [{ 'name', 'bytes', 'matrices' => [{ 'file', 'kind', 'bytes', 'nber_rows',
+    # 'nber_cols', 'nnz' }] }] (dimensions only where read, e.g. MTX headers in a GEO RAW.tar).
+    :datasets,
     keyword_init: true
   ) do
     def provider_name

@@ -209,41 +209,49 @@ module ExternalCatalog
 
       gdstype = summary['gdstype'].to_s
       sc = single_cell_series?(title, gdstype, summary['summary'], summary['suppfile'])
+      # Only the title or type is a firm single-cell signal; the description or the suppfile types alone
+      # may describe a bulk series (e.g. one that cites single-cell work), which falls back to bulk when no
+      # single-cell matrix is found.
+      firm_sc = single_cell_wording?(title, gdstype)
       return nil if mode.to_s == 'sc' && !sc
-      return nil if mode.to_s == 'bulk' && sc
-
-      # Single-sample GEO series are not useful ASAP bulk projects (often ENCODE stubs).
-      n_obs = nil
-      unless sc
-        n_obs = positive_int(summary['n_samples'])
-        return nil if n_obs.nil? || n_obs < MIN_BULK_SAMPLES
-        return nil if only_bulk_samples.present? && n_obs != only_bulk_samples.to_i
-      end
+      return nil if mode.to_s == 'bulk' && firm_sc
+      return nil if !sc && !bulk_samples_ok?(summary, only_bulk_samples)
 
       files = list_geo_files(ftp, accession)
+      names = files.map { |f| f[:name] }
       companion_files = nil
-      n_datasets = nil
+      companions = nil
+      datasets = nil
+      n_obs = nil
+      picked = nil
       if sc
-        picked = FormatPriority.pick_geo_sc_file(files.map { |f| f[:name] })
+        picked = FormatPriority.pick_geo_sc_file(names)
+        if picked && picked[1] == :mtx
+          companions = FormatPriority.find_mtx_companions(names, picked[0])
+          # A lone MTX (no barcodes / features beside it): the per-sample triplets are in the RAW.tar.
+          picked = nil unless companions
+        end
         # Per-sample matrices often exist only inside the series RAW.tar (e.g. GSE296540: one MTX
         # triplet per sample); the import asks which member to use.
-        picked ||= sc_archive_file(files, summary['suppfile'])
-        return nil unless picked
+        unless picked
+          archive = sc_archive(files, summary['suppfile'], tables: firm_sc)
+          picked = archive&.first(2)
+          datasets = archive&.last
+        end
+        return nil if picked.nil? && firm_sc
 
+        if picked.nil?
+          sc = false
+          return nil if mode.to_s == 'sc' || !bulk_samples_ok?(summary, only_bulk_samples)
+        end
+      end
+      return nil if mode.to_s == 'bulk' && sc
+
+      if sc
         name, kind = picked
         meta = files.find { |f| f[:name] == name }
         project_type = 'sc'
-        # A single-cell RAW.tar holds one matrix per sample: the count of datasets to choose from.
-        n_datasets = positive_int(summary['n_samples']) if kind == :archive_table
         if kind == :mtx
-          companions = FormatPriority.find_mtx_companions(files.map { |f| f[:name] }, name)
-          unless companions
-            @logger.info(
-              "[ExternalCatalog::GeoCatalog] skip #{accession}: MTX without barcodes/features companions"
-            )
-            return nil
-          end
-
           companion_files = %i[barcodes features].map do |role|
             companion_name = companions[role]
             companion_meta = files.find { |f| f[:name] == companion_name }
@@ -255,6 +263,8 @@ module ExternalCatalog
           end
         end
       else
+        # Single-sample GEO series are not useful ASAP bulk projects (often ENCODE stubs).
+        n_obs = positive_int(summary['n_samples'])
         picked = FormatPriority.pick_geo_bulk_file(files.map { |f| f[:name] })
         return nil unless picked
 
@@ -287,7 +297,9 @@ module ExternalCatalog
         identifiers: identifiers,
         source_page_url: "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=#{accession}",
         companion_files: companion_files,
-        n_datasets: n_datasets
+        # Datasets of the RAW.tar as listed by filelist.txt; nil when unknown.
+        n_datasets: datasets&.size,
+        datasets: datasets
       )
     rescue StandardError => e
       @logger.warn("[ExternalCatalog::GeoCatalog] #{accession}: #{e.class} #{e.message}")
@@ -320,16 +332,56 @@ module ExternalCatalog
       (suppfile_types(suppfile) & SC_SUPPFILE_TYPES).any?
     end
 
+    def single_cell_wording?(title, gdstype)
+      "#{title} #{gdstype}".match?(SC_HINT)
+    end
+
+    # Single-sample GEO series are not useful ASAP bulk projects (often ENCODE stubs).
+    def bulk_samples_ok?(summary, only_bulk_samples)
+      n = positive_int(summary['n_samples'])
+      return false if n.nil? || n < MIN_BULK_SAMPLES
+
+      only_bulk_samples.blank? || n == only_bulk_samples.to_i
+    end
+
     # "MTX, TSV" -> ["MTX", "TSV"]
     def suppfile_types(suppfile)
       suppfile.to_s.split(/[,;]/).map { |t| t.strip.upcase }.reject(&:blank?)
     end
 
-    def sc_archive_file(files, suppfile)
+    # [archive name, :archive_table, datasets or nil] of a single-cell series whose matrices are in an archive.
+    # The series RAW.tar is described by filelist.txt: its datasets (one per sample holding a matrix), with
+    # the MTX dimensions read through range requests; a RAW.tar listing no matrix is no single-cell archive.
+    # Without a listing (another archive, or no filelist.txt) the suppfile types decide and the datasets
+    # stay unknown (nil).
+    def sc_archive(files, suppfile, tables: false)
+      names = files.map { |f| f[:name] }
+      raw = names.find { |n| n.to_s.downcase.end_with?('_raw.tar') }
+      filelist = files.find { |f| f[:name] == 'filelist.txt' }
+      if raw && filelist
+        listed = raw_archive_listing(filelist[:url], tables: tables)
+        if listed
+          members, datasets = listed
+          return nil if datasets.empty?
+
+          raw_url = files.find { |f| f[:name] == raw }[:url]
+          return [raw, :archive_table, raw_archive_mtx_dims!(raw_url, members, datasets)]
+        end
+      end
       return nil if (suppfile_types(suppfile) & SC_ARCHIVE_MATRIX_SUPPFILE_TYPES).empty?
 
-      name = files.map { |f| f[:name] }.find { |n| FormatPriority.geo_bulk_archive?(n) }
-      name && [name, :archive_table]
+      name = raw || names.find { |n| FormatPriority.geo_bulk_archive?(n) }
+      name && [name, :archive_table, nil]
+    end
+
+    # +tables+: dense text matrices count as datasets (only for series whose title says single-cell, so that a
+    # bulk series of per-sample count files is not taken for a single-cell archive).
+    def raw_archive_listing(filelist_url, tables: false)
+      GeoRawArchive.fetch(filelist_url, tables: tables, logger: @logger)
+    end
+
+    def raw_archive_mtx_dims!(tar_url, members, datasets)
+      GeoRawArchive.add_mtx_dims!(tar_url, members, datasets, logger: @logger)
     end
 
     def extract_tax_id(summary)
@@ -355,7 +407,7 @@ module ExternalCatalog
     end
 
     def list_directory(url)
-      response = HTTParty.get(url, timeout: 60)
+      response = GeoRawArchive.http_get(url, timeout: 60)
       return [] unless response.success?
 
       hrefs = response.body.to_s.scan(/href="([^"?]+)"/i).flatten

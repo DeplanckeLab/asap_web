@@ -345,7 +345,8 @@ export default class extends Controller {
       matrix: "This file contains several expression matrices.",
       text: "This is a text matrix: its delimiter, gene name column and header line need checking.",
       archive: "This archive contains several files.",
-      dataset: "This file contains several datasets."
+      dataset: "This file contains several datasets.",
+      unknown_datasets: "This file may contain several datasets."
     }
     const reason = reasons[data.reason] || "This dataset needs a check before import."
     if (data.form_url) {

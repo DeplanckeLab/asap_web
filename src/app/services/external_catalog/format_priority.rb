@@ -7,6 +7,7 @@ module ExternalCatalog
     # Extensions are matched case-insensitively; compound suffixes listed longest-first.
     GEO_SC_EXTENSIONS = [
       ['.loom', :loom],
+      ['.h5ad.gz', :h5ad],
       ['.h5ad', :h5ad],
       ['.rds.gz', :rds],
       ['.rdata.gz', :rds],

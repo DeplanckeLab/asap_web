@@ -789,7 +789,8 @@ class ExternalCatalogCandidate < ApplicationRecord
       collection_title: external_catalog_collection&.title,
       collection_description: external_catalog_collection&.description,
       companion_files: companion_files_from_attrs,
-      n_datasets: n_datasets
+      n_datasets: n_datasets,
+      datasets: archive_datasets.presence
     )
   end
 
@@ -797,6 +798,17 @@ class ExternalCatalogCandidate < ApplicationRecord
   def n_datasets
     n = parsed_attrs['n_datasets'].to_i
     n.positive? ? n : nil
+  end
+
+  # Datasets listed in the candidate's archive (see ExternalCatalog::Entry#datasets), [] when not listed.
+  def archive_datasets
+    raw = parsed_attrs['datasets']
+    raw.is_a?(Array) ? raw.select { |d| d.is_a?(Hash) && d['matrices'].is_a?(Array) } : []
+  end
+
+  # Matrices of the listed datasets whose dimensions are known.
+  def archive_matrices_with_dims
+    archive_datasets.flat_map { |d| d['matrices'] }.select { |m| m['nber_rows'].to_i.positive? && m['nber_cols'].to_i.positive? }
   end
 
   def companion_files_from_attrs
@@ -862,6 +874,11 @@ class ExternalCatalogCandidate < ApplicationRecord
       attrs['n_datasets'] = entry.n_datasets.to_i
     else
       attrs.delete('n_datasets')
+    end
+    if entry.datasets.present?
+      attrs['datasets'] = entry.datasets.as_json
+    else
+      attrs.delete('datasets')
     end
 
     record.assign_attributes(

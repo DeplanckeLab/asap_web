@@ -122,6 +122,45 @@
           <% end %>
         </dd>
       </div>
+      <% if @candidate.archive_datasets.any? %>
+        <div class="sm:col-span-2" data-test="candidate-archive-datasets">
+          <dt class="text-xs uppercase tracking-wide text-gray-500">
+            Datasets in <%= @candidate.filename %> (<%= @candidate.archive_datasets.size %>)
+          </dt>
+          <dd class="mt-1 overflow-x-auto">
+            <table class="min-w-full text-sm text-gray-900 dark:text-gray-100">
+              <thead class="text-xs text-gray-500">
+                <tr>
+                  <th class="pr-4 text-left font-medium">Dataset</th>
+                  <th class="pr-4 text-left font-medium">Matrix file</th>
+                  <th class="pr-4 text-left font-medium">Format</th>
+                  <th class="pr-4 text-right font-medium">Size</th>
+                  <th class="text-right font-medium" title="Read from the MTX header: rows x columns (genes x cells for 10x)">Genes x cells</th>
+                </tr>
+              </thead>
+              <tbody>
+                <% @candidate.archive_datasets.each do |dataset| %>
+                  <% dataset['matrices'].each_with_index do |matrix, i| %>
+                    <tr class="border-t border-gray-100 dark:border-gray-700">
+                      <td class="pr-4"><%= dataset['name'] if i.zero? %></td>
+                      <td class="pr-4 break-all"><%= matrix['file'] %></td>
+                      <td class="pr-4 uppercase"><%= matrix['kind'] %></td>
+                      <td class="pr-4 text-right"><%= number_to_human_size(matrix['bytes']) if matrix['bytes'].to_i.positive? %></td>
+                      <td class="text-right">
+                        <% if matrix['nber_rows'].to_i.positive? && matrix['nber_cols'].to_i.positive? %>
+                          <%= number_with_delimiter(matrix['nber_rows']) %> x <%= number_with_delimiter(matrix['nber_cols']) %>
+                        <% else %>
+                          <span class="text-gray-400">—</span>
+                        <% end %>
+                      </td>
+                    </tr>
+                  <% end %>
+                <% end %>
+              </tbody>
+            </table>
+          </dd>
+        </div>
+      <% end %>
       <div class="sm:col-span-2">
         <dt class="text-xs uppercase tracking-wide text-gray-500">Source page</dt>
         <dd class="mt-1">

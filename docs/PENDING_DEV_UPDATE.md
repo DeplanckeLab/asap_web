@@ -243,22 +243,25 @@ before keep working (read as linear) until rebuilt.
 
 `runs` is not synced: dev and production each convert their own runs.
 
-**No date cutoff.** The data shows KB values written until about August 2026 (some paths kept
-writing GNU time %M after e016b22e); only SLURM runs stored MB. The two groups are separated by
-a clean gap (no value between about 25,000 and 31,600), so the rule is by value:
+**No date cutoff.** KB values were written until September 2026: only SLURM runs stored MB
+(the SLURM monitor), every other run GNU time %M in KB, also after e016b22e. A SLURM run has
+its SLURM job id in `pid` (on production, 2,824 of 2,824), the other runs since 2025-12-17
+have no `pid`; `del_runs` has `pid` but no `slurm_job_id`. So:
 
-- MB (kept): runs created on or after 2025-12-17 with `max_ram < 30000`;
+- MB (kept): created on or after 2025-12-17 with a `pid`;
 - KB (divided by 1024): every other non-null value.
 
-Check the gap on the instance's own data before converting (histogram of `log10(max_ram)`,
-and that no SLURM run since 2025-12-17 has `max_ram >= 30000`), then, in one transaction
-committed only if the counts are the ones expected:
+A rule by value (MB below 30,000) is not enough: production has SLURM runs above 30 GB
+(31 `runs`, 32 `del_runs` on 18 December). Count first, then convert in one transaction
+committed only if the counts are the ones counted:
 
 ```sql
+SELECT count(*) FILTER (WHERE NOT (created_at >= '2025-12-17' AND coalesce(pid, 0) > 0))
+FROM runs WHERE max_ram IS NOT NULL;      -- same for del_runs
 UPDATE runs     SET max_ram = max_ram / 1024.0
-WHERE max_ram IS NOT NULL AND NOT (created_at >= '2025-12-17' AND max_ram < 30000);
+WHERE max_ram IS NOT NULL AND NOT (created_at >= '2025-12-17' AND coalesce(pid, 0) > 0);
 UPDATE del_runs SET max_ram = max_ram / 1024.0
-WHERE max_ram IS NOT NULL AND NOT (created_at >= '2025-12-17' AND max_ram < 30000);
+WHERE max_ram IS NOT NULL AND NOT (created_at >= '2025-12-17' AND coalesce(pid, 0) > 0);
 ```
 
 The code that reads `max_ram` must be the version that expects MB everywhere (deployed with
@@ -266,8 +269,10 @@ the conversion): `Run#max_ram_mb` returns the stored value (it used to divide ru
 before 2025-12-17 by 1024, which would now convert them twice), and the run pages display
 `display_mem(max_ram * 1024 * 1024)` (they used `* 1000`, showing MB values as KB).
 
-Done on dev on 18 December: 40,660 `runs` and 518,815 `del_runs` rows converted; 214 and 60
-kept (log in `/data/asap2_test/dumps/d5_max_ram_*.log`).
+Done on dev on 18 December with the value rule (MB: created since 2025-12-17 and below
+30,000): 40,660 `runs` and 518,815 `del_runs` rows converted, 214 and 60 kept (log in
+`/data/asap2_test/dumps/d5_max_ram_*.log`). On dev it keeps the same rows as the `pid` rule (the
+214 `runs` are its SLURM runs; at most one `del_runs` row differs).
 
 **Prediction models: do not rebuild from dev.** Both instances read them from
 `PROD_DATA_DIR/pred_models` (`/data/asap/pred_models`, `PROD_DATA_DIR=/data/asap` in both

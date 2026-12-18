@@ -288,11 +288,12 @@ pin to dev's v8.11 build. The full list of changes of this release is in that fi
 before), but the models and every reader of a prediction used KB. `runs` and `del_runs`
 are not synced, so production converts its own:
 
-1. Convert by value, not by date: KB values kept being written until about August 2026.
-   Check the gap in production's own data first, then apply the rule and SQL of
-   [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D5 (MB kept: created on or after
-   2025-12-17 and `max_ram < 30000`; every other value divided by 1024), in `runs` and
-   `del_runs`. Do it right after the deploy: the deployed code reads every `max_ram` as MB.
+1. Convert with the `pid` rule of [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D5: MB
+   kept for runs created on or after 2025-12-17 that have a `pid` (SLURM runs), every other
+   value divided by 1024, in `runs` and `del_runs`. Not by value: production has SLURM runs
+   above 30 GB. Counts on 18 December (recount just before): `runs` 40,814 to convert, 2,522
+   kept; `del_runs` 518,821 to convert, 2,161 kept. Do it right after the deploy: the
+   deployed code reads every `max_ram` as MB.
 2. Rebuild the models: `docker compose exec website bin/rake build_pred_models`. Run it
    from production only: the models folder `/data/asap/pred_models` is shared with dev.
 

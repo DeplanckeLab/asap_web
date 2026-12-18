@@ -48,7 +48,7 @@ Dev and production run on the same host and share:
 | D1 asap_run checkout | done (18 December) |
 | D2 asap_run v8.11 image | done (rebuilt 18 December, 15:17 UTC) |
 | D3 method definitions | done (18 December; database dumped first to `/data/asap2_test/dumps/asap2_development_20261218_111712.dump`, task output in `d3_reference_data_20261218_114733.log` there) |
-| D4 hand edits | **not done** |
+| D4 form fixes | done (18 December, `reference_data:module_score_ge_v8_fixes`); edgeR TMM (285) bulk only: done (same task) |
 | D5 RAM units and prediction models | **not done** |
 | D6 genome sequence lists | **none loaded** (optional) |
 
@@ -196,10 +196,17 @@ What the tasks change:
 
 ---
 
-## D4 -- Hand edits of method and step rows (synced to production)
+## D4 -- Module score and Gene enrichment form fixes (synced to production)
 
-No task; edit the rows on dev (admin pages or the database). Production gets them with the
-next deploy.
+The first three items are applied by a patch-only task (it sets these keys in the steps'
+`method_attrs_json` and keeps everything else; idempotent):
+
+```bash
+docker compose exec website bin/rake reference_data:module_score_ge_v8_fixes
+```
+
+The fourth item is a decision, not a fix: change those rows by hand only if wanted.
+Production gets all of them with the next deploy.
 
 - Module score [Seurat]: its input matrix recommends the scaled layer, but AddModuleScore
   scores normalized data (`java/src/module_score/ModuleScore.java` says the same). Add
@@ -214,13 +221,13 @@ next deploy.
   the method's `attrs_json` or the step's `method_attrs_json`): Gene enrichment `adj_method`,
   `min` and `max` (pathway size); Module score [Seurat] `n_bins`, `n_background_genes` and
   `seed`.
-- Normalization, edgeR TMM (std_method 285): it is offered in single-cell projects. If it
-  is meant for bulk only, add `"project_types": ["bulk"]` to its `obj_attrs_json`, as the
-  seeded methods do with `["sc"]`. Its description ends "[Robinson et al. 2010" with no
-  closing bracket, and its form has no "Input data" heading (its `attr_layout_json` puts
-  `input_matrix` in no titled card). Methods 286 (voom), 311 (DESeq2 VST) and 289 (no
-  description) are in the step's method list but never shown in the dropdown: if they are
-  retired, mark them `obsolete`.
+- Normalization, edgeR TMM (std_method 285): a bulk method, but its `obj_attrs_json` has no
+  `project_types`, so it is also offered in single-cell projects. The fix is
+  `"project_types": ["bulk"]`, as Voom (286), DESeq2 Log (289) and DESeq2 VST (311) have.
+  Those three are in use in the bulk pipeline: they are only absent from the dropdown of
+  single-cell projects. Do not mark them `obsolete`. Also on 285: its description ends
+  "[Robinson et al. 2010" with no closing bracket, and its form has no "Input data" heading
+  (its `attr_layout_json` puts `input_matrix` in no titled card).
 
 ---
 

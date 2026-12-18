@@ -565,6 +565,31 @@ module ApplicationHelper
   # Parameters flagged "advanced" in the method definition are folded under "More parameters". A required one with no
   # default, one that can become required (required_if) or a hidden one always stays in view. Folded fields are still
   # validated, and the fold opens when one of them turns invalid (form_req_controller.js).
+  # Run id of the dataset a run took as one of its inputs (its attrs_json entry for attr_name, an input_data selection
+  # stored as a JSON object or array, possibly itself a JSON string); nil when absent.
+  def run_input_run_id(run, attr_name = 'input_matrix')
+    attrs = Basic.safe_parse_json(run&.attrs_json, {})
+    v = attrs.is_a?(Hash) ? attrs[attr_name] : nil
+    v = Basic.safe_parse_json(v, nil) if v.is_a?(String)
+    v = v.first if v.is_a?(Array)
+    v.is_a?(Hash) ? v['run_id'].presence&.to_s : nil
+  end
+
+  # Data attributes of an input_data option used to pre-select inputs from the run lineage (input_data_selector):
+  # the input matrix options carry their run's ancestry and method, the options of a widget with
+  # preselect_from_input_lineage carry the run their run took as input matrix.
+  def input_option_lineage_data(attr_name, attr, run)
+    return {} unless run
+    if attr_name == 'input_matrix'
+      ancestry = run.lineage_run_ids.to_s.split(',').map(&:strip).reject(&:blank?) + [run.id.to_s]
+      { 'ancestry-run-ids' => ancestry.uniq.join(','), 'std-method-name' => run.std_method&.name.to_s }
+    elsif attr['preselect_from_input_lineage'].present?
+      { 'input-run-id' => run_input_run_id(run).to_s }
+    else
+      {}
+    end
+  end
+
   def form_attr_advanced?(attr_name, attr)
     return false unless attr.is_a?(Hash) && [true, 'true', 1, '1'].include?(attr['advanced'])
     return false if attr['widget'] == 'hidden'

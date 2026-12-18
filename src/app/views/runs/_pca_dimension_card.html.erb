@@ -1,0 +1,48 @@
+<%# Scree plot of a PCA run with the suggested range of PCs (PcaDimensionSuggestion). Locals: s (its result hash). %>
+<% n = s[:n_pcs] %>
+<% lo = s[:elbow] %>
+<% hi = s[:above_noise] ? [[s[:above_noise], lo].max, n].min : nil %>
+<% w = 560; h = 210; ml = 52; mr = 16; mt = 14; mb = 40 %>
+<% ymax = s[:sdev].max * 1.05 %>
+<% x = ->(k) { (ml + (k - 1) * (w - ml - mr).to_f / [n - 1, 1].max).round(1) } %>
+<% y = ->(v) { (mt + (h - mt - mb) * (1 - v / ymax)).round(1) } %>
+<% noise_sd = s[:noise_threshold] ? Math.sqrt(s[:noise_threshold]) : nil %>
+<% ticks = (1..n).select { |k| k == 1 || (k % (n > 60 ? 20 : 10)).zero? } %>
+<div class="card mt-4">
+  <div class="card-header text-sm font-semibold text-gray-900">Number of PCs to use</div>
+  <div class="card-body">
+    <p class="text-sm text-gray-900 mb-1">
+      Suggested range: <strong><%= lo %></strong> to
+      <strong><%= hi ? (hi == n && s[:above_noise] >= n ? "#{n} or more" : hi) : '?' %></strong> PCs
+      (of the <%= n %> computed).
+    </p>
+    <p class="text-xs text-gray-500 mb-2">
+      Lower end: elbow of the first <%= [PcaDimensionSuggestion::ELBOW_PCS, n].min %> PCs (findPC).
+      Upper end: last PC above the noise level (Marchenko&ndash;Pastur, unit-variance noise).
+      The elbow tends to be too low: prefer the upper part.
+    </p>
+    <svg viewBox="0 0 <%= w %> <%= h %>" class="w-full max-w-xl" role="img" aria-label="Standard deviation of each principal component">
+      <% if hi && hi > lo %>
+        <rect x="<%= x.call(lo) %>" y="<%= mt %>" width="<%= (x.call(hi) - x.call(lo)).round(1) %>" height="<%= h - mt - mb %>" fill="#56B4E9" fill-opacity="0.15"/>
+      <% end %>
+      <line x1="<%= ml %>" y1="<%= h - mb %>" x2="<%= w - mr %>" y2="<%= h - mb %>" stroke="#9CA3AF"/>
+      <line x1="<%= ml %>" y1="<%= mt %>" x2="<%= ml %>" y2="<%= h - mb %>" stroke="#9CA3AF"/>
+      <% ticks.each do |k| %>
+        <text x="<%= x.call(k) %>" y="<%= h - mb + 14 %>" font-size="10" text-anchor="middle" fill="#6B7280"><%= k %></text>
+      <% end %>
+      <text x="<%= ml - 6 %>" y="<%= y.call(0) %>" font-size="10" text-anchor="end" fill="#6B7280">0</text>
+      <text x="<%= ml - 6 %>" y="<%= y.call(s[:sdev].max) + 4 %>" font-size="10" text-anchor="end" fill="#6B7280"><%= s[:sdev].max.round(1) %></text>
+      <text x="<%= (ml + w - mr) / 2 %>" y="<%= h - 6 %>" font-size="11" text-anchor="middle" fill="#374151">Principal component</text>
+      <text x="12" y="<%= (mt + h - mb) / 2 %>" font-size="11" text-anchor="middle" fill="#374151" transform="rotate(-90 12 <%= (mt + h - mb) / 2 %>)">Standard deviation</text>
+      <% if noise_sd && noise_sd < ymax %>
+        <line x1="<%= ml %>" y1="<%= y.call(noise_sd) %>" x2="<%= w - mr %>" y2="<%= y.call(noise_sd) %>" stroke="#6B7280" stroke-dasharray="2 3"/>
+        <text x="<%= w - mr %>" y="<%= y.call(noise_sd) - 4 %>" font-size="10" text-anchor="end" fill="#4B5563">noise level</text>
+      <% end %>
+      <line x1="<%= x.call(lo) %>" y1="<%= mt %>" x2="<%= x.call(lo) %>" y2="<%= h - mb %>" stroke="#E69F00" stroke-width="1.5" stroke-dasharray="6 3"/>
+      <text x="<%= x.call(lo) + 4 %>" y="<%= mt + 10 %>" font-size="10" fill="#B07800">elbow (<%= lo %>)</text>
+      <% s[:sdev].each_with_index do |v, i| %>
+        <circle cx="<%= x.call(i + 1) %>" cy="<%= y.call(v) %>" r="2.5" fill="#0072B2"/>
+      <% end %>
+    </svg>
+  </div>
+</div>

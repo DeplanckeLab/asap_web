@@ -21,6 +21,9 @@ module PcaV8StdMethods
       "constraints" => { "in_loom" => ["input_matrix"] },
       "requires" => ["input_matrix"],
       "source_steps" => %w[import_metadata hvg],
+      # Pre-selects the latest HVG output computed on the chosen input matrix or one of its parent runs; none for an
+      # SCTransform layer, whose residual genes are already the variable ones (input_data_selector_controller.js)
+      "preselect_from_input_lineage" => { "skip_input_methods" => %w[seurat_sct] },
       "req_data_structure" => "array",
       "min_nber_items" => 0,
       "max_nber_items" => 1
@@ -59,6 +62,9 @@ module PcaV8StdMethods
       "constraints" => { "in_loom" => ["input_matrix"] },
       "requires" => ["input_matrix"],
       "source_steps" => %w[import_metadata hvg],
+      # Pre-selects the latest HVG output computed on the chosen input matrix or one of its parent runs; none for an
+      # SCTransform layer, whose residual genes are already the variable ones (input_data_selector_controller.js)
+      "preselect_from_input_lineage" => { "skip_input_methods" => %w[seurat_sct] },
       "req_data_structure" => "array",
       "min_nber_items" => 0,
       "max_nber_items" => 1

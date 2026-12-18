@@ -289,6 +289,14 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
 - `scaling`: when the only normalization output is SCTransform's (excluded by the step's
   `excluded_source_methods`), the lock reason now says so and points to PCA, instead of
   only "Missing inputs".
+- `pca`: "Variable features metadata" is pre-selected with the latest HVG output computed
+  on the chosen input matrix or one of its parent runs (`preselect_from_input_lineage`,
+  set by `reference_data:pca_v8_std_methods`); nothing after SCTransform, whose layer
+  only has residuals for its own variable genes.
+- PCA results show a "Number of PCs to use" card: the standard deviation of each PC with
+  a suggested range, from the findPC elbow of the first 30 PCs to the last PC above the
+  Marchenko-Pastur noise level (`lib/pca_dimension_suggestion.rb`). Computed from
+  `output.json`, so it also appears for earlier PCA runs.
 - `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
   timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
   CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:

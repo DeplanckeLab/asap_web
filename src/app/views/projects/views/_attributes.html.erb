@@ -251,7 +251,8 @@
                            data-input-data-selector-is-multiple-value="<%= is_multiple ? 'true' : 'false' %>"
                            data-input-data-selector-dropdown-placeholder-value="<%= h(input_data_dropdown_placeholder.to_s) %>"
                            data-input-data-selector-selected-loom-file-value="<%= h((defined?(@selected_loom_file) && @selected_loom_file).to_s) %>"
-                           data-input-data-selector-preferred-source-steps-value="<%= h(Array(attr['preferred_source_steps']).to_json) %>">
+                           data-input-data-selector-preferred-source-steps-value="<%= h(Array(attr['preferred_source_steps']).to_json) %>"
+                           data-input-data-selector-lineage-preselect-value="<%= h((attr['preselect_from_input_lineage'].presence || '').to_json) %>">
                         <button type="button"
                                 data-input-data-selector-target="dropdownButton"
                                 data-action="click->input-data-selector#toggleDropdown"
@@ -320,6 +321,7 @@
                                   <label class="flex items-start px-4 py-3 hover:bg-gray-50 cursor-pointer border-b border-gray-100 last:border-b-0"
                                          data-run-id="<%= run_id %>"
                                          data-annot-id="<%= annot.id %>"
+                                         <% input_option_lineage_data(attr_name, attr, run).each do |k, v| %>data-<%= k %>="<%= v %>" <% end %>
                                          data-data-value="<%= data_value.to_json %>">
                                     <input type="<%= is_multiple ? 'checkbox' : 'radio' %>"
                                            name="attrs_<%= attr_name %>_options"

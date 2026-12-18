@@ -26,7 +26,10 @@ export default class extends Controller {
     isMultiple: Boolean,
     dropdownPlaceholder: { type: String, default: "" },
     selectedLoomFile: { type: String, default: "" },
-    preferredSourceSteps: { type: Array, default: [] }
+    preferredSourceSteps: { type: Array, default: [] },
+    // attrs_json preselect_from_input_lineage (JSON): pre-select the latest option whose run took as input matrix the
+    // form's input matrix or one of its parent runs (PCA: the HVG of that matrix); "" = off
+    lineagePreselect: { type: String, default: "" }
   }
 
   emptyDropdownLabel() {
@@ -70,6 +73,9 @@ export default class extends Controller {
     this.selectRecommendedOptionOnInitialLoad()
     this.updateRecommendationBadges()
     this.applyCurrentMatrixContextFromForm()
+    // A value restored from the hidden field (a run being edited or restarted) is the user's: never replaced
+    this.lineageUserPicked = this.hasHiddenFieldTarget && String(this.hiddenFieldTarget.value || "").trim().length > 0
+    this.applyLineagePreselectFromForm()
     this.updateSelectedItems()
     this.validateSelection()
   }
@@ -150,6 +156,7 @@ export default class extends Controller {
 
   optionChanged(event) {
     const input = event.target
+    if (event && event.isTrusted) this.lineageUserPicked = true
     console.log("[InputDataSelectorController] Option changed:", input.value, "checked:", input.checked)
     
     if (!this.isMultipleValue && input.checked) {
@@ -170,6 +177,7 @@ export default class extends Controller {
   removeSelected(event) {
     event.preventDefault()
     event.stopPropagation()
+    this.lineageUserPicked = true
     
     const label = event.target.closest('span').textContent.replace('×', '').trim()
     console.log("[InputDataSelectorController] Remove selected:", label)
@@ -781,12 +789,75 @@ export default class extends Controller {
     const loomFile = selected && selected.output_filename ? String(selected.output_filename) : ''
     const event = new CustomEvent('input-data:matrix-context-changed', {
       bubbles: true,
-      detail: { loomFile: loomFile }
+      detail: Object.assign({ loomFile: loomFile }, this.lineageOfOption(this.optionTargets.find((input) => input.checked)))
     })
     this.formElement.dispatchEvent(event)
   }
 
+  // Ancestry (run ids, the run itself included) and method of an input matrix option, from its label's data attributes
+  lineageOfOption(input) {
+    const label = input ? input.closest('label') : null
+    const ids = label && label.dataset.ancestryRunIds ? String(label.dataset.ancestryRunIds) : ''
+    return {
+      ancestry: ids ? ids.split(',').filter(Boolean) : [],
+      stdMethod: label && label.dataset.stdMethodName ? String(label.dataset.stdMethodName) : ''
+    }
+  }
+
+  lineagePreselectConfig() {
+    const raw = String(this.lineagePreselectValue || '').trim()
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' ? parsed : null
+    } catch (_e) {
+      return null
+    }
+  }
+
+  applyLineagePreselectFromForm() {
+    if (!this.lineagePreselectConfig() || !this.formElement) return
+    const checked = this.formElement.querySelector(
+      '[data-input-data-selector-attr-name-value="input_matrix"] input[data-input-data-selector-target="option"]:checked'
+    )
+    if (!checked) return
+    const value = this.parseOptionValue(checked)
+    this.preselectFromLineage(Object.assign({ loomFile: this.optionLoomFile(value) || '' }, this.lineageOfOption(checked)))
+  }
+
+  // Latest option whose run took as input matrix a run in the matrix's ancestry; none when the matrix comes from a
+  // method in skip_input_methods (SCTransform: its residual genes are the variable ones) or nothing matches.
+  preselectFromLineage(detail) {
+    const config = this.lineagePreselectConfig()
+    if (!config || this.lineageUserPicked) return
+    const skip = Array.isArray(config.skip_input_methods) ? config.skip_input_methods.map(String) : []
+    const ancestry = new Set(((detail && detail.ancestry) || []).map(String))
+    const loomFile = detail && detail.loomFile ? String(detail.loomFile) : ''
+    let best = null
+    let bestRun = -1
+    if (ancestry.size > 0 && !skip.includes(String((detail && detail.stdMethod) || ''))) {
+      this.optionTargets.forEach((input) => {
+        const label = input.closest('label')
+        const source = label ? String(label.dataset.inputRunId || '') : ''
+        if (!source || !ancestry.has(source)) return
+        if (loomFile && this.optionLoomFile(this.parseOptionValue(input)) !== loomFile) return
+        const runId = Number(label.dataset.runId)
+        if (runId > bestRun) {
+          best = input
+          bestRun = runId
+        }
+      })
+    }
+    this.optionTargets.forEach((input) => { input.checked = (input === best) })
+    this.updateSelectedItems()
+  }
+
   handleMatrixContextChanged(event) {
+    if (this.lineagePreselectConfig()) {
+      this.preselectFromLineage(event && event.detail)
+      this.validateSelection()
+      return
+    }
     if (this.attrNameValue !== 'groups' && this.attrNameValue !== 'groups2') {
       return
     }

@@ -310,6 +310,14 @@
         </div>
       <% end %>
 
+      <%# PCA: scree plot with the suggested range of PCs %>
+      <% if @run.status_id == 3 && @step&.name == 'pca_sc' && @h_res.is_a?(Hash) && @h_res['pca_sc'].is_a?(Hash) %>
+        <% pca_dims = PcaDimensionSuggestion.compute(variance: @h_res['pca_sc']['variance'],
+                                                     n_cells: Array(@h_res['metadata']).dig(0, 'nber_cols'),
+                                                     n_features: @h_res['pca_sc']['n_features']) %>
+        <%= render partial: 'runs/pca_dimension_card', locals: { s: pca_dims } if pca_dims %>
+      <% end %>
+
       <% if @run && @step && !@step.has_std_view %>
         <%= render partial: 'projects/views/run_inner_command_card', locals: {
           run: @run,

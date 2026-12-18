@@ -5331,7 +5331,9 @@ module Basic
           #          puts r.to_json
           #          exit
           # h_run_stats[r.std_method_id] ||= {:runs => [], :predict_params => }                                                                                   
-          h_tmp = {:id => r.id, :t => r.process_duration, :m => r.max_ram, :c => r.nber_cores || 1}
+          # runs.max_ram is in MB (GNU time %M / 1024 since e016b22e, and the SLURM monitor); the models and every
+          # reader of a prediction use KB (display_mem(kb * 1024), SLURM --mem = KB / 1024)
+          h_tmp = {:id => r.id, :t => r.process_duration, :m => r.max_ram && (r.max_ram.to_f * 1024).round, :c => r.nber_cores || 1}
           h_predict_params = Basic.safe_parse_json(r.pred_params_json, {})
           if  h_predict_params.keys.size > 0
             h_predict_params.each_key do |k|
@@ -7556,8 +7558,9 @@ module Basic
       
       h_upd = {
         :status_id => 1,
-        :pred_max_ram => (h_pred_results['predicted_ram'] != 'NA') ? h_pred_results['predicted_ram'] : nil ,
-        :pred_process_duration => (h_pred_results['predicted_time'] != 'NA') ?  h_pred_results['predicted_time'] : nil,
+        # No prediction (NA, or 0 from a linear model clamped at 0) is stored as nil, not shown as "expected 0.0B"
+        :pred_max_ram => (h_pred_results['predicted_ram'].to_f > 0) ? h_pred_results['predicted_ram'] : nil,
+        :pred_process_duration => (h_pred_results['predicted_time'].to_f > 0) ? h_pred_results['predicted_time'] : nil,
         :attrs_json => new_h_attrs.to_json,
         :command_json => h_cmd.to_json,
         :docker_build_id => docker_build.id,

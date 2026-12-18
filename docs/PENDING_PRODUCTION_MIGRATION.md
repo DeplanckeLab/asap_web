@@ -288,15 +288,11 @@ Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` a
 - `normalization`: SCTransform gets a Parameters card: number of variable genes
   (`--variable_features_n`, default 3,000) and, folded, cells used to fit the model
   (`--n_cells`; empty lets the script choose: every cell below 100,000 cells, 5,000
-  from 100,000 on) and the random seed (`--seed_use`). The other four methods keep their
-  form and command line. The task now also compares `attrs_json`, so a normalization
-  method whose `attrs_json` was edited by hand in the database is reset to the seed.
-  On asap-test (18 December) the database rows write fixed paths (`--output_meta
-  /layers/norm_seurat_log`, `/layers/norm_seurat_sct`, with `--output_dir`), while the seed
-  writes `/layers/_norm_#{run_num}_#{std_method_name}` (`OUTPUT_MATRIX_DATASET` in
-  `src/lib/normalization_v8_std_methods.rb`, since 29 May 2026) with `-o`: the task
-  replaces the command lines of all five normalization methods with the seed's. No code
-  reads the `norm_seurat_*` names, and earlier runs keep their layers.
+  from 100,000 on) and the random seed (`--seed_use`). The task now only patches: it adds
+  these three fields, options and card to the existing SCTransform row and keeps
+  everything else, including the command lines set by hand in the database (fixed output
+  paths such as `/layers/norm_seurat_sct`, `--output_dir`). The other four methods are not
+  touched; a method missing from the database is still created from the seed.
 - `scaling`: when the only normalization output is SCTransform's (excluded by the step's
   `excluded_source_methods`), the lock reason now says so and points to PCA, instead of
   only "Missing inputs".
@@ -325,6 +321,44 @@ Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` a
   Brennecke `hvg`, `m3drop`) stay closed above 100,000 cells; if those two are no longer
   used, they can be marked `obsolete`.
   The task prints `missing:` for a step or method it does not find: check that list.
+
+Doublet calling: DoubletFinder results now record their threshold (the lowest pANN of the
+called cells) and Scrublet with a set doublet rate the lowest called score. The page showed
+"Threshold used 0.0000" and drew every cell as a doublet; for earlier runs it now derives
+the threshold from the number of called cells, and the calling method reads "top_n"
+(DoubletFinder) instead of "auto".
+
+Forms: an optional select no longer gets a blank "None" first entry when it has a default
+or its list already has a none entry (Gene enrichment listed "None, FDR, Bonferroni, None",
+and the blank one ran FDR). The gene set collection defaults to PanglaoDB in Heatmap and to
+GO Biological Processes (then Reactome, KEGG) in Gene enrichment, instead of DrugBank, the
+first alphabetically. A step locked because an allow-list (`source_methods`) refuses the
+outputs present now says, e.g., "PCA uses Normalization output only from SCTransform
+[Seurat]: run Scaling first".
+
+Resource predictions: `runs.max_ram` has been stored in MB since e016b22e (17 December 2025;
+GNU time's KB before), but the models and every reader of a prediction use KB, so forms
+showed "812KB" for about 812 MB, and SLURM jobs could get `--mem` 1024 times too small.
+`Basic.get_run_stats` now gives the models KB, `prediction.tool.2.R` (asap_run) fits a power
+law, log(y) ~ log(cells) + log(genes), which cannot go below 0 (the linear fit went negative
+for small inputs, shown as "0s" / "0 B"), and a zero prediction shows "?". Models built
+before keep working (read as linear) until rebuilt. After the image rebuild:
+
+1. Convert the RAM of runs that finished before e016b22e was deployed on that server from
+   KB to MB, in `runs` and `del_runs` (`max_ram = max_ram / 1024.0`, restricted to those
+   runs: check the date of that deploy first).
+2. Rebuild the models: `docker-compose exec website bin/rake build_pred_models`.
+
+Database-only fixes (no task; edit the rows):
+- Module score [Seurat]: its input matrix recommends the scaled layer, but AddModuleScore
+  scores normalized data (`java/src/module_score/ModuleScore.java` says the same). Add
+  `"preferred_source_steps": ["normalization"]` to the `input_matrix` attr (in the method's
+  `attrs_json`, or in the step's `method_attrs_json` if `input_matrix` is defined there), as
+  the heatmap seed does.
+- Gene enrichment step, `method_attrs_json`, `adj_method`: description "Statitical
+  adjustment method for multiple comparison" -> "Statistical adjustment method for multiple
+  comparisons", and `"not_null": true` (keep the list fdr, bonferroni, none and the default
+  fdr).
 
 Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier
 runs (more genes at FDR < 0.05); fold-changes and averages are unchanged.

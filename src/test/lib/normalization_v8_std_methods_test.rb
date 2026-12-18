@@ -46,4 +46,38 @@ class NormalizationV8StdMethodsTest < ActiveSupport::TestCase
       refute_match(/--n_cells|--variable_features_n|--seed_use/, a[:command_json], name)
     end
   end
+
+  # Shaped like asap-test's hand-edited SCTransform row (18 Dec 2026): fixed output path, --output_dir, one input card
+  Row = Struct.new(:attrs_json, :command_json, :attr_layout_json)
+  def asap_test_sct_row
+    Row.new('{}',
+            { 'program' => 'Rscript --vanilla normalization.v8.R',
+              'opts' => [{ 'opt' => '-f', 'param_key' => 'input_matrix_filename' },
+                         { 'opt' => '--method', 'value' => 'SCTransform' },
+                         { 'opt' => '--output_meta', 'value' => '/layers/norm_seurat_sct' },
+                         { 'opt' => '--output_dir', 'param_key' => 'output_dir' }] }.to_json,
+            NormalizationV8StdMethods::ATTR_LAYOUT_JSON)
+  end
+
+  def sct_defn
+    NormalizationV8StdMethods.definitions.find { |d| d[:name] == 'seurat_sct' }
+  end
+
+  test 'an existing SCTransform row keeps its command line and gets the three parameters' do
+    ch = NormalizationV8StdMethods.patched_param_fields(asap_test_sct_row, sct_defn)
+    assert_equal %i[attrs_json command_json attr_layout_json], ch.keys
+    opts = JSON.parse(ch[:command_json])['opts']
+    assert_equal({ 'opt' => '--output_meta', 'value' => '/layers/norm_seurat_sct' }, opts[2], 'hand-set output path kept')
+    assert_equal '--output_dir', opts[3]['opt']
+    assert_equal %w[--variable_features_n --n_cells --seed_use], opts[4..].map { |o| o['opt'] }
+    assert_equal %w[variable_features_n n_cells seed_use], JSON.parse(ch[:attrs_json]).keys
+    cards = JSON.parse(ch[:attr_layout_json]).first['horiz_elements']
+    assert_equal [['input_matrix'], %w[variable_features_n n_cells seed_use]], cards.map { |c| c['attr_list'] }
+  end
+
+  test 'patching twice changes nothing more' do
+    once = NormalizationV8StdMethods.patched_param_fields(asap_test_sct_row, sct_defn)
+    row = Row.new(once[:attrs_json], once[:command_json], once[:attr_layout_json])
+    assert_equal({}, NormalizationV8StdMethods.patched_param_fields(row, sct_defn))
+  end
 end

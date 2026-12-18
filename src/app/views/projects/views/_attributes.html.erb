@@ -434,9 +434,8 @@
                       <p class="mt-1 text-xs text-gray-500">Optionally restrict columns to one or more categories of the chosen metadata. Leave none selected to keep all cells.</p>
                     <% end %>
                   <% else %>
-                    <% l.unshift([attr['null_name'] || "None", '']) unless attr['not_null'] %>
                     <%= select_tag form_attr_name,
-                        options_for_select(l, scalar_value_for_field),
+                        options_for_select(form_select_options_with_null(attr, l), scalar_value_for_field),
                         { class: 'w-full rounded-md border border-gray-300 px-3 py-2 shadow-sm focus:border-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900 bg-white',
                           id: "attrs_#{attr_name}" } %>
                     <% if attr['description'].present? %>

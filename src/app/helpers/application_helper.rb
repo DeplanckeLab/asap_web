@@ -590,6 +590,20 @@ module ApplicationHelper
     end
   end
 
+  # Options of a single select: a blank "None" entry (attr "null_name") comes first for an optional select, unless the
+  # select has a default (a blank value runs the default: Basic.command_json_resolve_param_raw) or its list already
+  # has a none entry (Gene enrichment listed "None, FDR, Bonferroni, None", and the first None ran FDR).
+  def form_select_options_with_null(attr, options)
+    options = Array(options).dup
+    return options if attr['not_null'] || attr['default'].to_s.strip != ''
+
+    null_label = attr['null_name'].presence || 'None'
+    has_none = options.any? do |o|
+      Array(o).first(2).any? { |x| x.to_s.strip.casecmp?('none') || x.to_s.strip.casecmp?(null_label) }
+    end
+    has_none ? options : options.unshift([null_label, ''])
+  end
+
   def form_attr_advanced?(attr_name, attr)
     return false unless attr.is_a?(Hash) && [true, 'true', 1, '1'].include?(attr['advanced'])
     return false if attr['widget'] == 'hidden'

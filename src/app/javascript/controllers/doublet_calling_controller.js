@@ -24,7 +24,9 @@ export default class extends Controller {
 
   connect() {
     this.syncMethodFields()
-    this.currentThreshold = this.validThreshold(this.initialThresholdValue)
+    // A Number value whose attribute is absent reads as 0, which drew every cell as a doublet ("Threshold used 0.0000")
+    const stored = this.hasInitialThresholdValue ? this.validThreshold(this.initialThresholdValue) : null
+    this.currentThreshold = stored ?? this.thresholdFromCount(this.hasInitialNDoubletsValue ? this.initialNDoubletsValue : null)
     // Show the latest stored calling results. Do not auto-re-run adjust calling
     // on page load (that used empty form fields and could fail for top_n/top_pct).
     this.renderAll(this.currentThreshold, this.initialPayload())
@@ -489,6 +491,14 @@ export default class extends Controller {
       y1: t,
       line: { color: "#ea580c", width: 2, dash: "dash" }
     }]
+  }
+
+  // Lowest score among the n highest (the cells a top-n calling keeps), for runs that stored no threshold
+  thresholdFromCount(n) {
+    const scores = (this.scoresValue || []).map(Number).filter(Number.isFinite)
+    if (!Number.isFinite(n) || n <= 0 || !scores.length) return null
+    scores.sort((a, b) => b - a)
+    return scores[Math.min(n, scores.length) - 1]
   }
 
   validThreshold(value) {

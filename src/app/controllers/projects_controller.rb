@@ -9877,7 +9877,7 @@ class ProjectsController < ApplicationController
       elsif time_sec.nil?
         h_vals[pred_time_raw] || helpers.duration(pred_time_raw.to_i)
       elsif time_sec <= 0
-        '0s'
+        h_vals['NA']   # 0: a linear model clamped below 0, not a prediction
       else
         helpers.duration(time_sec)
       end
@@ -9890,7 +9890,7 @@ class ProjectsController < ApplicationController
       elsif ram_kb.nil?
         h_vals['NA']
       elsif ram_kb <= 0
-        '0 B'
+        h_vals['NA']
       else
         helpers.display_mem(ram_kb * 1024)
       end
@@ -9925,8 +9925,8 @@ class ProjectsController < ApplicationController
     missing_title = 'This field was not present in the prediction script output.'
 
     render json: {
-      predicted_time: time_na ? nil : (time_sec.is_a?(Integer) ? time_sec.to_s : nil),
-      predicted_ram: ram_na ? nil : ram_kb,
+      predicted_time: time_na ? nil : (time_sec.is_a?(Integer) && time_sec.positive? ? time_sec.to_s : nil),
+      predicted_ram: ram_na || !(ram_kb.is_a?(Integer) && ram_kb.positive?) ? nil : ram_kb,
       time_display: time_display,
       ram_display: ram_display,
       time_severity: time_severity,
@@ -15431,7 +15431,12 @@ class ProjectsController < ApplicationController
                                  # If all types were filtered out (e.g., only 'dataset'), just show the step name
                                  "data from #{step_names}"
                                end
-                     note = excluded_source_methods_note(step, req[:excluded_methods])
+                     note = excluded_source_methods_note(
+                       step, req[:excluded_methods],
+                       allowed: req[:allowed_methods] || {},
+                       steps: req[:steps].to_h { |n| [n, (src_step = h_steps_by_name[n]) ? (src_step.label.presence || src_step.name.humanize) : n.humanize] },
+                       steps_by_id: h_steps_by_name.values.to_h { |src_step| [src_step.id, src_step.name] }
+                     )
                      note.present? ? "#{message}. #{note}" : message
                    end.uniq
                    
@@ -15879,7 +15884,8 @@ class ProjectsController < ApplicationController
           missing_requirements << {
             steps: source_steps,
             valid_types: valid_types,  # Store raw array for later formatting with templates
-            excluded_methods: excluded_source_method_records(filtered_out_annots.select(&matches_valid_types))
+            excluded_methods: excluded_source_method_records(filtered_out_annots.select(&matches_valid_types)),
+            allowed_methods: allowed_source_method_labels(source_methods_filter, h_steps_by_name)
           }
         end
       end
@@ -15908,13 +15914,37 @@ class ProjectsController < ApplicationController
       %w[scaling seurat_sct] => 'its residuals are already scaled: run PCA on them directly'
     }.freeze
 
-    def excluded_source_methods_note(step, std_methods)
+    # Source step name => labels of the methods a source_methods allow-list accepts from it
+    def allowed_source_method_labels(filter, h_steps_by_name)
+      return {} unless filter.is_a?(Hash)
+
+      filter.each_with_object({}) do |(step_name, names), h|
+        src = h_steps_by_name[step_name]
+        next unless src && Array(names).any?
+
+        h[step_name] = StdMethod.where(step_id: src.id, name: Array(names)).map { |m| m.label.presence || m.name }.uniq
+      end
+    end
+
+    # allowed: source step name => accepted method labels (allow-list); steps: source step name => label, in the
+    # requirement's order; steps_by_id: step id => step name. A method left out by an allow-list gets "PCA uses
+    # Normalization output only from SCTransform [Seurat]: run Scaling first".
+    def excluded_source_methods_note(step, std_methods, allowed: {}, steps: {}, steps_by_id: {})
       return '' if std_methods.blank?
 
+      step_label = (step.label.presence if step.respond_to?(:label)) || step.name.to_s.humanize
       std_methods.uniq(&:name).map do |m|
         hint = EXCLUDED_SOURCE_METHOD_HINTS[[step.name, m.name]]
-        "#{m.label.presence || m.name} output is not used by this step#{hint ? " (#{hint})" : ''}"
-      end.join('; ')
+        from = steps_by_id[m.step_id] if m.respond_to?(:step_id)
+        ok = Array(allowed[from])
+        if hint.nil? && ok.any?
+          others = steps.reject { |n, _| n == from }.values
+          "#{step_label} uses #{steps[from] || from.to_s.humanize} output only from #{ok.join(' or ')}" +
+            (others.any? ? ": run #{others.join(' or ')} first" : '')
+        else
+          "#{m.label.presence || m.name} output is not used by this step#{hint ? " (#{hint})" : ''}"
+        end
+      end.uniq.join('; ')
     end
 
     def module_score_gene_set_input_available?(available_annots, h_steps_by_name)
@@ -15957,6 +15987,7 @@ class ProjectsController < ApplicationController
 
       attr['widget'] = 'select'
       attr['list'] = list
+      attr['default'] = preferred_gene_set_collection_id(list, 'heatmap') if attr['default'].blank?
       attr['requires_message'] = 'No gene set collections are available for this organism' if list.empty?
     rescue StandardError => e
       Rails.logger.error("[inject_heatmap_gene_set_collection_options!] #{e.message}")
@@ -16074,8 +16105,26 @@ class ProjectsController < ApplicationController
         attr['widget'] = 'select' if attr['widget'] == 'input_gene_set'
         attr['list'] = list
         attr['not_null'] = true if attr_name == 'gene_set_id'
+        if attr_name == 'global_gene_set_collection_id' && attr['default'].blank?
+          attr['default'] = preferred_gene_set_collection_id(list, @step&.name)
+        end
         attr['requires_message'] = requires_message if requires_message
       end
+    end
+
+    # Default gene set collection of a step, by label (case-insensitive substring, first match in order); without one
+    # the browser shows the first collection, alphabetically (DrugBank).
+    PREFERRED_GENE_SET_COLLECTIONS = {
+      'heatmap' => ['PanglaoDB'],                                       # short cell-type marker sets: readable rows
+      'ge' => ['GO Biological Process', 'Reactome', 'KEGG']
+    }.freeze
+
+    def preferred_gene_set_collection_id(list, step_name)
+      Array(PREFERRED_GENE_SET_COLLECTIONS[step_name.to_s]).each do |name|
+        hit = Array(list).find { |label, _id| label.to_s.downcase.include?(name.downcase) }
+        return hit[1] if hit
+      end
+      nil
     end
 
     def pipeline_global_gene_set_collections

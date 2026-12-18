@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
-# Upserts ASAP release v8 normalization StdMethod rows from the LogNormalize (seurat) template.
+# ASAP release v8 normalization StdMethods. A missing method is created from its definition below (LogNormalize
+# template). Rows that exist are kept as they are: they were edited by hand in the database after this task first ran
+# (output paths, --output_dir). Only a method with params (SCTransform) gets them added: fields, options and a
+# Parameters card, as in the definition.
 module NormalizationV8StdMethods
   VERSION_ID = 8
   OUTPUT_MATRIX_DATASET = "/layers/_norm_\#{run_num}_\#{std_method_name}".freeze
@@ -72,13 +75,12 @@ module NormalizationV8StdMethods
 
       definitions.each do |defn|
         record = find_existing_std_method(defn[:name], step: step, version_id: version_id)
-        attrs = build_attrs(defn, step: step, docker_image: docker_image, speed: speed)
 
         if record.nil?
-          StdMethod.create!(attrs)
+          StdMethod.create!(build_attrs(defn, step: step, docker_image: docker_image, speed: speed))
           summary[:created] << defn[:name]
-        elsif normalization_std_method_changed?(record, attrs)
-          record.update!(attrs)
+        elsif defn[:params] && (changes = patched_param_fields(record, defn)).any?
+          record.update!(changes)
           summary[:updated] << defn[:name]
         else
           summary[:unchanged] << defn[:name]
@@ -86,6 +88,43 @@ module NormalizationV8StdMethods
       end
 
       summary
+    end
+
+    # The fields of an existing row that change when the definition's params are added to it (attrs_json entries,
+    # command_json options, and a "Parameters" card in attr_layout_json); everything else in the row is kept.
+    def patched_param_fields(record, defn)
+      names = defn[:params].keys
+
+      attrs = Basic.safe_parse_json(record.attrs_json, {})
+      attrs = {} unless attrs.is_a?(Hash)
+      defn[:params].each { |k, v| attrs[k] = v }
+
+      cmd = Basic.safe_parse_json(record.command_json, {})
+      cmd = {} unless cmd.is_a?(Hash)
+      opts = Array(cmd['opts']).map { |o| o.is_a?(Hash) ? o.dup : o }
+      Array(defn[:param_opts]).each do |want|
+        idx = opts.index { |o| o.is_a?(Hash) && o['opt'].to_s == want['opt'] }
+        idx ? (opts[idx] = want.dup) : (opts << want.dup)
+      end
+      cmd['opts'] = opts
+
+      layout = Basic.safe_parse_json(record.attr_layout_json, nil)
+      layout = JSON.parse(ATTR_LAYOUT_JSON) unless layout.is_a?(Array) && layout.first.is_a?(Hash)
+      layout.each do |row|
+        Array(row['horiz_elements']).each { |e| e['attr_list'] = Array(e['attr_list']) - names if e.is_a?(Hash) && e.key?('attr_list') }
+      end
+      elements = (layout.first['horiz_elements'] ||= [])
+      card = elements.find { |e| e.is_a?(Hash) && e['card-header'] == 'Parameters' }
+      if card
+        card['attr_list'] = Array(card['attr_list']) + names
+      else
+        elements << JSON.parse(attr_layout_json_for(defn)).first['horiz_elements'].last
+      end
+
+      { attrs_json: attrs, command_json: cmd, attr_layout_json: layout }.each_with_object({}) do |(key, value), changes|
+        current = Basic.safe_parse_json(record.public_send(key).to_s, nil)
+        changes[key] = JSON.pretty_generate(value) unless current == value
+      end
     end
 
     def definitions
@@ -233,10 +272,5 @@ module NormalizationV8StdMethods
                                                    card.call("Parameters", defn[:params].keys)] }])
     end
 
-    def normalization_std_method_changed?(record, attrs)
-      %i[label description link speed_id command_json attrs_json attr_layout_json obj_attrs_json obsolete].any? do |key|
-        record.public_send(key).to_s != attrs[key].to_s
-      end
-    end
   end
 end

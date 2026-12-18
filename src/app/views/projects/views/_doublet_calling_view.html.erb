@@ -6,11 +6,20 @@
 <% initial_doublets = call_block["n_doublets_called"].presence || score_block["n_doublets_called"] %>
 <% initial_singlets = call_block["n_singlets_called"].presence || score_block["n_singlets_called"] %>
 <% initial_rate = call_block["doublet_rate"].presence || score_block["doublet_rate"] %>
-<% initial_threshold = call_block["threshold_used"] %>
+<%# Threshold of the latest calling; for the scoring run itself, the scripts' doublet_score.threshold_used (DoubletFinder:
+    lowest pANN of the nExp called cells; Scrublet: its own threshold, or the lowest called score with a set rate) %>
+<% initial_threshold = call_block.key?("threshold_used") ? call_block["threshold_used"] : score_block["threshold_used"] %>
 <% histogram = @doublet_score_histogram.is_a?(Hash) ? @doublet_score_histogram : {} %>
 <% doublet_scores = @doublet_scores.is_a?(Array) ? @doublet_scores : [] %>
 <% can_filter = step_result_refinement_allowed?(@project, run_for_view) && run_status_id == 3 && @doublet_loom_path.present? %>
-<% initial_method = call_block["method"].presence || "auto" %>
+<%# DoubletFinder calls a fixed number of cells (nExp), as does Scrublet with a set doublet rate (its threshold then
+    differs from threshold_auto); Scrublet's own threshold is the "auto" calling %>
+<% scoring_method = if score_block["tool"].to_s.casecmp?("DoubletFinder") then "top_n"
+                    elsif score_block["threshold_used"].present? && score_block["threshold_auto"].present? &&
+                          score_block["threshold_used"].to_f != score_block["threshold_auto"].to_f then "top_n"
+                    else "auto"
+                    end %>
+<% initial_method = call_block["method"].presence || scoring_method %>
 <% params_block = h_res["parameters"].is_a?(Hash) ? h_res["parameters"] : {} %>
 <% # Prefill adjust-calling controls from the latest calling parameters / results %>
 <% form_n_doublets = params_block["n_doublets"].presence || initial_doublets %>

@@ -26,6 +26,7 @@
 #   PROD_DIR     (default /srv/asap)        production instance
 #   DEV_DIR      (default /srv/asap2_test)  dev instance whose commit is deployed
 #   BACKUP_DIR   (default /data/asap/dumps)
+#   NGINX_CHECK_URL (default http://127.0.0.1:8080/)  prod nginx, checked after its restart
 #   SKIP_BACKUP=1          no pg_dump (the nightly backups in /data/asap/backup still exist)
 #   SKIP_COMPOSE=1         passed to sync_from_dev: do not rebuild prod's asap_run image
 #   SKIP_EXTERNAL_CATALOG=1  passed to sync_from_dev
@@ -43,6 +44,7 @@ source "${SCRIPT_DIR}/asap_run_common.sh"
 PROD_DIR="${PROD_DIR:-/srv/asap}"
 DEV_DIR="${DEV_DIR:-/srv/asap2_test}"
 BACKUP_DIR="${BACKUP_DIR:-/data/asap/dumps}"
+NGINX_CHECK_URL="${NGINX_CHECK_URL:-http://127.0.0.1:8080/}"
 PHASES=(preflight backup code migrate sync ontologies taxonomy restart checks)
 
 FROM=""; ONLY=""
@@ -206,11 +208,26 @@ phase_restart() {
   local i
   for i in $(seq 1 120); do
     if prod exec -T website bash -c 'exec 3<>/dev/tcp/127.0.0.1/3000' 2>/dev/null; then
-      echo "website answers on port 3000."; return
+      echo "website answers on port 3000."
+      restart_nginx
+      return
     fi
     sleep 5
   done
   echo "website did not answer within 10 minutes: see 'docker compose logs website' in ${PROD_DIR}."; exit 1
+}
+
+# The recreated website container has a new IP; nginx keeps the old one (upstream resolved at
+# startup) and answers 502 to every request until it is restarted.
+restart_nginx() {
+  prod restart nginx
+  local i code
+  for i in $(seq 1 12); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "${NGINX_CHECK_URL}" || true)"
+    if [[ "${code}" =~ ^[23] ]]; then echo "nginx serves ${NGINX_CHECK_URL}: HTTP ${code}."; return; fi
+    sleep 5
+  done
+  echo "nginx still answers HTTP ${code:-none} on ${NGINX_CHECK_URL}: the site is down, see 'docker compose logs nginx' in ${PROD_DIR}."; exit 1
 }
 
 phase_checks() {

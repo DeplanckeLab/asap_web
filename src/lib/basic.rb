@@ -5316,52 +5316,77 @@ module Basic
       
     end
     
+    # Training data of the prediction models (rake build_pred_models), per StdMethod of the version's image:
+    # { std_method_id:, pred_params:, std_method_name:, runs: [{ id:, t: s, m: KB, c: cores, "nber_cols", "nber_rows" }] }.
+    # Only successful runs count (a failed run stops early and says nothing about the cost of a full one). Since asap_run
+    # v8.11 the methods tested on a million cells (large_dataset_ok, on the method or its step) stream their input, so
+    # runs made with an older image do not describe them: those methods learn from v8.11+ runs only. Every method also
+    # gets the benchmark points of lib/pred_benchmarks.json (PredBenchmarks), measured on the v8.11 image.
+    STREAMED_SINCE_VERSION = [8, 11].freeze
+
     def get_run_stats version
       asap_docker_image = get_asap_docker(version)
       h_run_stats = {}
-      #project_ids = Project.select("id").where(:version_id => version.id).all
-      
-      #      StdMethod.where(:version_id => version.id).all.each do |s|
-      StdMethod.where(:docker_image_id => asap_docker_image.id
-                      ).all.each do |s| 
+      h_streamed = {}
+      std_methods = StdMethod.where(:docker_image_id => asap_docker_image.id).to_a
+      h_steps = Step.where(id: std_methods.map(&:step_id).uniq).index_by(&:id)
+      std_methods.each do |s|
         h_run_stats[s.id] = {
           :pred_params => Basic.safe_parse_json(s.command_json, {})['predict_params'],
           :std_method_name => s.name,
           :runs => []
         }
+        h_streamed[s.id] = std_method_large_dataset_ok?(s) || step_large_dataset_ok?(h_steps[s.step_id])
       end
-      
-      all_runs = Run.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys).all.reject{|r| r.process_duration == 0} + #and [1, 20].include?(r.step_id)} +
-        DelRun.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys).all.reject{|r| r.process_duration == 0}# and [1, 20].include?(r.step_id)}
-      
+      build_versions = DockerBuild.pluck(:id, :tag).to_h { |id, tag| [id, docker_tag_version(tag)] }
+
+      all_runs = Run.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys, :status_id => 3).to_a +
+        DelRun.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys, :status_id => 3).to_a
+      all_runs.reject! { |r| r.process_duration.to_i == 0 }
+
       all_runs.each do |r|
-        if h_run_stats[r.std_method_id]
-          #          puts r.to_json
-          #          exit
-          # h_run_stats[r.std_method_id] ||= {:runs => [], :predict_params => }                                                                                   
-          # runs.max_ram is in MB (GNU time %M / 1024 since e016b22e, and the SLURM monitor); the models and every
-          # reader of a prediction use KB (display_mem(kb * 1024), SLURM --mem = KB / 1024)
-          h_tmp = {:id => r.id, :t => r.process_duration, :m => r.max_ram && (r.max_ram.to_f * 1024).round, :c => r.nber_cores || 1}
-          h_predict_params = Basic.safe_parse_json(r.pred_params_json, {})
-          if  h_predict_params.keys.size > 0
-            h_predict_params.each_key do |k|
-              h_tmp[k] = (['nber_cols', 'nber_rows'].include? k) ?  h_predict_params[k].to_i : h_predict_params[k]
-            end
-            if h_tmp['nber_cols'] and h_tmp['nber_rows'] and h_tmp['nber_cols'] != 0 and h_tmp['nber_rows'] != 0
-              h_run_stats[r.std_method_id][:runs].push(h_tmp)
-            end
-          end
+        next unless h_run_stats[r.std_method_id]
+        next if h_streamed[r.std_method_id] && !version_at_least?(build_versions[r.docker_build_id], STREAMED_SINCE_VERSION)
+
+        # runs.max_ram is in MB (GNU time %M / 1024 since e016b22e, and the SLURM monitor); the models and every
+        # reader of a prediction use KB (display_mem(kb * 1024), SLURM --mem = KB / 1024)
+        h_tmp = {:id => r.id, :t => r.process_duration, :m => r.max_ram && (r.max_ram.to_f * 1024).round, :c => r.nber_cores || 1}
+        h_predict_params = Basic.safe_parse_json(r.pred_params_json, {})
+        next unless h_predict_params.keys.size > 0
+
+        h_predict_params.each_key do |k|
+          h_tmp[k] = (['nber_cols', 'nber_rows'].include? k) ?  h_predict_params[k].to_i : h_predict_params[k]
+        end
+        if h_tmp['nber_cols'] and h_tmp['nber_rows'] and h_tmp['nber_cols'] != 0 and h_tmp['nber_rows'] != 0
+          h_run_stats[r.std_method_id][:runs].push(h_tmp)
         end
       end
-      
+
+      std_methods.each do |s|
+        PredBenchmarks.points_for(h_steps[s.step_id]&.name, s.name).each do |p|
+          h_run_stats[s.id][:runs].push({ :id => 'benchmark', :t => p['t'], :m => p['m_kb'], :c => PredBenchmarks.cpus,
+                                          'nber_cols' => p['nber_cols'].to_i, 'nber_rows' => p['nber_rows'].to_i })
+        end
+      end
+
       list = []
       h_run_stats.each_key do |sid|
         h_tmp =  h_run_stats[sid]
         h_tmp[:std_method_id] = sid
         list.push h_tmp
       end
-      
+
       return list
+    end
+
+    # "v8.11" -> [8, 11]; nil when the tag has no version.
+    def docker_tag_version(tag)
+      m = tag.to_s.match(/(\d+)\.(\d+)/)
+      m && [m[1].to_i, m[2].to_i]
+    end
+
+    def version_at_least?(version, minimum)
+      version.is_a?(Array) && (version <=> minimum) >= 0
     end
 
     def safe_parse_json json, default
@@ -7551,17 +7576,23 @@ module Basic
           std_method,
           h_var.merge(new_h_attrs)
         )
-        version = h_p[:project].version
-        asap_docker_image = get_asap_docker(version)
-        asap_docker_name = asap_docker_image.runtime_ref
-#        cmd = "docker run --entrypoint '/bin/sh' --rm -v /data/asap2:/data/asap2 -v /srv/asap_run/srv:/srv fabdavid/asap_run:v#{h_p[:project].version_id} -c 'Rscript prediction.tool.2.R predict /data/asap2/pred_models/#{h_p[:project].version_id} #{run.std_method_id} " + "#{h_var['nber_rows']} #{h_var['nber_cols']} 2>&1'"
-        vol = Basic.prediction_docker_volume_mount_arg
-        models_base = Basic.prediction_models_path_for_r
-        # Do not mount over /srv: prediction.tool.2.R ships in the asap_run image WORKDIR (/srv).
-        cmd = "docker run --entrypoint '/bin/sh' --rm #{vol} #{asap_docker_name} -c 'Rscript prediction.tool.2.R predict #{models_base}/#{h_p[:project].version_id} #{run.std_method_id} " + "#{h_var['nber_rows']} #{pred_nber_cols} 2>&1'"
-            logger.debug("PRED_CMD: #{cmd}")
-        pred_results_json = `#{cmd}`.split("\n").first #.gsub(/^(\{.+?\})/, "\1")                                                                                                       
-        h_pred_results = Basic.safe_parse_json(pred_results_json, {})
+        # JSON models (RunResourcePrediction, no container); a method without one falls back to the R models.
+        ruby_pred = RunResourcePrediction.predict(run.std_method_id, version_id: h_p[:project].version_id,
+                                                  nber_rows: h_var['nber_rows'], nber_cols: pred_nber_cols)
+        if ruby_pred
+          h_pred_results = { 'predicted_time' => ruby_pred.time_s, 'predicted_ram' => ruby_pred.ram_kb }
+        else
+          version = h_p[:project].version
+          asap_docker_image = get_asap_docker(version)
+          asap_docker_name = asap_docker_image.runtime_ref
+          vol = Basic.prediction_docker_volume_mount_arg
+          models_base = Basic.prediction_models_path_for_r
+          # Do not mount over /srv: prediction.tool.2.R ships in the asap_run image WORKDIR (/srv).
+          cmd = "docker run --entrypoint '/bin/sh' --rm #{vol} #{asap_docker_name} -c 'Rscript prediction.tool.2.R predict #{models_base}/#{h_p[:project].version_id} #{run.std_method_id} " + "#{h_var['nber_rows']} #{pred_nber_cols} 2>&1'"
+          logger.debug("PRED_CMD: #{cmd}")
+          pred_results_json = `#{cmd}`.split("\n").first
+          h_pred_results = Basic.safe_parse_json(pred_results_json, {})
+        end
       end
       
       h_upd = {
@@ -7661,6 +7692,68 @@ module Basic
       return true if std_method_large_dataset_ok?(std_method)
 
       step_large_dataset_ok?(std_method_step(std_method))
+    end
+
+    # Whether a method may run on an input of nber_rows x nber_cols, with its prediction:
+    # { open:, kind: nil | :size (too many cells for an untested method) | :limits (predicted above 100 GB / 2 days),
+    #   reason: short text for the method list, messages: [refusal messages], prediction: }.
+    # From large_dataset_min_cells cells a method runs when it was tested on a million cells (large_dataset_ok on it or
+    # its step), or when its prediction model covers this size (runs or benchmarks of at least half as many cells,
+    # RunResourcePrediction::EXTRAPOLATION_FACTOR) and stays within the limits; the methods of
+    # LARGE_DATASET_CLOSED_REASONS (whole matrix in memory, refused by the script) stay closed. At any size, a method
+    # predicted above 100 GB or 2 days is closed. prediction: a RunResourcePrediction::Prediction already computed
+    # (e.g. on a subsample size), nil for none, or :compute.
+    def method_availability(std_method, project:, nber_cols:, nber_rows: nil, prediction: :compute)
+      return { open: true, kind: nil, reason: nil, messages: [], prediction: nil } unless std_method
+
+      rows = nber_rows.to_i.positive? ? nber_rows.to_i : project&.nber_rows.to_i
+      pred = if prediction == :compute
+               project ? RunResourcePrediction.predict(std_method.id, version_id: project.version_id, nber_rows: rows, nber_cols: nber_cols) : nil
+             else
+               prediction
+             end
+      tested = std_method_large_dataset_ok?(std_method) || step_large_dataset_ok?(std_method_step(std_method))
+      label = std_method.label.presence || std_method.name
+
+      if large_dataset?(nber_cols) && !tested
+        covered = pred&.any? && !pred.extrapolated? && !LARGE_DATASET_CLOSED_REASONS.key?(std_method.name.to_s)
+        unless covered
+          return { open: false, kind: :size, reason: large_dataset_method_unavailable_reason(std_method),
+                   messages: [large_dataset_block_message(nber_cols, label, std_method: std_method)], prediction: pred }
+        end
+      end
+
+      messages = RunResourcePrediction.limit_messages(pred, tested_at_scale: tested)
+      if messages.any?
+        parts = []
+        if pred.ram_kb.to_i > RunResourcePrediction::RAM_LIMIT_KB && !(pred.ram_extrapolated && tested)
+          parts << "about #{RunResourcePrediction.format_ram(pred.ram_kb)} of RAM (limit 100 GB)"
+        end
+        if pred.time_s.to_i > RunResourcePrediction::TIME_LIMIT_S && !(pred.time_extrapolated && tested)
+          parts << "about #{RunResourcePrediction.format_time(pred.time_s)} (limit 2 days)"
+        end
+        return { open: false, kind: :limits, reason: "predicted to need #{parts.join(' and ')} on this input", messages: messages,
+                 prediction: pred }
+      end
+
+      { open: true, kind: nil, reason: nil, messages: [], prediction: pred }
+    end
+
+    # Genes of the input matrix in an attrs hash (input_matrix payload nber_rows, else the annot), 0 if unknown.
+    def input_matrix_nber_rows_from_attrs_or_payload(h_attr_values)
+      return 0 unless h_attr_values.is_a?(Hash)
+
+      raw = h_attr_values['input_matrix'] || h_attr_values[:input_matrix]
+      items = raw.is_a?(Array) ? raw : (raw.is_a?(Hash) ? [raw] : [])
+      payload_rows = items.filter_map { |item| item.is_a?(Hash) ? (item['nber_rows'] || item[:nber_rows]) : nil }
+                          .map(&:to_i).reject(&:zero?)
+      return payload_rows.max if payload_rows.any?
+
+      annot_ids = items.filter_map { |item| item.is_a?(Hash) ? (item['annot_id'] || item[:annot_id]) : nil }
+                       .map(&:to_i).reject(&:zero?)
+      return 0 if annot_ids.empty?
+
+      Annot.light.where(id: annot_ids).maximum(:nber_rows).to_i
     end
 
     def de_method_allowed_for_nber_cols?(std_method, nber_cols)

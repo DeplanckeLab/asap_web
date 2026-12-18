@@ -9799,8 +9799,12 @@ class ProjectsController < ApplicationController
     )
 
     raw_cols = biggest_annot.nber_cols.to_i
-    unless Basic.method_allowed_for_large_dataset?(std_method, raw_cols)
-      msg = Basic.large_dataset_block_message(raw_cols, std_method.label.presence || std_method.name, std_method: std_method)
+    # JSON models (instant); a method without one falls back to the R models below.
+    ruby_pred = RunResourcePrediction.predict(std_method.id, version_id: @project.version_id, nber_rows: rows, nber_cols: cols)
+    availability = Basic.method_availability(std_method, project: @project, nber_cols: raw_cols, nber_rows: rows,
+                                             prediction: ruby_pred)
+    if availability[:kind] == :size
+      msg = availability[:messages].first
       render json: empty_payload.merge(
         error: msg,
         prevent_submit: true,
@@ -9808,6 +9812,12 @@ class ProjectsController < ApplicationController
         time_display: '',
         ram_display: ''
       )
+      return
+    end
+
+    if ruby_pred
+      h_results = { 'predicted_time' => ruby_pred.time_s || 'NA', 'predicted_ram' => ruby_pred.ram_kb || 'NA' }
+      render_upd_pred_payload(h_results, h_vals, h_title, ruby_pred, availability)
       return
     end
 
@@ -9854,93 +9864,12 @@ class ProjectsController < ApplicationController
       return
     end
 
-    raw_time = h_results.fetch('predicted_time', :missing)
-    raw_ram = h_results.fetch('predicted_ram', :missing)
-
-    time_na = prediction_r_reports_na?(raw_time)
-    ram_na = prediction_r_reports_na?(raw_ram)
-
-    time_sec = prediction_seconds(raw_time)
-    ram_kb = prediction_ram_kb(raw_ram)
-
-    pred_time_raw =
-      if raw_time == :missing
-        ''
-      elsif time_na
-        'NA'
-      elsif time_sec.nil?
-        raw_time.to_s.strip
-      else
-        time_sec.to_s
-      end
-
-    time_display =
-      if raw_time == :missing
-        ''
-      elsif time_na
-        h_vals['NA']
-      elsif time_sec.nil?
-        h_vals[pred_time_raw] || helpers.duration(pred_time_raw.to_i)
-      elsif time_sec <= 0
-        h_vals['NA']   # 0: a linear model clamped below 0, not a prediction
-      else
-        helpers.duration(time_sec)
-      end
-
-    ram_display =
-      if raw_ram == :missing
-        ''
-      elsif ram_na
-        h_vals['NA']
-      elsif ram_kb.nil?
-        h_vals['NA']
-      elsif ram_kb <= 0
-        h_vals['NA']
-      else
-        helpers.display_mem(ram_kb * 1024)
-      end
-
-    time_severity = 'none'
-    if time_sec.is_a?(Integer) && time_sec.positive?
-      if time_sec > 48 * 3600
-        time_severity = 'danger'
-      elsif time_sec > 24 * 3600
-        time_severity = 'warning'
-      end
-    end
-
-    ram_severity = 'none'
-    if ram_kb.is_a?(Integer) && ram_kb.positive?
-      if ram_kb > 100_000_000
-        ram_severity = 'danger'
-      elsif ram_kb > 50_000_000
-        ram_severity = 'warning'
-      end
-    end
-
-    prevent_messages = []
-    if ram_kb.is_a?(Integer) && ram_kb > 100_000_000
-      prevent_messages << 'Predicted RAM exceeds 100Gb for the biggest input dataset selected.'
-    end
-    if time_sec.is_a?(Integer) && time_sec > 48 * 3600
-      prevent_messages << 'Predicted execution time exceeds 2 days for the biggest input dataset selected.'
-    end
-
-    na_title = h_title['NA'].to_s
-    missing_title = 'This field was not present in the prediction script output.'
-
-    render json: {
-      predicted_time: time_na ? nil : (time_sec.is_a?(Integer) && time_sec.positive? ? time_sec.to_s : nil),
-      predicted_ram: ram_na || !(ram_kb.is_a?(Integer) && ram_kb.positive?) ? nil : ram_kb,
-      time_display: time_display,
-      ram_display: ram_display,
-      time_severity: time_severity,
-      ram_severity: ram_severity,
-      time_title: time_na ? na_title : (raw_time == :missing ? missing_title : ''),
-      ram_title: ram_na ? na_title : (raw_ram == :missing ? missing_title : ''),
-      prevent_submit: prevent_messages.any?,
-      prevent_messages: prevent_messages
-    }
+    r_pred = RunResourcePrediction::Prediction.new(time_s: prediction_seconds(h_results.fetch('predicted_time', :missing)),
+                                                   ram_kb: prediction_ram_kb(h_results.fetch('predicted_ram', :missing)),
+                                                   time_extrapolated: false, ram_extrapolated: false)
+    availability = Basic.method_availability(std_method, project: @project, nber_cols: raw_cols, nber_rows: rows,
+                                             prediction: r_pred)
+    render_upd_pred_payload(h_results, h_vals, h_title, r_pred, availability)
   rescue StandardError => e
     Rails.logger.error("[upd_pred] #{e.class}: #{e.message}")
     Rails.logger.error(e.backtrace.join("\n")) if e.backtrace
@@ -10935,6 +10864,97 @@ class ProjectsController < ApplicationController
 
     def prediction_script_json_hash?(h)
       h.key?('predicted_ram') || h.key?('predicted_time') || h.key?('displayed_error')
+    end
+
+    # JSON for the form's resource prediction (upd_pred): displays, severities, and the refusal from
+    # Basic.method_availability (the RAM / time limits).
+    def render_upd_pred_payload(h_results, h_vals, h_title, pred, availability)
+      raw_time = h_results.fetch('predicted_time', :missing)
+      raw_ram = h_results.fetch('predicted_ram', :missing)
+
+      time_na = prediction_r_reports_na?(raw_time)
+      ram_na = prediction_r_reports_na?(raw_ram)
+
+      time_sec = prediction_seconds(raw_time)
+      ram_kb = prediction_ram_kb(raw_ram)
+
+      pred_time_raw =
+        if raw_time == :missing
+          ''
+        elsif time_na
+          'NA'
+        elsif time_sec.nil?
+          raw_time.to_s.strip
+        else
+          time_sec.to_s
+        end
+
+      time_display =
+        if raw_time == :missing
+          ''
+        elsif time_na
+          h_vals['NA']
+        elsif time_sec.nil?
+          h_vals[pred_time_raw] || helpers.duration(pred_time_raw.to_i)
+        elsif time_sec <= 0
+          h_vals['NA']   # 0: a linear model clamped below 0, not a prediction
+        else
+          helpers.duration(time_sec)
+        end
+
+      ram_display =
+        if raw_ram == :missing
+          ''
+        elsif ram_na
+          h_vals['NA']
+        elsif ram_kb.nil?
+          h_vals['NA']
+        elsif ram_kb <= 0
+          h_vals['NA']
+        else
+          helpers.display_mem(ram_kb * 1024)
+        end
+
+      time_severity = 'none'
+      if time_sec.is_a?(Integer) && time_sec.positive?
+        if time_sec > 48 * 3600
+          time_severity = 'danger'
+        elsif time_sec > 24 * 3600
+          time_severity = 'warning'
+        end
+      end
+
+      ram_severity = 'none'
+      if ram_kb.is_a?(Integer) && ram_kb.positive?
+        if ram_kb > 100_000_000
+          ram_severity = 'danger'
+        elsif ram_kb > 50_000_000
+          ram_severity = 'warning'
+        end
+      end
+
+      prevent_messages = availability[:open] ? [] : Array(availability[:messages])
+
+      # Far beyond the runs and benchmarks of the model: a rough estimate.
+      rough_title = 'No run or benchmark this large yet: a rough estimate.'
+      time_display = "≈ #{time_display}" if pred&.time_extrapolated && time_display.present? && time_display != h_vals['NA']
+      ram_display = "≈ #{ram_display}" if pred&.ram_extrapolated && ram_display.present? && ram_display != h_vals['NA']
+
+      na_title = h_title['NA'].to_s
+      missing_title = 'This field was not present in the prediction script output.'
+
+      render json: {
+        predicted_time: time_na ? nil : (time_sec.is_a?(Integer) && time_sec.positive? ? time_sec.to_s : nil),
+        predicted_ram: ram_na || !(ram_kb.is_a?(Integer) && ram_kb.positive?) ? nil : ram_kb,
+        time_display: time_display,
+        ram_display: ram_display,
+        time_severity: time_severity,
+        ram_severity: ram_severity,
+        time_title: time_na ? na_title : (raw_time == :missing ? missing_title : (pred&.time_extrapolated ? rough_title : '')),
+        ram_title: ram_na ? na_title : (raw_ram == :missing ? missing_title : (pred&.ram_extrapolated ? rough_title : '')),
+        prevent_submit: prevent_messages.any?,
+        prevent_messages: prevent_messages
+      }
     end
 
     # True when R/JSON explicitly reports NA (including JSON null), not when the key was absent (:missing).
@@ -12595,8 +12615,7 @@ class ProjectsController < ApplicationController
           link: (method.respond_to?(:link) ? method.link : '')
         }
         viz_nber_cols = analysis_selected_matrix_nber_cols
-        if Basic.large_dataset?(viz_nber_cols) &&
-           !Basic.method_allowed_for_large_dataset?(method, viz_nber_cols)
+        unless Basic.method_availability(method, project: @project, nber_cols: viz_nber_cols)[:open]
           @visualization_de_unavailable_methods[method.id] = true
         end
       end
@@ -18050,22 +18069,23 @@ class ProjectsController < ApplicationController
         end
       end
 
-      # Large selected input matrices: only steps/methods with large_dataset_ok may run.
+      # Methods the selected input is too big for (Basic.method_availability): above large_dataset_min_cells cells only
+      # the methods tested at that size or covered by their prediction model; at any size, none predicted above the
+      # RAM / time limits. Greyed out in the list with the reason.
       form_nber_cols = analysis_selected_matrix_nber_cols
-      if Basic.large_dataset?(form_nber_cols)
-        blocked_labels = []
-        @std_methods.each do |std_method|
-          next if Basic.method_allowed_for_large_dataset?(std_method, form_nber_cols)
+      blocked_labels = []
+      @std_methods.each do |std_method|
+        availability = Basic.method_availability(std_method, project: @project, nber_cols: form_nber_cols)
+        next if availability[:open]
 
-          @h_unavailable_methods[std_method.id] = true
-          (@h_unavailable_reasons[std_method.id] ||= []) << Basic.large_dataset_method_unavailable_reason(std_method)
-          blocked_labels << (std_method.label.presence || std_method.name)
-        end
-        # Shown only when the size greys out at least one method of this step.
-        if blocked_labels.any?
-          @large_dataset_method_notice = Basic.large_dataset_step_notice(form_nber_cols, blocked_labels)
-          @de_large_dataset_method_notice = @large_dataset_method_notice if @step.name.to_s == 'de'
-        end
+        @h_unavailable_methods[std_method.id] = true
+        (@h_unavailable_reasons[std_method.id] ||= []) << availability[:reason]
+        blocked_labels << (std_method.label.presence || std_method.name) if availability[:kind] == :size
+      end
+      # Shown only when the size greys out at least one method of this step.
+      if blocked_labels.any?
+        @large_dataset_method_notice = Basic.large_dataset_step_notice(form_nber_cols, blocked_labels)
+        @de_large_dataset_method_notice = @large_dataset_method_notice if @step.name.to_s == 'de'
       end
       
       # Create a new Req object for the form

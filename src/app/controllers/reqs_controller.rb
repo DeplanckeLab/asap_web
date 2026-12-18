@@ -96,11 +96,20 @@ class ReqsController < ApplicationController
     @h_data_classes = {}
     DataClass.all.map{|dc| @h_data_classes[dc.id] = dc}
 
+    # The form greys these methods out and blocks submit once the prediction is shown; checked again here, since a form
+    # can be sent before its prediction arrives (Basic.method_availability: input size, RAM / time limits).
     if @std_method
       nber_cols = Basic.input_matrix_nber_cols_from_attrs_or_payload(h_attr_values)
       nber_cols = @project.nber_cols.to_i if nber_cols <= 0
-      unless Basic.method_allowed_for_large_dataset?(@std_method, nber_cols)
-        msg = Basic.large_dataset_block_message(nber_cols, @std_method.label.presence || @std_method.name, std_method: @std_method)
+      nber_rows = Basic.input_matrix_nber_rows_from_attrs_or_payload(h_attr_values)
+      nber_rows = @project.nber_rows.to_i if nber_rows <= 0
+      pred_cols = Basic.apply_preview_to_predict_nber_cols(nber_cols, @std_method, h_attr_values)
+      pred = RunResourcePrediction.predict(@std_method.id, version_id: @project.version_id, nber_rows: nber_rows,
+                                           nber_cols: pred_cols)
+      availability = Basic.method_availability(@std_method, project: @project, nber_cols: nber_cols, nber_rows: nber_rows,
+                                               prediction: pred)
+      unless availability[:open]
+        msg = availability[:messages].join(' ')
         respond_to do |format|
           format.html { redirect_to project_path(@project.key), alert: msg }
           format.json { render json: { error: msg }, status: :unprocessable_entity }
@@ -559,6 +568,7 @@ class ReqsController < ApplicationController
       if @req.save
 
         create_runs()
+        return if performed? # refused by create_runs (method not available for this input), response already sent
         errors_txt = @req_duplicate_notice.presence
         if errors_txt.blank? && @h_errors[:already_existing].to_i.positive?
           n = @h_errors[:already_existing]

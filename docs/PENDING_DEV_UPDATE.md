@@ -382,3 +382,59 @@ visit, in the new format (depth no longer wraps above 65,535).
 Standalone file checks: a download from a URL cut mid-file resumes with an HTTP Range
 request instead of failing, also after a worker restart (partial file and
 `<task>.download.resume.json` in `isolated_compliance_uploads`).
+
+---
+
+# Next release (after the 18 December 2026 deploy)
+
+## D8 -- asap_run: wait up to 4 hours for the file lock (v8.12)
+
+The v8 scripts waited 10 minutes for another job's lock on the project Loom. At 1 million
+cells, normalization keeps the file open for writing longer than that, so a doublet calling
+started meanwhile failed with "Could not open '.../parsing/output.loom' in mode 'r+' after
+600s ... unable to lock file". They now wait up to 4 hours. The Python scripts still fail at
+once on a file that cannot be read for another reason; the R scripts cannot tell the two
+apart (rhdf5 gives one error) and wait.
+
+1. `cd /srv/asap_run_new && git pull`. This alone fixes doublet scoring and calling on
+   **both instances**: their scripts are mounted from this checkout over the image
+   (`Basic.asap_run_script_overlay_mount_args`).
+2. The other steps need a new image. Production runs v8.11, so build a new tag (never
+   rebuild v8.11): `./build_asap_run.sh 8.12` (`Dockerfile.v8.12` in asap_run, same content
+   as v8.11). The sync then moves production's pin.
+
+## D9 -- Resource predictions without a container, benchmark points
+
+Code-only on dev; the models are rebuilt from production (D5: the folder is shared).
+
+- Predictions come from JSON models read by the website (`RunResourcePrediction`,
+  `<PROD_DATA_DIR>/pred_models/<version>/model_<std_method_id>.<t|m>.json`) instead of an R
+  container per request (several seconds, during which the form could be submitted). A method
+  without a JSON model falls back to the R models.
+- `build_pred_models` writes the JSON models before the R ones. It now uses successful runs
+  only (failed runs taught short times), only runs from the v8.11 image on for the methods
+  flagged `large_dataset_ok` (older images loaded the whole matrix: Module score was predicted
+  at 128 GB at 1 million cells, it uses 3-4 GB), and the benchmark points of
+  `lib/pred_benchmarks.json` (each v8 method measured from 5,000 to 1,000,000 cells on the
+  v8.11 image), so a method has a prediction before it has runs.
+- From 100,000 cells, a method not flagged `large_dataset_ok` is offered when its model
+  covers the size (data up to at least half the input) and predicts under 100 GB and 2 days;
+  DESeq2, CCA and RPCA stay closed. At any size a method predicted above the limits is greyed
+  out with its prediction, and the server refuses it at submission too. Predictions beyond
+  twice the largest input of a model are shown as "≈ ...".
+
+After production's deploy: `docker compose exec website bin/rake build_pred_models` from
+production (production step 26). Until then both instances keep the R models and the
+size rule of 18 December.
+
+### Code-only changes (nothing to run)
+
+Cell filtering: the five QC values are read in parallel, and on production some reads fail
+at random (a 959,629-cell project got a different subset at each visit). The page cached the
+QC file only when all five were read, and drew nothing without the depth: an empty grey box.
+Now each value read is kept in the file, a failed one is retried once on its own, the next
+visit reads only the missing ones, the plots that have their data are drawn, and Submit is
+disabled, with the reason, while a threshold is set on a value that could not be read.
+
+Forms: Submit stays disabled until the resource prediction of the selected method has
+arrived.

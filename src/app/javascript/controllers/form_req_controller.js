@@ -421,6 +421,9 @@ export default class extends Controller {
     if (this._resourcePredictionTimer) {
       clearTimeout(this._resourcePredictionTimer)
     }
+    // Submit waits for the prediction, which can refuse the method (RAM / time limits).
+    this._predictionPending = true
+    this.validateForm()
     this._resourcePredictionTimer = setTimeout(() => {
       this._resourcePredictionTimer = null
       this.refreshResourcePrediction()
@@ -429,6 +432,7 @@ export default class extends Controller {
 
   clearResourcePrediction() {
     this._predictionPreventSubmit = false
+    this._predictionPending = false
     if (this.hasMethodPredTarget) {
       this.methodPredTarget.innerHTML = ''
     }
@@ -466,6 +470,7 @@ export default class extends Controller {
   }
 
   applyResourcePredictionPayload(data) {
+    this._predictionPending = false
     if (!this.hasMethodPredTarget) {
       return
     }
@@ -481,7 +486,8 @@ export default class extends Controller {
 
     if (data.error) {
       this.methodPredTarget.innerHTML = `<span class="text-red-600">${this.escapeHtml(data.error)}</span>`
-      this._predictionPreventSubmit = false
+      // An error can come with a refusal (e.g. too many cells for this method): it still blocks submit.
+      this._predictionPreventSubmit = !!data.prevent_submit
       if (this.hasPredictionPreventTarget) {
         this.predictionPreventTarget.classList.add('hidden')
       }
@@ -560,6 +566,9 @@ export default class extends Controller {
       '<span class="text-gray-500">Predicting required resources</span>'
 
     const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
+    this._predictionSeq = (this._predictionSeq || 0) + 1
+    const seq = this._predictionSeq
+    this._predictionPending = true
 
     const body = {
       annot_ids: annotIds.join(','),
@@ -585,6 +594,7 @@ export default class extends Controller {
       body: JSON.stringify(body)
     })
       .then((response) => {
+        if (seq !== this._predictionSeq) return null
         if (!response.ok) {
           return response.text().then((text) => {
             let msg = text || `HTTP ${response.status}`
@@ -601,8 +611,12 @@ export default class extends Controller {
         }
         return response.json()
       })
-      .then((data) => this.applyResourcePredictionPayload(data))
+      .then((data) => {
+        if (data === null || seq !== this._predictionSeq) return // a newer prediction is on its way
+        this.applyResourcePredictionPayload(data)
+      })
       .catch((err) => {
+        if (seq !== this._predictionSeq) return
         console.warn('[FormReqController] Resource prediction failed:', err)
         this.applyResourcePredictionPayload({ error: err.message || 'Prediction failed' })
       })
@@ -1664,7 +1678,7 @@ export default class extends Controller {
     
     // If no attributes container, just check method selection
     if (!this.hasAttrsContainerTarget) {
-      const blockedByPrediction = this._predictionPreventSubmit === true
+      const blockedByPrediction = this._predictionPreventSubmit === true || this._predictionPending === true
       const submitEnabled = isValid && !blockedByPrediction
       this.setSubmitEnabled(submitEnabled)
       this.syncAttrValidationVisuals(invalidFields)
@@ -1867,7 +1881,7 @@ export default class extends Controller {
     this.syncAttrValidationVisuals(invalidFields)
     
     // Update submit button state (resource prediction can block submit like legacy ASAP)
-    const blockedByPrediction = this._predictionPreventSubmit === true
+    const blockedByPrediction = this._predictionPreventSubmit === true || this._predictionPending === true
     const submitEnabled = isValid && !blockedByPrediction
     this.setSubmitEnabled(submitEnabled)
     
@@ -2398,7 +2412,7 @@ export default class extends Controller {
       // Show error message
       let errorMsg = "Error submitting form: "
       try {
-        const errorData = JSON.parse(error.message)
+        const errorData = JSON.parse(String(error.message).replace(/^HTTP \d+: /, ''))
         if (errorData.error) {
           errorMsg += errorData.error
         } else if (errorData.errors) {

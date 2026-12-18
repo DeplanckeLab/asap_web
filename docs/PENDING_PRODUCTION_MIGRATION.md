@@ -58,6 +58,7 @@ resumes after a failure).
 | optional | 20 | Genome sequence lists: `/mnt/asap_data/ensembl` is shared, so lists loaded from dev serve production too. |
 | optional | 22, 24 | `file_formats` rows; read-only re-validation report. |
 | optional | 15 | `./retag_asap_run_major.sh v8` |
+| after (next release) | 26 | `build_pred_models` (JSON models, benchmark points). |
 
 Already done on production (2026-12-18): steps 1-6, 7-8, 10 (no candidate project left).
 
@@ -621,3 +622,27 @@ at minute 37) deletes file-check browser uploads with no chunk for 24 hours.
 It runs in the Solid Queue jobs process, as the other recurring tasks; no cron
 entry is needed. A user or guest session may hold at most 3 unfinished
 file-check uploads (10 per guest address).
+
+---
+
+# Next release (after the 18 December 2026 deploy)
+
+## Step 26 -- asap_run v8.12 (lock wait) and prediction models
+
+**Production:** the image is built on dev and its pin synced (dev D8); nothing to run for
+it here. The doublet scripts already get the 4-hour lock wait when `/srv/asap_run_new` is
+pulled (shared, mounted over the image).
+
+**By hand on production, after the deploy:** rebuild the prediction models, from
+production only (the folder `/data/asap/pred_models` is shared with dev):
+
+```bash
+docker compose exec website bin/rake build_pred_models
+```
+
+Run it once `src/lib/pred_benchmarks.json` is in the deployed commit. It prints, per
+version, "JSON models: N written, M removed (K benchmark points)" before the R build; K = 0
+means the file is missing. A method with fewer than 3 usable runs loses its old models (JSON
+and R), which were trained on failed or pre-v8.11 runs, and shows "?" until it has some:
+without the benchmark file, that is most methods tested on a million cells, since
+production has few v8.11 runs yet. Details in dev D9.

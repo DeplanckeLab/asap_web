@@ -24,6 +24,11 @@ task build_pred_models: :environment do
 
     version_models_dir = File.join(models_root, v.id.to_s)
     FileUtils.mkdir_p(version_models_dir)
+    # JSON models read by the app (RunResourcePrediction: no container per prediction); the R models below are the
+    # fallback for a method without a JSON model.
+    summary = RunResourcePrediction.write_models!(v.id, list)
+    n_bench = list.sum { |e| e[:runs].count { |r| r[:id] == 'benchmark' } }
+    puts "  JSON models: #{summary[:written]} written, #{summary[:removed]} removed (#{n_bench} benchmark points)"
 
     # Do not mount over /srv: prediction.tool.2.R ships in the asap_run image WORKDIR (/srv).
     cmd_str = "docker run --entrypoint '/bin/sh' --rm #{vol} #{asap_docker_image.runtime_ref} -c \"Rscript prediction.tool.2.R build #{version_models_dir} #{output_file}\""

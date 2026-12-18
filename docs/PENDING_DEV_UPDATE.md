@@ -392,9 +392,11 @@ request instead of failing, also after a worker restart (partial file and
 The v8 scripts waited 10 minutes for another job's lock on the project Loom. At 1 million
 cells, normalization keeps the file open for writing longer than that, so a doublet calling
 started meanwhile failed with "Could not open '.../parsing/output.loom' in mode 'r+' after
-600s ... unable to lock file". They now wait up to 4 hours. The Python scripts still fail at
-once on a file that cannot be read for another reason; the R scripts cannot tell the two
-apart (rhdf5 gives one error) and wait.
+600s ... unable to lock file". Writes now wait up to 4 hours. And reads no longer hold the
+lock: HDF5 keeps a shared lock for as long as a file is open for reading, so a cell filtering
+reading the matrix for over an hour kept doublet calling and scaling from writing. A read now
+waits until no job writes, then reads without the lock (h5py `locking=False`; the R scripts load
+`loom_lock.R`, which uses `flock`). A file that cannot be read fails at once.
 
 1. `cd /srv/asap_run_new && git pull`. This alone fixes doublet scoring and calling on
    **both instances**: their scripts are mounted from this checkout over the image

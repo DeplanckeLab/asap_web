@@ -282,6 +282,13 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
   from 100,000 on) and the random seed (`--seed_use`). The other four methods keep their
   form and command line. The task now also compares `attrs_json`, so a normalization
   method whose `attrs_json` was edited by hand in the database is reset to the seed.
+  Check before running it: on asap-test (18 December) SCTransform wrote
+  `/layers/norm_seurat_sct`, while the seed's command line writes
+  `/layers/_norm_<run>_<method>`, so the database rows differ from the seed and the task
+  replaces the command lines of all five normalization methods with the seed's.
+- `scaling`: when the only normalization output is SCTransform's (excluded by the step's
+  `excluded_source_methods`), the lock reason now says so and points to PCA, instead of
+  only "Missing inputs".
 - `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
   timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
   CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:

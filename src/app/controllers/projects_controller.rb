@@ -15425,12 +15425,14 @@ class ProjectsController < ApplicationController
                      # Use format_valid_types which applies DataClass templates and filters out 'dataset'
                      type_label = format_valid_types(req[:valid_types])
                      
-                     if type_label.present?
-                       "#{type_label} from #{step_names}"
-                     else
-                       # If all types were filtered out (e.g., only 'dataset'), just show the step name
-                       "data from #{step_names}"
-                     end
+                     message = if type_label.present?
+                                 "#{type_label} from #{step_names}"
+                               else
+                                 # If all types were filtered out (e.g., only 'dataset'), just show the step name
+                                 "data from #{step_names}"
+                               end
+                     note = excluded_source_methods_note(step, req[:excluded_methods])
+                     note.present? ? "#{message}. #{note}" : message
                    end.uniq
                    
                    "Missing inputs: #{requirement_messages.join('; ')}"
@@ -15822,8 +15824,10 @@ class ProjectsController < ApplicationController
         # Apply source_methods / excluded_source_methods filtering
         source_methods_filter = attr_config['source_methods']
         excluded_source_methods_filter = attr_config['excluded_source_methods']
+        filtered_out_annots = []
         if source_methods_filter.present? || excluded_source_methods_filter.present?
           h_steps_by_id = h_steps_by_name.values.index_by(&:id)
+          unfiltered_annots = source_annots
           source_annots = source_annots.select do |annot|
             run = annot.run_id ? (annot.run rescue Run.find_by(id: annot.run_id)) : nil
             run ||= Run.find_by(id: annot.ori_run_id) if annot.ori_run_id
@@ -15841,6 +15845,7 @@ class ProjectsController < ApplicationController
             end
             true
           end
+          filtered_out_annots = unfiltered_annots - source_annots
         end
         
         # If no valid_types specified, just check if any annotations exist from source steps
@@ -15855,7 +15860,7 @@ class ProjectsController < ApplicationController
         end
         
         # Check if any annotation matches valid_types requirement
-        has_valid_dataset = source_annots.any? do |annot|
+        matches_valid_types = lambda do |annot|
           next false unless annot.data_class_ids.present?
           
           annot_data_class_names = annot.data_class_ids.split(',').map do |dc_id|
@@ -15866,12 +15871,15 @@ class ProjectsController < ApplicationController
             or_group.any? { |valid_type| annot_data_class_names.include?(valid_type) }
           end
         end
+        has_valid_dataset = source_annots.any?(&matches_valid_types)
         
-        # If this required parameter doesn't have a matching dataset, track the missing requirement
+        # If this required parameter doesn't have a matching dataset, track the missing requirement, with the methods
+        # whose matching outputs the source_methods / excluded_source_methods filter left out (named in the lock reason)
         unless has_valid_dataset
           missing_requirements << {
             steps: source_steps,
-            valid_types: valid_types  # Store raw array for later formatting with templates
+            valid_types: valid_types,  # Store raw array for later formatting with templates
+            excluded_methods: excluded_source_method_records(filtered_out_annots.select(&matches_valid_types))
           }
         end
       end
@@ -15885,6 +15893,28 @@ class ProjectsController < ApplicationController
         has_all = false
       end
       [has_all, missing_requirements]
+    end
+
+    # Std methods of the runs that produced these annots (filtered out of a step's inputs by its source method filter)
+    def excluded_source_method_records(annots)
+      run_ids = annots.map { |a| a.run_id || a.ori_run_id }.compact.uniq
+      return [] if run_ids.empty?
+
+      StdMethod.where(id: Run.where(id: run_ids).select(:std_method_id)).to_a
+    end
+
+    # Why a step refuses the outputs of a method, when the reason helps the user choose the next step
+    EXCLUDED_SOURCE_METHOD_HINTS = {
+      %w[scaling seurat_sct] => 'its residuals are already scaled: run PCA on them directly'
+    }.freeze
+
+    def excluded_source_methods_note(step, std_methods)
+      return '' if std_methods.blank?
+
+      std_methods.uniq(&:name).map do |m|
+        hint = EXCLUDED_SOURCE_METHOD_HINTS[[step.name, m.name]]
+        "#{m.label.presence || m.name} output is not used by this step#{hint ? " (#{hint})" : ''}"
+      end.join('; ')
     end
 
     def module_score_gene_set_input_available?(available_annots, h_steps_by_name)

@@ -398,6 +398,9 @@ reading the matrix for over an hour kept doublet calling and scaling from writin
 waits until no job writes, then reads without the lock (h5py `locking=False`; the R scripts load
 `loom_lock.R`, which uses `flock`). A file that cannot be read fails at once.
 
+The same image copies matrices on 16 threads in cell and gene filtering (`filter.v8.py`): 100,000
+cells went from 349 s to 19 s (the count matrix alone took 33 min at 1.07M cells), same output.
+
 1. `cd /srv/asap_run_new && git pull`. This alone fixes doublet scoring and calling on
    **both instances**: their scripts are mounted from this checkout over the image
    (`Basic.asap_run_script_overlay_mount_args`).

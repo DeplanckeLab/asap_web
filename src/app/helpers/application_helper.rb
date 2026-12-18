@@ -590,6 +590,24 @@ module ApplicationHelper
     end
   end
 
+  # /col_attrs/_StableID and /row_attrs/_StableID are the cell and gene indexes, never an analysis input (Scaling offered
+  # "Parsing - _StableID" as a covariate to regress out)
+  LOOM_INDEX_ANNOT_NAMES = %w[/col_attrs/_StableID /row_attrs/_StableID].freeze
+
+  def loom_index_annot?(annot)
+    LOOM_INDEX_ANNOT_NAMES.include?(annot&.name.to_s)
+  end
+
+  # Gene enrichment takes the DE genes passing the project's DE filter (ReqsController copies it into the run as
+  # fc_cutoff / fdr_cutoff); its form did not say which.
+  def ge_de_filter_note(project)
+    h = Basic.safe_parse_json(project&.de_filter_json, {})
+    h = {} unless h.is_a?(Hash)
+    fdr = h['fdr_cutoff'].presence || 0.05
+    fc = h['fc_cutoff'].presence || 2
+    "Genes kept from the DE results: FDR ≤ #{fdr} and |FC| ≥ #{fc}, the DE filter of this project (set in the DE results tab)."
+  end
+
   # Label of a run parameter in compact tables (DE results): the method's attr label, else the humanized key
   # (the table showed raw keys such as "all_against_compl:true")
   def run_param_label(key, h_method_attrs)
@@ -1003,12 +1021,20 @@ module ApplicationHelper
     sort_run_attr_keys_for_display(attr_keys, run_attr_layout_order(run))
   end
 
-  def render_simple_param_badge(key:, key_label:, value:, h_method_attrs:, palette_key:, full_value: nil, pipeline: nil)
-    palette = param_badge_palette(palette_key)
+  # Parameter left at its default, on the run page Parameters card: grey with a dashed border (two cues, not colour alone)
+  DEFAULT_PARAM_BADGE_PALETTE = {
+    container: 'bg-gray-50 text-gray-500 border-gray-300 border-dashed',
+    key: 'text-gray-600',
+    value: 'text-gray-500'
+  }.freeze
+
+  def render_simple_param_badge(key:, key_label:, value:, h_method_attrs:, palette_key:, full_value: nil, pipeline: nil, muted: false)
+    palette = muted ? DEFAULT_PARAM_BADGE_PALETTE : param_badge_palette(palette_key)
     key_txt = ERB::Util.html_escape(key_label.to_s)
     val_txt = ERB::Util.html_escape(value.to_s)
     truncated = val_txt.length > 80 ? "#{val_txt[0..76]}..." : val_txt
     info_attrs = param_info_badge_html_attrs(key, value, h_method_attrs, full_value: full_value, pipeline: pipeline)
+    info_attrs += %( title="Default value") if muted
 
     "<span class='inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border #{palette[:container]} cursor-pointer' #{info_attrs}>" \
       "<span class='font-semibold #{palette[:key]}'>#{key_txt}:</span>" \
@@ -1016,7 +1042,7 @@ module ApplicationHelper
       "</span>"
   end
 
-  def render_run_param_badge(run:, key:, value:, h_method_attrs:, context: {}, clickable: true)
+  def render_run_param_badge(run:, key:, value:, h_method_attrs:, context: {}, clickable: true, muted: false)
     h_annots = context[:h_annots] || {}
     h_runs = context[:h_runs] || {}
     h_steps = context[:h_steps] || @h_steps || {}
@@ -1125,7 +1151,8 @@ module ApplicationHelper
       key_label: form_param_label(key, h_method_attrs),
       value: display_value,
       h_method_attrs: h_method_attrs,
-      palette_key: key
+      palette_key: key,
+      muted: muted
     )
   end
 
@@ -1192,7 +1219,12 @@ module ApplicationHelper
       h_steps: opt[:h_steps] || {}
     }
 
-    attr_keys = prepare_run_attr_keys_for_display(run, h_attrs, method_attrs_map, reject_attrs, reject_if_default)
+    # opt[:mute_defaults] (run page Parameters card): parameters left at their default are shown too, last and greyed,
+    # instead of hidden (t-SNE listed only its PCA matrix).
+    mute_defaults = opt[:mute_defaults] == true
+    attr_keys = prepare_run_attr_keys_for_display(run, h_attrs, method_attrs_map, reject_attrs, reject_if_default && !mute_defaults)
+    default_keys = mute_defaults ? attr_keys.select { |a| reject_default_run_param?(a, h_attrs, method_attrs_map, true) } : []
+    attr_keys = (attr_keys - default_keys) + default_keys
 
     array = attr_keys.map { |attr|
       composite_cfg = run_display_composite_config(attr, method_attrs_map, h_attrs)
@@ -1204,7 +1236,8 @@ module ApplicationHelper
           key: attr,
           value: h_attrs[attr],
           h_method_attrs: method_attrs_map,
-          context: context
+          context: context,
+          muted: default_keys.include?(attr)
         )
       end
     }.reject(&:blank?)

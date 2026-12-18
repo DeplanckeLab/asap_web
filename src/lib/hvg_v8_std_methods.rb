@@ -41,6 +41,19 @@ module HvgV8StdMethods
 
   OUTPUT_MATRIX_DATASET = '/row_attrs/#{step_tag}_#{std_method_name}'.freeze
 
+  # hvg.v8.py options (Scanpy methods). Every flavor keeps exactly n_top_genes genes.
+  PY_PARAM_OPTS = {
+    "n_top_genes" => "--n_top_genes"
+  }.freeze
+
+  # Scanpy's seurat_v3 models raw counts: its input comes from the count matrices, not from normalization (the step's
+  # input_matrix offers only normalization outputs). Merged over the step's input_matrix (Basic.get_std_method_attrs).
+  COUNTS_INPUT_MATRIX = {
+    "source_steps" => %w[parsing cell_filtering gene_filtering],
+    "preferred_source_steps" => %w[gene_filtering cell_filtering parsing],
+    "description" => "Raw counts (the parsed, cell-filtered or gene-filtered matrix): seurat_v3 models count data"
+  }.freeze
+
   PARAM_DEFS = {
     "n_top_genes" => {
       "label" => "Number of top genes",
@@ -166,6 +179,7 @@ module HvgV8StdMethods
                        "normalized dispersion in each bin.",
           link: '[<a href="https://scanpy.readthedocs.io/en/stable/generated/scanpy.pp.highly_variable_genes.html">Reference</a>]',
           program: "python3.12 hvg.v8.py",
+          py_params: %w[n_top_genes],
           cli_method: "seurat",
           output_attr: OUTPUT_MATRIX_DATASET,
           handles_log: false,
@@ -176,11 +190,13 @@ module HvgV8StdMethods
           label: "Seurat v3 [Scanpy]",
           description: "Scanpy highly_variable_genes with flavor='seurat_v3'. " \
                        "Uses variance-stabilizing transformation on raw count data " \
-                       "to select highly variable genes.",
+                       "to select highly variable genes: its input is a count matrix, not a normalized one.",
           link: '[<a href="https://scanpy.readthedocs.io/en/stable/generated/scanpy.pp.highly_variable_genes.html">Reference</a>]',
           program: "python3.12 hvg.v8.py",
+          py_params: %w[n_top_genes],
           cli_method: "seurat_v3",
           output_attr: OUTPUT_MATRIX_DATASET,
+          input_matrix: COUNTS_INPUT_MATRIX,
           handles_log: false,
           project_types: %w[sc]
         },
@@ -192,6 +208,7 @@ module HvgV8StdMethods
                        "based on normalized dispersion.",
           link: '[<a href="https://scanpy.readthedocs.io/en/stable/generated/scanpy.pp.highly_variable_genes.html">Reference</a>]',
           program: "python3.12 hvg.v8.py",
+          py_params: %w[n_top_genes],
           cli_method: "cell_ranger",
           output_attr: OUTPUT_MATRIX_DATASET,
           handles_log: false,
@@ -238,16 +255,20 @@ module HvgV8StdMethods
       }
     end
 
-    def attrs_json_for(defn)
-      param_keys = defn[:r_params]
-      return {} unless param_keys&.any?
+    def param_keys_for(defn)
+      Array(defn[:r_params] || defn[:py_params])
+    end
 
-      param_keys.each_with_object({}) { |k, h| h[k] = PARAM_DEFS.fetch(k) }
+    def attrs_json_for(defn)
+      h = {}
+      h["input_matrix"] = defn[:input_matrix] if defn[:input_matrix]
+      param_keys_for(defn).each { |k| h[k] = PARAM_DEFS.fetch(k) }
+      h
     end
 
     def attr_layout_json_for(defn)
-      param_keys = defn[:r_params]
-      return INPUT_ONLY_LAYOUT unless param_keys&.any?
+      param_keys = param_keys_for(defn)
+      return INPUT_ONLY_LAYOUT unless param_keys.any?
 
       layout = [
         {
@@ -299,6 +320,7 @@ module HvgV8StdMethods
       else
         {
           "program" => defn[:program],
+          # -o: without it hvg.v8.py prints output.json to stdout (exec.out) and writes its plots next to the input Loom
           "opts" => [
             { "opt" => "-f", "param_key" => "input_matrix_filename" },
             { "opt" => "--input_meta", "param_key" => "input_matrix_dataset" },
@@ -307,8 +329,9 @@ module HvgV8StdMethods
               "opt" => "--output_meta",
               "param_key" => "output_matrix_dataset",
               "value" => defn[:output_attr]
-            }
-          ],
+            },
+            { "opt" => "-o", "param_key" => "output_dir" }
+          ] + Array(defn[:py_params]).map { |k| { "opt" => PY_PARAM_OPTS.fetch(k), "param_key" => k } },
           "predict_params" => %w[nber_cols nber_rows std_method_name]
         }
       end

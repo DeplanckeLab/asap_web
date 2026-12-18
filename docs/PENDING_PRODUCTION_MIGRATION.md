@@ -273,9 +273,14 @@ Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` a
 - `hvg`: the Seurat vst options Loess span and Clip max now reach Seurat (Clip max
   defaults to `auto`, Seurat's own default); dispersion no longer shows the cutoffs,
   which it ignores, and mvp no longer shows the number of bins. mvp shows its mean and
-  dispersion cutoffs unfolded: they decide which genes it keeps.
+  dispersion cutoffs unfolded: they decide which genes it keeps. The three Scanpy methods
+  get a "Number of top genes" field (`--n_top_genes`, default 2,000) and now pass `-o`:
+  without it `hvg.v8.py` prints `output.json` to stdout and writes its plots next to the
+  input Loom. Seurat v3 [Scanpy], which models raw counts, takes its input from the count
+  matrices (parsing, cell filtering, gene filtering) instead of normalization outputs.
 - `clustering`: the Seurat methods no longer offer the Pearson metric, which Annoy
-  does not have.
+  does not have. The help of "Number of PCs from PCA to use" no longer says "(NULL = all)"
+  (same in `tsne_umap`).
 - `tsne_umap` / `seurat_tsne_umap`: t-SNE allows at most 3 dimensions, and 2 from
   100,000 cells (FFT t-SNE). "Number of dimensions" moves from the input card to the
   parameters card, folded.
@@ -310,7 +315,9 @@ Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` a
 - `pca`: "Variable features metadata" is pre-selected with the latest HVG output computed
   on the chosen input matrix or one of its parent runs (`preselect_from_input_lineage`,
   set by `reference_data:pca_v8_std_methods`); nothing after SCTransform, whose layer
-  only has residuals for its own variable genes.
+  only has residuals for its own variable genes. The task also marks RunPCA [Seurat] as
+  the step's recommended method (`default_std_method` in the step's `attrs_json`; PCA had
+  none), unless one is already set.
 - PCA results show a "Number of PCs to use" card: the standard deviation of each PC with
   a suggested range, from the findPC elbow of the first 30 PCs to the last PC above the
   Marchenko-Pastur noise level (`lib/pca_dimension_suggestion.rb`). Computed from
@@ -363,6 +370,13 @@ Database-only fixes (no task; edit the rows):
   the method's `attrs_json` or the step's `method_attrs_json`): Gene enrichment `adj_method`,
   `min` and `max` (pathway size); Module score [Seurat] `n_bins`, `n_background_genes` and
   `seed`.
+- Normalization, edgeR TMM (std_method 285): it is offered in single-cell projects. If it
+  is meant for bulk only, add `"project_types": ["bulk"]` to its `obj_attrs_json`, as the
+  seeded methods do with `["sc"]`. Its description ends "[Robinson et al. 2010" with no
+  closing bracket, and its form has no "Input data" heading (its `attr_layout_json` puts
+  `input_matrix` in no titled card). Methods 286 (voom), 311 (DESeq2 VST) and 289 (no
+  description) are in the step's method list but never shown in the dropdown: if they are
+  retired, mark them `obsolete`.
 
 DE results (code only, no task): the REFERENCE GROUP column of v8 runs
 (`/attrs/_de_<num>_<method>`) is the run's `group_ref`; it showed the first category of the
@@ -375,6 +389,14 @@ everywhere (Pending / Running / Success / Failed/Stopped), and the DE table and 
 picker show parameter labels and hide empty values instead of raw keys such as
 `all_against_compl:true`. Not fixed: the DE counts still take a long time ("Refreshing")
 the first time the tab opens, while the text tables are built.
+
+Forms and run pages (code only): run pages' Parameters card also lists the parameters left
+at their default, after the others, in grey with a dashed border (t-SNE listed only its PCA
+matrix); compact run lists still hide them. The Gene enrichment form says which DE cutoffs it
+uses (the project's DE filter, e.g. "FDR ≤ 0.05 and |FC| ≥ 2"), and its gene set details
+highlight the enriched genes again for v8 DE runs (it read the old `de/<run>/output.txt`).
+`/col_attrs/_StableID` and `/row_attrs/_StableID` (row indexes) are no longer offered as
+inputs (Scaling offered "Parsing - _StableID" as a covariate).
 
 Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier
 runs (more genes at FDR < 0.05); fold-changes and averages are unchanged.

@@ -11,7 +11,7 @@ module ClusteringV8StdMethods
   }.freeze
 
   SEURAT_NBER_DIMS_ATTR = {
-    "description" => "Number of PCA dimensions to use as input (NULL in R = all available PCs).",
+    "description" => "Number of principal components used as input, at most the number computed by PCA.",
     "label" => "Number of PCs from PCA to use",
     "type" => "int",
     "min_val" => 2,
@@ -21,7 +21,7 @@ module ClusteringV8StdMethods
   }.merge(NBER_PCS_EXPRESSIONS).freeze
 
   SCANPY_NBER_DIMS_ATTR = {
-    "description" => "Number of PCA dimensions to use as input (NULL = all available PCs).",
+    "description" => "Number of principal components used as input, at most the number computed by PCA.",
     "label" => "Number of PCs from PCA to use",
     "type" => "int",
     "min_val" => 2,

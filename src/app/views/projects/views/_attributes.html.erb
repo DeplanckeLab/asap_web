@@ -221,6 +221,7 @@
                            Array(or_group).any? { |valid_type| annot_data_class_names.include?(valid_type) }
                          end
                        end %>
+                    <% matching_annots = matching_annots.reject { |annot| loom_index_annot?(annot) } %>
                     <%# Hide large matrices/cell metadata unless this step/method is large_dataset_ok. %>
                     <% form_allows_large_datasets =
                          Basic.std_method_large_dataset_ok?(@std_method) ||
@@ -362,6 +363,9 @@
                         <div data-input-data-selector-target="selectedDiv" class="mt-2 space-y-1 hidden"></div>
                         <%= hidden_field_tag form_attr_name, initial_hidden_value, { id: "attrs_#{attr_name}", data: { 'input-data-selector-target': 'hiddenField' } } %>
                       </div>
+                      <% if attr_name == 'input_de' && @step&.name == 'ge' %>
+                        <p class="mt-1 text-xs text-gray-500"><%= ge_de_filter_note(@project) %></p>
+                      <% end %>
                     <% else %>
                       <% step_hint = attr['source_steps'].present? ? attr['source_steps'].to_sentence : 'the upstream steps' %>
                       <% if candidate_annots.empty? %>

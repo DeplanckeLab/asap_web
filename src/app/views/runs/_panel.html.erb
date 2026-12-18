@@ -449,7 +449,8 @@
                                   {
                                     h_annots: (defined?(@h_annots_for_params) ? @h_annots_for_params : {}),
                                     h_runs: (defined?(@h_ori_runs_for_params) ? @h_ori_runs_for_params : {}),
-                                    h_steps: (defined?(@h_steps_for_params) ? @h_steps_for_params : {})
+                                    h_steps: (defined?(@h_steps_for_params) ? @h_steps_for_params : {}),
+                                    mute_defaults: true
                                   }
                                 ) %>
                               <% elsif id == 'card-results' && @h_annots_by_dim && @h_annots_by_dim.any? %>
@@ -598,7 +599,8 @@
                       {
                         h_annots: (defined?(@h_annots_for_params) ? @h_annots_for_params : {}),
                         h_runs: (defined?(@h_ori_runs_for_params) ? @h_ori_runs_for_params : {}),
-                        h_steps: (defined?(@h_steps_for_params) ? @h_steps_for_params : {})
+                        h_steps: (defined?(@h_steps_for_params) ? @h_steps_for_params : {}),
+                        mute_defaults: true
                       }
                     ) %>
                   <% else %>

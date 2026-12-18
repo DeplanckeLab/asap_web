@@ -17,5 +17,6 @@ namespace :reference_data do
     puts "  created:   #{summary[:created].join(', ').presence || '(none)'}"
     puts "  updated:   #{summary[:updated].join(', ').presence || '(none)'}"
     puts "  unchanged: #{summary[:unchanged].join(', ').presence || '(none)'}"
+    puts "  recommended method set: #{summary[:recommended] || '(kept the existing one)'}"
   end
 end

@@ -6,6 +6,7 @@
 module PcaV8StdMethods
   VERSION_ID = 8
   STEP_NAME = "pca_sc"
+  DEFAULT_STD_METHOD = %w[seurat].freeze
 
   OUTPUT_MATRIX_DATASET = "/col_attrs/_pca_\#{run_num}_\#{std_method_name}_\#{nber_dims}D".freeze
 
@@ -159,7 +160,20 @@ module PcaV8StdMethods
         end
       end
 
+      summary[:recommended] = ensure_default_std_method!(step)
       summary
+    end
+
+    # The form marks the step's default_std_method as "Recommended"; PCA had none. RunPCA [Seurat] continues the default
+    # chain (LogNormalize, vst, Seurat scaling). A value already set in the database is kept.
+    def ensure_default_std_method!(step)
+      h = Basic.safe_parse_json(step.attrs_json, {})
+      h = {} unless h.is_a?(Hash)
+      return nil if Array(h['default_std_method']).any?
+
+      h['default_std_method'] = DEFAULT_STD_METHOD
+      step.update!(attrs_json: h.to_json)
+      DEFAULT_STD_METHOD.first
     end
 
     def definitions

@@ -3072,8 +3072,12 @@ class ProjectsController < ApplicationController
       project_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')) + @project.user_id.to_s + @project.key
 
       input_de = h_ge_run_attrs['input_de']
-      if input_de && input_de['run_id']
-        de_output_file = project_dir + 'de' + input_de['run_id'].to_s + 'output.txt'
+      input_de = input_de.first if input_de.is_a?(Array)
+      if input_de.is_a?(Hash) && input_de['run_id']
+        # v8 DE tables are at de/<run>/annot_<id>/output.txt (as Basic.write_ge_filtered_ids_json! reads them)
+        de_annot = input_de['annot_id'].present? ? Annot.find_by(id: input_de['annot_id'], project_id: @project.id) : nil
+        de_output_file = de_annot ? Basic.de_annot_output_txt_path(project_dir, de_annot) : nil
+        de_output_file = project_dir + 'de' + input_de['run_id'].to_s + 'output.txt' unless de_output_file && File.exist?(de_output_file)
         h_stable_ids = {}
         if File.exist?(de_output_file)
           File.readlines(de_output_file).each do |line|
@@ -18314,7 +18318,8 @@ class ProjectsController < ApplicationController
             {
               h_annots: (@h_annots_for_params || {}),
               h_runs: (@h_ori_runs_for_params || {}),
-              h_steps: (@h_steps_for_params || {})
+              h_steps: (@h_steps_for_params || {}),
+              mute_defaults: true
             }
           )
         },
@@ -18672,7 +18677,8 @@ class ProjectsController < ApplicationController
                 {
                   h_annots: @h_annots_for_params,
                   h_runs: @h_ori_runs_for_params,
-                  h_steps: @h_steps_for_params
+                  h_steps: @h_steps_for_params,
+                  mute_defaults: true
                 }
               )
             },

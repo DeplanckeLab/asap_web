@@ -11,7 +11,7 @@ module TsneUmapV8StdMethods
 
   SHARED_PCA_DIMS_ATTR = {
     "nber_pcs" => {
-      "description" => "Number of PCA dimensions to use as input (NULL = all).",
+      "description" => "Number of principal components used as input, at most the number computed by PCA.",
       "label" => "Number of PCs from PCA to use",
       "type" => "int",
       "min_val" => 2,

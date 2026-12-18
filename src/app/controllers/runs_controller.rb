@@ -307,7 +307,7 @@ class RunsController < ApplicationController
       @h_el = {
         "card-params" => {
           card_header: 'Parameters',
-          card_body: display_run_attrs(@run, @h_run_attrs, @h_std_method_attrs, {})
+          card_body: display_run_attrs(@run, @h_run_attrs, @h_std_method_attrs, { mute_defaults: true })
         },
         "card-downloads" => {
           card_header: 'Downloads',

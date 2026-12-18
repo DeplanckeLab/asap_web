@@ -359,6 +359,10 @@ Database-only fixes (no task; edit the rows):
   adjustment method for multiple comparison" -> "Statistical adjustment method for multiple
   comparisons", and `"not_null": true` (keep the list fdr, bonferroni, none and the default
   fdr).
+- Folds under "More parameters" (`"advanced": true` on the attr, wherever it is defined:
+  the method's `attrs_json` or the step's `method_attrs_json`): Gene enrichment `adj_method`,
+  `min` and `max` (pathway size); Module score [Seurat] `n_bins`, `n_background_genes` and
+  `seed`.
 
 DE results (code only, no task): the REFERENCE GROUP column of v8 runs
 (`/attrs/_de_<num>_<method>`) is the run's `group_ref`; it showed the first category of the

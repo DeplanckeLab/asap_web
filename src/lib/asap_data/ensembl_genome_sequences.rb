@@ -172,14 +172,15 @@ module AsapData
     # organism's releases from release_from (default: the first release with dna_index, or 54 / 1 with allow_fasta)
     # to release_to (default: the organism's latest_ensembl_release).
     def populate!(organisms:, base_dir:, releases: nil, release_from: nil, release_to: nil, db_types: DEFAULT_DB_TYPES,
-                  force: false, allow_fasta: false, log: $stdout)
+                  force: false, allow_fasta: false, latest_only: false, releases_by_organism: nil, log: $stdout)
       stats = Hash.new(0)
       species_dirs = {}
       organisms.each do |organism|
         division = organism[:subdomain].to_s.to_sym
         next unless db_types.include?(division)
 
-        organism_releases(organism, division, releases:, release_from:, release_to:, allow_fasta:).each do |release|
+        organism_releases(organism, division, releases:, release_from:, release_to:, allow_fasta:, latest_only:,
+                          assembly_releases: releases_by_organism&.fetch(organism[:id], [])).each do |release|
           dirs = species_dirs[[division, release]] ||= list_directory(fasta_base_url(division, release)) || []
           unless dirs.include?(organism[:ensembl_db_name].to_s)
             stats[:not_found] += 1
@@ -195,12 +196,21 @@ module AsapData
       stats
     end
 
-    def organism_releases(organism, division, releases:, release_from:, release_to:, allow_fasta:)
+    # latest_only: just the organism's latest release (release_to, or its latest_ensembl_release).
+    # assembly_releases: the latest release of each of the organism's assemblies (one list per assembly), kept
+    # within the same bounds.
+    def organism_releases(organism, division, releases:, release_from:, release_to:, allow_fasta:, latest_only: false,
+                          assembly_releases: nil)
       return Array(releases).map(&:to_i).select(&:positive?).sort.uniq if Array(releases).any?
 
       from = release_from || (allow_fasta ? EnsemblAssembliesLoader.default_release_from(division) : first_index_release(division))
       to = release_to || organism[:latest_ensembl_release].to_i
       to = EnsemblAssembliesLoader::DEFAULT_RELEASE_TO.fetch(division, 0) unless to.positive?
+      unless assembly_releases.nil?
+        return assembly_releases.map(&:to_i).select { |r| r >= from.to_i && r <= to.to_i }.uniq.sort
+      end
+      return (to.to_i >= from.to_i ? [to.to_i] : []) if latest_only
+
       (from.to_i..to.to_i).to_a
     end
 
@@ -222,16 +232,23 @@ module AsapData
 
     # ---- FTP access (stubbed in tests) ---------------------------------------------------------------------
 
+    # The containers reach the internet only through the egress proxy (OUTBOUND_PROXY_URL); curl reads these variables.
+    # Without the proxy every listing failed at once and each organism was counted "not_found".
+    def curl_env
+      proxy = ENV["OUTBOUND_PROXY_URL"].to_s.strip
+      proxy.empty? ? {} : { "https_proxy" => proxy, "http_proxy" => proxy }
+    end
+
     # File and folder names of an FTP directory listing, or nil when the directory does not exist.
     def list_directory(url)
-      stdout, _stderr, status = Open3.capture3("curl", "-sfL", url)
+      stdout, _stderr, status = Open3.capture3(curl_env, "curl", "-sfL", url)
       return nil unless status.success?
 
       EnsemblAssembliesLoader.extract_directory_hrefs(stdout).map { |href| href.delete_suffix("/") }
     end
 
     def fetch_text(url)
-      stdout, stderr, status = Open3.capture3("curl", "-sfL", url)
+      stdout, stderr, status = Open3.capture3(curl_env, "curl", "-sfL", url)
       raise FetchError, "curl #{url}: #{stderr.strip}" unless status.success?
 
       stdout
@@ -243,7 +260,7 @@ module AsapData
     end
 
     def content_length(url)
-      stdout, _stderr, status = Open3.capture3("curl", "-sfIL", url)
+      stdout, _stderr, status = Open3.capture3(curl_env, "curl", "-sfIL", url)
       return nil unless status.success?
 
       stdout.scan(/^content-length:\s*(\d+)/i).flatten.last&.to_i
@@ -263,7 +280,7 @@ module AsapData
     end
 
     def run_pipeline(command)
-      stdout, stderr, status = Open3.capture3("bash", "-o", "pipefail", "-c", command)
+      stdout, stderr, status = Open3.capture3(curl_env, "bash", "-o", "pipefail", "-c", command)
       raise FetchError, "#{command}: #{stderr.strip}" unless status.success?
 
       stdout

@@ -6,7 +6,9 @@ namespace :asap_data do
        "ENV: ASAP2_REMOTE_DB, ENSEMBL_DATA_DIR, ENSEMBL_DB_TYPES (default vertebrates,metazoa,plants), ENSEMBL_DB_NAME " \
        "(comma list), ORGANISM_ID, ENSEMBL_RELEASES (comma list), ENSEMBL_RELEASE_FROM (default: first release with " \
        "dna_index, 89 / Ensembl Genomes 36), ENSEMBL_RELEASE_TO (default: the organism's latest release), " \
-       "ALLOW_FASTA_DOWNLOAD (stream the FASTA of releases without dna_index), FORCE (reload stored lists)"
+       "ALLOW_FASTA_DOWNLOAD (stream the FASTA of releases without dna_index), FORCE (reload stored lists), " \
+       "ENSEMBL_LATEST_ONLY (only each organism's latest release), ENSEMBL_PER_ASSEMBLY (the latest release of each " \
+       "assembly of the organism: one list per assembly)"
   task load_genome_sequences: :environment do
     dev_null = Logger.new("/dev/null")
     Rails.logger = dev_null
@@ -29,12 +31,23 @@ namespace :asap_data do
     puts "  remote db: #{remote_db}"
     puts "  target: #{base_dir + loader::DIR_NAME}"
     puts "  divisions: #{db_types.join(', ')}"
-    puts "  releases: #{releases.any? ? releases.join(', ') : "#{ENV['ENSEMBL_RELEASE_FROM'].presence || 'first with dna_index'}..#{ENV['ENSEMBL_RELEASE_TO'].presence || 'organism latest'}"}"
+    puts "  releases: #{if releases.any? then releases.join(', ') elsif flag.call('ENSEMBL_PER_ASSEMBLY') then 'latest of each assembly' elsif flag.call('ENSEMBL_LATEST_ONLY') then 'latest of each organism' else "#{ENV['ENSEMBL_RELEASE_FROM'].presence || 'first with dna_index'}..#{ENV['ENSEMBL_RELEASE_TO'].presence || 'organism latest'}" end}"
     puts "  allow FASTA download: #{flag.call('ALLOW_FASTA_DOWNLOAD')}"
     puts
 
     start = Time.now
     organisms = assemblies.filter_organisms(assemblies.load_organisms(remote_db))
+    # One list per assembly: its latest release ("GRCh38.p13" and "GRCh38.p14" are one assembly).
+    releases_by_organism = if flag.call("ENSEMBL_PER_ASSEMBLY")
+                             RemoteAssembly.with_remote(remote_db) do
+                               RemoteAssembly.where(organism_id: organisms.map { |o| o[:id] })
+                                             .pluck(:organism_id, :name, :latest_ensembl_release)
+                                             .group_by { |id, name, _| [id, name.to_s.sub(/\.p\d+\z/i, "")] }
+                                             .each_with_object(Hash.new { |h, k| h[k] = [] }) do |((id, _), rows), out|
+                                               out[id] << rows.map { |r| r[2].to_i }.max
+                                             end
+                             end
+                           end
     stats = loader.populate!(
       organisms: organisms,
       base_dir: base_dir,
@@ -43,7 +56,9 @@ namespace :asap_data do
       release_to: assemblies.parse_release_bound("ENSEMBL_RELEASE_TO"),
       db_types: db_types,
       force: flag.call("FORCE"),
-      allow_fasta: flag.call("ALLOW_FASTA_DOWNLOAD")
+      allow_fasta: flag.call("ALLOW_FASTA_DOWNLOAD"),
+      latest_only: flag.call("ENSEMBL_LATEST_ONLY"),
+      releases_by_organism: releases_by_organism
     )
 
     puts

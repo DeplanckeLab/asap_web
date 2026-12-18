@@ -304,6 +304,31 @@ class ScfairEnsemblReferenceLookupTest < TestBaseWithoutFixtures
     assert_equal [[:vertebrates, 'homo_sapiens', 114]] * 4 + [[:vertebrates, 'homo_sapiens', 113]], calls
   end
 
+  # Lists are loaded once per assembly (its latest release): another release of the same assembly uses that list.
+  test 'genome_sequences_at_release falls back to the list of the same assembly loaded at another release' do
+    grch38 = AsapData::EnsemblGenomeSequences::List.new(assembly: 'GRCh38', fasta: 'Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz',
+                                                        lengths: { '1' => 248_956_422 })
+    resolver = Object.new
+    resolver.define_singleton_method(:genome_sequences) do |db_type:, ensembl_db_name:, release:|
+      release == 116 ? grch38 : nil
+    end
+    lookup = Scfair::EnsemblReferenceLookup.new(remote_db: 'asap_data_test', release_gene_names: resolver)
+    source = { db_type: :vertebrates, ensembl_db_name: 'homo_sapiens' }
+    assembly = Struct.new(:name, :first_ensembl_release, :latest_ensembl_release)
+    assemblies = [assembly.new('GRCh37.p13', 55, 75), assembly.new('GRCh38.p13', 76, 103), assembly.new('GRCh38.p14', 104, 116)]
+
+    lookup.stub(:release_dump_source, ->(term) { term == 'NCBITaxon:9606' ? source : nil }) do
+      lookup.stub(:assemblies_for_tax_id, ->(tax_id) { tax_id.to_i == 9606 ? assemblies : [] }) do
+        assert_same grch38, lookup.genome_sequences_at_release(organism_term: 'NCBITaxon:9606', release: 113)
+        assert_same grch38, lookup.genome_sequences_at_release(organism_term: 'NCBITaxon:9606', release: 98)
+        assert_same grch38, lookup.genome_sequences_at_release(organism_term: 'NCBITaxon:9606', release: 98, assembly: 'GRCh38')
+        # GRCh37 has no loaded list; a declared assembly takes precedence over the release's.
+        assert_nil lookup.genome_sequences_at_release(organism_term: 'NCBITaxon:9606', release: 75)
+        assert_nil lookup.genome_sequences_at_release(organism_term: 'NCBITaxon:9606', release: 113, assembly: 'GRCh37')
+      end
+    end
+  end
+
   test 'sequence_list_missing_message names the organism, release, assembly and the rake task' do
     assert_equal 'ASAP holds no Ensembl genome sequence list for NCBITaxon:9606, ensembl_release 114, ' \
                  'ensembl_assembly not set (rake asap_data:load_genome_sequences)',

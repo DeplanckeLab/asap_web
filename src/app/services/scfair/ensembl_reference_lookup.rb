@@ -221,12 +221,38 @@ module Scfair
       return nil unless source
 
       list = @release_gene_names.genome_sequences(**source, release: release)
-      return nil unless list
+      return same_assembly_genome_sequences(organism_term, source, release, assembly) unless list
       return nil if assembly.present? && !assembly_name_compatible?(list.assembly, assembly)
 
       list
     rescue StandardError
       nil
+    end
+
+    # No list for the declared release: the list of another release of the same assembly, since the sequence names and
+    # lengths belong to the assembly (lists are loaded once per assembly, at its latest release). The assembly is the
+    # declared ensembl_assembly, else the one ASAP records for that release. nil when no loaded list has it.
+    def same_assembly_genome_sequences(organism_term, source, release, assembly)
+      tax_id = extract_tax_id(organism_term)
+      assemblies = tax_id ? assemblies_for_tax_id(tax_id) : []
+      wanted = assembly.presence || assemblies.find { |a| assembly_supports_release?(a, release) }&.name
+      return nil if wanted.blank?
+
+      base = assembly_base_name(wanted)
+      releases = assemblies.select { |a| assembly_base_name(a.name) == base }
+                           .map { |a| a.latest_ensembl_release.to_i }.select(&:positive?).uniq.sort.reverse
+      releases.each do |candidate|
+        next if candidate == release
+
+        list = @release_gene_names.genome_sequences(**source, release: candidate)
+        return list if list && assembly_name_compatible?(list.assembly, wanted)
+      end
+      nil
+    end
+
+    # "GRCh38.p14" and "GRCh38" are one assembly: patches add scaffolds, not to the primary assembly.
+    def assembly_base_name(name)
+      normalize_assembly_name(name.to_s.strip.sub(/\.p\d+\z/i, ''))
     end
 
     # { sequence name => length } of that genome FASTA, or nil (see genome_sequences_at_release).

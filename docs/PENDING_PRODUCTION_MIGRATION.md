@@ -479,7 +479,7 @@ docker-compose exec website bin/rake ncbi_taxonomy:load_nodes
 
 ## Step 20 -- Ensembl genome sequence lists
 
-**Production:** optional, once for both instances (`/mnt/asap_data/ensembl` is shared): see [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D6.
+**Production:** nothing to run: the lists are in the folder shared with dev (`/mnt/asap_data/ensembl`), loaded from dev ([PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D6). The deployed code must include the egress-proxy fix of `lib/asap_data/ensembl_genome_sequences.rb` (18 December) for any later run from production.
 
 The sequence names and lengths of the Ensembl genome FASTA, per organism and
 release, for the checks of ATAC peaks (var index `CHROM:START-END`), the

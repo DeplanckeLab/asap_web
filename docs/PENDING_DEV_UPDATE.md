@@ -50,7 +50,7 @@ Dev and production run on the same host and share:
 | D3 method definitions | done (18 December; database dumped first to `/data/asap2_test/dumps/asap2_development_20261218_111712.dump`, task output in `d3_reference_data_20261218_114733.log` there) |
 | D4 form fixes | done (18 December, `reference_data:module_score_ge_v8_fixes`); edgeR TMM (285) bulk only: done (same task) |
 | D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
-| D6 genome sequence lists | **none loaded** (optional) |
+| D6 genome sequence lists | one list per assembly: latest of each organism loaded 18 December (1,032 lists), older assemblies loading (log `/data/asap2_test/dumps/d6_genome_sequences_per_assembly_20261218_125441.log`) |
 
 ---
 
@@ -281,7 +281,32 @@ uses the current models (read as linear).
 ## D6 -- Optional: Ensembl genome sequence lists
 
 Step 20 of the production list. The folder is shared, so loading them once, from dev,
-serves both instances. Start with the releases projects use:
+serves both instances. The task reaches Ensembl through the egress proxy
+(`OUTBOUND_PROXY_URL`): the containers have no direct internet access, and before
+18 December the task counted every organism as `not_found` in a fraction of a second.
+
+**One list per assembly.** Sequence names and lengths belong to the assembly, not to the
+release, so the checks use the list of the declared release if it is loaded, otherwise the list
+of the same assembly loaded at another release (`Scfair::EnsemblReferenceLookup`: the declared
+`ensembl_assembly`, else the assembly ASAP records for that release in asap_data `assemblies`;
+"GRCh38.p13" and "GRCh38.p14" are one assembly). So the task loads the latest release of each
+assembly of each organism (`ENSEMBL_PER_ASSEMBLY=true`: about 1,600 lists for the vertebrates,
+metazoa and plants divisions; lists already stored are skipped, so it can be stopped and run
+again, which also retries failed downloads), detached so it survives the session:
+
+```bash
+docker compose exec -d -e ENSEMBL_PER_ASSEMBLY=true website sh -c "bin/rake asap_data:load_genome_sequences > /data/asap2_test/dumps/d6_genome_sequences_per_assembly_\$(date +%Y%m%d_%H%M%S).log 2>&1"
+```
+
+Assemblies retired before the first release with a `dna_index` (Ensembl 89, Ensembl Genomes 36),
+such as human GRCh37 (last in release 75), have no index: their datasets stay "not verified",
+unless their list is built from the whole FASTA (`ALLOW_FASTA_DOWNLOAD=true` with
+`ENSEMBL_RELEASES` and `ENSEMBL_DB_NAME`, about 1 GB streamed per mammal genome).
+
+Other options: `ENSEMBL_LATEST_ONLY=true` (only each organism's latest release); none of the two
+(every release from the first with a `dna_index`, up to 28 per organism, several hours).
+
+Or only some organisms and releases:
 
 ```bash
 docker compose exec -e ENSEMBL_DB_NAME=homo_sapiens,mus_musculus -e ENSEMBL_RELEASES=110,115 website bin/rake asap_data:load_genome_sequences

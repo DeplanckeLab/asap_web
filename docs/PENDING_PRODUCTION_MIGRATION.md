@@ -1,14 +1,71 @@
-# Pending Database Migration Steps
+# Pending Production Migration
 
-All database schema and data changes to apply on production, in order.
+All database schema and data changes for production (`/srv/asap`), and which of them are
+done by `./deploy_production.sh`, which by hand, and which must **not** be run on
+production because production receives their result from dev.
 
-Run each step from the host with `docker-compose exec website bin/rake ...`.
+What to run on dev first is in [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md).
 
-Last updated: 2026-12-11 (steps 13-25, December 2026; steps 1-12 date from 2026-02-20)
+Run hand steps from `/srv/asap` with `docker compose exec website bin/rake ...`.
+
+Last updated: 2026-12-18 (steps 13-25, December 2026; steps 1-12 date from 2026-02-20)
+
+---
+
+## Overview
+
+### Do not run on production: synced from dev
+
+The `sync` phase of `deploy_production.sh` (step 15) copies these tables from dev, matching
+rows by id: `steps`, `std_methods`, `versions`, `docker_images`, `docker_builds`, `speeds`,
+`news_items`, `cell_ontologies`, `ontology_term_types`, `upload_types`, `project_types`,
+`compliance_schemas`, `statuses`, `tool_types`, `tools` (and the external catalog). A task or
+hand edit that writes only to them is done on dev; on production it is useless, and a hand
+edit there is overwritten by the next deploy.
+
+| Step | Writes to |
+|------|-----------|
+| 2 -- YAML data updates | `steps` |
+| 3, 4, 5 -- Version env_json | `versions` |
+| 6 -- compliance_schemas seed | `compliance_schemas` |
+| 11 -- integration std_method | `std_methods` |
+| 13 -- asap_run rebuild, `reference_data:*` method tasks, `large_dataset_ok_v8_flags`, hand edits of method/step rows | the image (dev pins it; the sync promotes the pin), `steps`, `std_methods` |
+
+### Done by `./deploy_production.sh`
+
+Run it from any checkout on the host once dev is updated and tested. Phases: preflight,
+backup, code, migrate, sync, ontologies, taxonomy, restart, checks (`--from <phase>`
+resumes after a failure).
+
+| Step | Phase |
+|------|-------|
+| 1, 14 -- schema migrations | `migrate` |
+| 15 -- reference data and asap_run pin from dev | `sync` (dry run shown, then confirmed) |
+| 7, 8, 16, 17, 18 -- ontology terms, lineages, ChEBI | `ontologies`: loads every ontology with no terms or parsed by an older parser (local file, else download), then `extract_ids_from_ontologies` when a lineage is missing or outdated. Runs after `sync`, so terms attach to dev's `cell_ontologies` ids. |
+| 19 -- NCBI taxonomy | `taxonomy`, only when `ncbi_taxonomy_nodes` is empty |
+| 25 -- `src/REVISION` | `code` |
+| 18, 21, 23, 25 -- checks | `checks`: pending migrations, Cellosaurus names, CHEBI row and lineage, UniProt lookup, REVISION, `COMPLIANCE_USE_EXTRACT_PIPELINE` left in `.env` (reported, never fatal) |
+
+### By hand on production
+
+| When | Step | What |
+|------|------|------|
+| before | -- | Dev updated and tested ([PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md)), dev's commit pushed. The asap_run checkout `/srv/asap_run_new` is shared with dev: pulled once, for both. |
+| before | 21, 23, 25 | Settings: outbound HTTPS to rest.uniprot.org; remove `COMPLIANCE_USE_EXTRACT_PIPELINE` from `.env`; optional run limits. |
+| after | 9 | `compliance:backfill_mapping_ott` (`compliance_mappings` is not synced). 211 of 322 mappings had no type on 2026-12-18; some stay empty, as on dev. |
+| after | 12 | `projects:fix_parsing_matrix_data_classes` (production's own annotations). |
+| after | 13 (RAM) | Convert `max_ram` of production's old runs from KB to MB, then `build_pred_models` (see step 13). |
+| optional | 20 | Genome sequence lists: `/mnt/asap_data/ensembl` is shared, so lists loaded from dev serve production too. |
+| optional | 22, 24 | `file_formats` rows; read-only re-validation report. |
+| optional | 15 | `./retag_asap_run_major.sh v8` |
+
+Already done on production (2026-12-18): steps 1-6, 7-8, 10 (no candidate project left).
 
 ---
 
 ## Step 1 -- Schema migrations
+
+**Production:** `deploy_production.sh`, phase `migrate`.
 
 A single `db:migrate` applies all pending migrations in chronological order:
 
@@ -44,6 +101,8 @@ Migrations included (oldest first):
 
 ## Step 2 -- YAML-based data updates
 
+**Production:** do not run (writes `steps`, synced from dev).
+
 Applies one-off record updates defined in `db/data_updates.yml`:
 
 ```bash
@@ -56,6 +115,8 @@ Currently sets `has_std_view = false` on the `parsing` step.
 
 ## Step 3 -- Version env_json: set default schema version
 
+**Production:** do not run (writes `versions`, synced from dev).
+
 Ensures every `Version` record has `cxg_schema_version` set in its `env_json`
 (defaults to `7.1.0`). Idempotent -- skips records that already have it.
 
@@ -66,6 +127,8 @@ docker-compose exec website bin/rake versions:set_cxg_schema_version
 ---
 
 ## Step 4 -- Version env_json: migrate to compliance structure
+
+**Production:** do not run (writes `versions`, synced from dev).
 
 Restructures `env_json` from the old flat `validation` / `cxg_schema_version`
 layout into the new nested `compliance` structure. Idempotent.
@@ -78,6 +141,8 @@ docker-compose exec website bin/rake versions:migrate_compliance_structure
 
 ## Step 5 -- Version env_json: rebrand to scFAIR
 
+**Production:** do not run (writes `versions`, synced from dev).
+
 Replaces CELLxGENE references in the `compliance` section with scFAIR
 (source_url, source_schema_name, description). Must run after step 4.
 Idempotent.
@@ -89,6 +154,8 @@ docker-compose exec website bin/rake versions:update_compliance_to_scfair
 ---
 
 ## Step 6 -- Seed compliance_schemas from env_json
+
+**Production:** do not run (`compliance_schemas` is synced from dev; done on both).
 
 Reads the compliance config from Version env_json (populated by steps 3-5)
 and creates ComplianceSchema records. Must run after step 1 (creates the table)
@@ -104,6 +171,8 @@ table. The `compliance` key in Version env_json is no longer read by the app.
 ---
 
 ## Step 7 -- Load ontology terms
+
+**Production:** `deploy_production.sh`, phase `ontologies`.
 
 Downloads and imports ontology terms from OBO files. This is needed if
 ontology data is stale or missing (especially for new ontologies added to
@@ -126,6 +195,8 @@ Optional: limit to one ontology with `ONTOLOGY_TAG=HsapDv` (or `EFO`, etc.).
 
 ## Step 8 -- Compute ontology lineage and relationships
 
+**Production:** `deploy_production.sh`, phase `ontologies`.
+
 Computes `parent_term_ids`, `lineage`, and `children_term_ids` for all
 `CellOntologyTerm` records. Must run after step 7.
 
@@ -136,6 +207,8 @@ docker-compose exec website bin/rake extract_ids_from_ontologies
 ---
 
 ## Step 9 -- Backfill compliance mapping OTT references
+
+**Production:** by hand, after the deploy (`compliance_mappings` is not synced).
 
 Populates `ontology_term_type_id` on `compliance_mappings` records that were
 created before that column existed. Must run after step 1 (migration adds the
@@ -149,6 +222,8 @@ docker-compose exec website bin/rake compliance:backfill_mapping_ott
 
 ## Step 10 -- Set project type for public single-cell projects
 
+**Production:** by hand; done (no candidate project left on 2026-12-18).
+
 Sets `project_type_id = 1` (Single-cell transcriptomics) for public projects
 with more than 100 columns that don't already have it.
 
@@ -159,6 +234,8 @@ docker-compose exec website bin/rake projects:set_single_cell_for_public
 ---
 
 ## Step 11 -- Update integration std_method
+
+**Production:** do not run (writes `std_methods`, synced from dev).
 
 Updates all `integration` std_methods:
 - Adds `allowed_downstream_steps: ["umap", "clustering"]` to `obj_attrs_json`,
@@ -175,6 +252,8 @@ docker-compose exec website bin/rake std_methods:update_integration
 ---
 
 ## Step 12 -- Fix parsing matrix data classes
+
+**Production:** by hand, after the deploy (production's own annotations).
 
 Backfills missing `num_matrix` or `int_matrix` data class on parsing `/matrix`
 annotations that only have `dataset`. The correct type is read from each run's
@@ -197,225 +276,30 @@ together with their terms.
 
 ---
 
-## Step 13 -- Rebuild asap_run v8.11 (on dev, first)
+## Step 13 -- asap_run v8.11, method definitions and prediction models
 
-asap_run v8.11 is rebuilt from the updated `Dockerfile.v8.11` (asap_run commits of
-11 December 2026). The image now holds:
+**Production:** do not run the rebuild, the method tasks or the hand edits of method and
+step rows: they are done on dev ([PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D1-D4)
+and reach production through the sync (step 15), which also moves production's asap_run
+pin to dev's v8.11 build. The full list of changes of this release is in that file.
 
-- zarr-python 3 outside site-packages, in `/opt/zarr3` (`ASAP_ZARR_PATH`). The scFAIR
-  extractor (`lib/scfair/scfair_loom_h5ad_extract_parser.py`) needs it to read
-  AnnData-Zarr stores (`.zarr.zip` uploads and file checks), and so do
-  preparsing/parsing of `.zarr.zip` uploads.
-- openTSNE 1.0.4, for t-SNE from 100,000 cells.
-- glmGamPoi 1.22.0 (Bioconductor 3.22), the model fit SCTransform v2 expects. Without
-  it, sctransform fitted each gene with MASS, slower, and the runs showed "iteration
-  limit reached", "alternation limit reached" and "NaNs produced". SCTransform results
-  change very slightly (tested on 120,000 cells: 2,947 of the 3,000 variable genes
-  unchanged, per-gene correlation at least 0.9998). Its install line sits after the
-  Python packages, so the rebuild does not reinstall the other R packages.
-- The scripts that run the v8 single-cell methods on up to about 1 million cells
-  (tested on 1,074,610 cells x 30,000 genes).
+**By hand on production, after the deploy: RAM units and prediction models.**
+`runs.max_ram` has been stored in MB since e016b22e (17 December 2025; GNU time's KB
+before), but the models and every reader of a prediction used KB. `runs` and `del_runs`
+are not synced, so production converts its own:
 
-From the repository root, on the dev server:
+1. Find when e016b22e was deployed **on production** (not dev's date); convert the RAM of
+   the runs that finished before then from KB to MB, in `runs` and `del_runs`
+   (`max_ram = max_ram / 1024.0`, restricted to those runs).
+2. Rebuild the models: `docker compose exec website bin/rake build_pred_models`.
 
-```bash
-./build_asap_run.sh 8.11
-```
-
-It builds `fabdavid/asap_run:v8.11` from `Dockerfile.v8.11` in `ASAP_RUN_DIR`
-(default `/srv/asap_run_new`), pushes that tag, registers the DockerBuild in the
-development database and pins dev to it. It never touches production nor the
-`:v8` / `:latest` tags. The tag already exists: the script asks before overwriting
-it and before replacing its DockerBuild row (`FORCE=1` skips both questions). Dev and
-production share the Docker daemon, so if production already runs `v8.11`, it uses
-the rebuilt image as soon as the build ends, before any test on dev.
-
-The doublet and H5AD export scripts are mounted from the `ASAP_RUN_DIR` checkout over
-the image's copies (`Basic.asap_run_script_overlay_mount_args`): they change as soon
-as that checkout is pulled.
-
-The gene-set scores of the visualization run `java -jar $LOCAL_ASAP_RUN_DIR/ASAP.jar -T
-ModuleScore` in the website container, so they use the jar of that asap_run checkout:
-pull it too, before deploying this asap_web (ModuleScore now runs on 1 million cells; it
-ran out of memory there). The scores of the project's own gene sets (local collections
-and manual sets) now call `ModuleScore -m mean -indexes_file` from that jar instead of
-`ExtractRow` in the asap_run container: with an older jar they fail with "The entered
-model, mean, does not exist".
-
-Then, still on dev, refresh the method definitions and open the methods that now
-scale to datasets of 100,000 cells or more:
-
-```bash
-docker-compose exec website bin/rake reference_data:hvg_v8_std_methods
-docker-compose exec website bin/rake reference_data:clustering_v8_std_methods
-docker-compose exec website bin/rake reference_data:tsne_umap_v8_std_methods
-docker-compose exec website bin/rake reference_data:seurat_tsne_umap_v8_std_methods
-docker-compose exec website bin/rake reference_data:doublet_v8_std_methods
-docker-compose exec website bin/rake reference_data:pca_v8_std_methods
-docker-compose exec website bin/rake reference_data:heatmap_v8_std_methods
-docker-compose exec website bin/rake reference_data:markers_v8_std_methods
-docker-compose exec website bin/rake reference_data:scaling_v8_std_methods
-docker-compose exec website bin/rake reference_data:de_preview_v8_std_methods
-docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
-```
-
-Run them after the image rebuild above: `scaling_v8_std_methods` adds `--features` to
-Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` add
-`--log-transform` to DE; an image built before 18 December 2026 rejects both options
-("unrecognized arguments").
-
-`reference_data:normalization_v8_std_methods` is optional and run by hand only (no script,
-deploy step or other task calls it): the normalization rows are maintained by hand, and the
-task only adds the three SCTransform parameters below to the existing SCTransform row.
-
-- The tasks also mark the parameters usually left at their defaults (seeds,
-  distance metrics, solver options, fit spans...) as `"advanced"`: the forms fold them
-  under "More parameters", closed by default. A method's own fields can be flagged the
-  same way from the admin std_methods page (`"advanced": true` in `attrs_json`).
-
-- `hvg`: the Seurat vst options Loess span and Clip max now reach Seurat (Clip max
-  defaults to `auto`, Seurat's own default); dispersion no longer shows the cutoffs,
-  which it ignores, and mvp no longer shows the number of bins. mvp shows its mean and
-  dispersion cutoffs unfolded: they decide which genes it keeps. The three Scanpy methods
-  get a "Number of top genes" field (`--n_top_genes`, default 2,000) and now pass `-o`:
-  without it `hvg.v8.py` prints `output.json` to stdout and writes its plots next to the
-  input Loom. Seurat v3 [Scanpy], which models raw counts, takes its input from the count
-  matrices (parsing, cell filtering, gene filtering) instead of normalization outputs.
-- `clustering`: the Seurat methods no longer offer the Pearson metric, which Annoy
-  does not have. The help of "Number of PCs from PCA to use" no longer says "(NULL = all)"
-  (same in `tsne_umap`).
-- `tsne_umap` / `seurat_tsne_umap`: t-SNE allows at most 3 dimensions, and 2 from
-  100,000 cells (FFT t-SNE). "Number of dimensions" moves from the input card to the
-  parameters card, folded.
-- `doublet`: new field "Sample (capture)" (`--sample_meta`), a cell metadata naming the
-  10x channel of each cell; the form requires it from 100,000 cells in the input matrix,
-  as the scripts do. The cluster-label and sample fields list only cell metadata. The
-  "Variable features metadata" field is gone (no script ever accepted `--features`);
-  scrublet's expected doublet rate is now passed as `--doublet_rate`, the option the
-  script reads.
-- `normalization`: SCTransform gets a Parameters card: number of variable genes
-  (`--variable_features_n`, default 3,000) and, folded, cells used to fit the model
-  (`--n_cells`; empty lets the script choose: every cell below 100,000 cells, 5,000
-  from 100,000 on) and the random seed (`--seed_use`). The task now only patches: it adds
-  these three fields, options and card to the existing SCTransform row and keeps
-  everything else, including the command lines set by hand in the database (fixed output
-  paths such as `/layers/norm_seurat_sct`, `--output_dir`). The other four methods are not
-  touched; a method missing from the database is still created from the seed.
-- `scaling`: when the only normalization output is SCTransform's (excluded by the step's
-  `excluded_source_methods`), the lock reason now says so and points to PCA, instead of
-  only "Missing inputs".
-- `scaling_v8_std_methods` (new; the Scaling methods exist only in the database, so the
-  task only adds to their rows): both methods get "Variable features metadata"
-  (`--features`), pre-selected with the HVG output of the input matrix's lineage as in
-  PCA. Only those genes are scaled, as Seurat's ScaleData does by default; the other genes
-  are 0 and take no space (PBMC 1k: the Loom grew from 32.7 to 60.1 MB when every gene was
-  scaled). Scanpy's Zero center and Max value are folded.
-- `de_preview_v8_std_methods` / `markers_v8_std_methods`: DE passes the input's log
-  transformation (`--log-transform #{input_matrix_log_transform}`, from
-  `annots.data_transformation_id`; omitted when unknown). The scripts no longer warn "Data
-  is assumed to be logged" on a natural-log layer, and say so precisely for log2, log10
-  or non-log input. The two preview fields are folded.
-- `pca`: "Variable features metadata" is pre-selected with the latest HVG output computed
-  on the chosen input matrix or one of its parent runs (`preselect_from_input_lineage`,
-  set by `reference_data:pca_v8_std_methods`); nothing after SCTransform, whose layer
-  only has residuals for its own variable genes. The task also marks RunPCA [Seurat] as
-  the step's recommended method (`default_std_method` in the step's `attrs_json`; PCA had
-  none), unless one is already set.
-- PCA results show a "Number of PCs to use" card: the standard deviation of each PC with
-  a suggested range, from the findPC elbow of the first 30 PCs to the last PC above the
-  Marchenko-Pastur noise level (`lib/pca_dimension_suggestion.rb`). Computed from
-  `output.json`, so it also appears for earlier PCA runs.
-- `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
-  timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
-  CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:
-  Brennecke `hvg`, `m3drop`) stay closed above 100,000 cells; if those two are no longer
-  used, they can be marked `obsolete`.
-  The task prints `missing:` for a step or method it does not find: check that list.
-
-Doublet calling: DoubletFinder results now record their threshold (the lowest pANN of the
-called cells) and Scrublet with a set doublet rate the lowest called score. The page showed
-"Threshold used 0.0000" and drew every cell as a doublet; for earlier runs it now derives
-the threshold from the number of called cells, and the calling method reads "top_n"
-(DoubletFinder) instead of "auto".
-
-Forms: an optional select no longer gets a blank "None" first entry when it has a default
-or its list already has a none entry (Gene enrichment listed "None, FDR, Bonferroni, None",
-and the blank one ran FDR). The gene set collection defaults to PanglaoDB in Heatmap and to
-GO Biological Processes (then Reactome, KEGG) in Gene enrichment, instead of DrugBank, the
-first alphabetically. A step locked because an allow-list (`source_methods`) refuses the
-outputs present now says, e.g., "PCA uses Normalization output only from SCTransform
-[Seurat]: run Scaling first".
-
-Resource predictions: `runs.max_ram` has been stored in MB since e016b22e (17 December 2025;
-GNU time's KB before), but the models and every reader of a prediction use KB, so forms
-showed "812KB" for about 812 MB, and SLURM jobs could get `--mem` 1024 times too small.
-`Basic.get_run_stats` now gives the models KB, `prediction.tool.2.R` (asap_run) fits a power
-law, log(y) ~ log(cells) + log(genes), which cannot go below 0 (the linear fit went negative
-for small inputs, shown as "0s" / "0 B"), and a zero prediction shows "?". Models built
-before keep working (read as linear) until rebuilt. After the image rebuild:
-
-1. Convert the RAM of runs that finished before e016b22e was deployed on that server from
-   KB to MB, in `runs` and `del_runs` (`max_ram = max_ram / 1024.0`, restricted to those
-   runs: check the date of that deploy first).
-2. Rebuild the models: `docker-compose exec website bin/rake build_pred_models`.
-
-Database-only fixes (no task; edit the rows):
-- Module score [Seurat]: its input matrix recommends the scaled layer, but AddModuleScore
-  scores normalized data (`java/src/module_score/ModuleScore.java` says the same). Add
-  `"preferred_source_steps": ["normalization"]` to the `input_matrix` attr (in the method's
-  `attrs_json`, or in the step's `method_attrs_json` if `input_matrix` is defined there), as
-  the heatmap seed does.
-- Gene enrichment step, `method_attrs_json`, `adj_method`: description "Statitical
-  adjustment method for multiple comparison" -> "Statistical adjustment method for multiple
-  comparisons", and `"not_null": true` (keep the list fdr, bonferroni, none and the default
-  fdr).
-- Folds under "More parameters" (`"advanced": true` on the attr, wherever it is defined:
-  the method's `attrs_json` or the step's `method_attrs_json`): Gene enrichment `adj_method`,
-  `min` and `max` (pathway size); Module score [Seurat] `n_bins`, `n_background_genes` and
-  `seed`.
-- Normalization, edgeR TMM (std_method 285): it is offered in single-cell projects. If it
-  is meant for bulk only, add `"project_types": ["bulk"]` to its `obj_attrs_json`, as the
-  seeded methods do with `["sc"]`. Its description ends "[Robinson et al. 2010" with no
-  closing bracket, and its form has no "Input data" heading (its `attr_layout_json` puts
-  `input_matrix` in no titled card). Methods 286 (voom), 311 (DESeq2 VST) and 289 (no
-  description) are in the step's method list but never shown in the dropdown: if they are
-  retired, mark them `obsolete`.
-
-DE results (code only, no task): the REFERENCE GROUP column of v8 runs
-(`/attrs/_de_<num>_<method>`) is the run's `group_ref`; it showed the first category of the
-group metadata ("0") for every run. The Markers tab reads each run's
-`de/<run>/annot_<id>/output.txt` and builds the missing ones on open (it read the old
-`de/<run>/output.txt` and said "No marker genes found"). Run pages draw Plotly figure
-outputs with the new `projects/_plotly_plot` partial ("Partial 'plotly_plot' not found"),
-including the base64 arrays plotly.py 6 writes. The sidebar badge uses the same words
-everywhere (Pending / Running / Success / Failed/Stopped), and the DE table and the Markers
-picker show parameter labels and hide empty values instead of raw keys such as
-`all_against_compl:true`. The DE text tables are now built by a background job
-(`DeOutputTxtBuildJob`, Solid Queue `default` queue, one at a time per project) when a DE
-run finishes: built on the first visit of the DE tab, they kept its counts on "Refreshing"
-for 25 s or more. Runs finished before the deploy still get theirs on the first visit.
-
-Forms and run pages (code only): run pages' Parameters card also lists the parameters left
-at their default, after the others, in grey with a dashed border (t-SNE listed only its PCA
-matrix); compact run lists still hide them. The Gene enrichment form says which DE cutoffs it
-uses (the project's DE filter, e.g. "FDR ≤ 0.05 and |FC| ≥ 2"), and its gene set details
-highlight the enriched genes again for v8 DE runs (it read the old `de/<run>/output.txt`).
-`/col_attrs/_StableID` and `/row_attrs/_StableID` (row indexes) are no longer offered as
-inputs (Scaling offered "Parsing - _StableID" as a covariate).
-
-Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier
-runs (more genes at FDR < 0.05); fold-changes and averages are unchanged.
-
-The cell filtering page now keeps its QC file (`parsing/compressed_zip_annot.json`) and
-rebuilds it only when `parsing/output.loom` is newer; above 20,000 cells it used to be
-rebuilt at every visit. Files written by earlier versions are rebuilt once, at the
-first visit, in the new format (depth no longer wraps above 65,535).
-
-Test on dev, then promote it with step 15.
+Models built before keep working (read as linear) until rebuilt.
 
 ---
 
 ## Step 14 -- Schema migrations (December 2026)
+
+**Production:** `deploy_production.sh`, phase `migrate`.
 
 ```bash
 docker-compose exec website bin/rake db:migrate
@@ -441,6 +325,8 @@ Migrations from 20261205120000 on:
 ---
 
 ## Step 15 -- Promote asap_run v8.11 and the reference data to production
+
+**Production:** `deploy_production.sh`, phase `sync`. The command below is what it runs.
 
 Once v8.11 is tested on dev, from the production instance:
 
@@ -471,6 +357,8 @@ and `:latest` to the build production now runs. ASAP itself does not need it.
 
 ## Step 16 -- Reload ontology terms
 
+**Production:** `deploy_production.sh`, phase `ontologies`, which picks local file or download per ontology. The commands below are for a manual run.
+
 ```bash
 docker-compose exec website bin/rake load_ontologies SKIP_DOWNLOAD=1
 ```
@@ -500,6 +388,8 @@ docker-compose exec website bin/rake load_ontologies ONTOLOGY_TAG=XAO
 
 ## Step 17 -- Compute isa_lineage
 
+**Production:** `deploy_production.sh`, phase `ontologies`.
+
 ```bash
 docker-compose exec website bin/rake extract_ids_from_ontologies
 ```
@@ -514,6 +404,8 @@ Must run after step 16.
 ---
 
 ## Step 18 -- Load ChEBI
+
+**Production:** `deploy_production.sh`, phases `ontologies` (load and lineage) and `checks`. Not loaded on production yet (2026-12-18).
 
 Migration 20261211120000 (step 14) registers ChEBI in `cell_ontologies`
 (tag `CHEBI`, format obo, file
@@ -560,6 +452,8 @@ not annotated with CHEBI:17234.
 
 ## Step 19 -- NCBI taxonomy (only if `ncbi_taxonomy_nodes` is empty)
 
+**Production:** `deploy_production.sh`, phase `taxonomy`. Production has 2.7 million nodes: skipped.
+
 Since commit 798863ff the uns `organism` label is compared with the NCBI
 scientific name of the tax_id (`ncbi_taxonomy_nodes.scientific_name`, from
 names.dmp); without a row, with ASAP's `organisms.name`. The table also gives the
@@ -582,10 +476,14 @@ docker-compose exec website bin/rake ncbi_taxonomy:load_nodes
 
 ## Step 20 -- Ensembl genome sequence lists
 
+**Production:** optional, once for both instances (`/mnt/asap_data/ensembl` is shared): see [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D6.
+
 The sequence names and lengths of the Ensembl genome FASTA, per organism and
-release, for the checks of var `feature_chromosome`, ATAC peaks, the fragments
-file and perturb `derived_genomic_regions`. Without a list these checks report
-"not verified" (a warning).
+release, for the checks of ATAC peaks (var index `CHROM:START-END`), the
+fragments file and perturb `derived_genomic_regions`: sequence names and end
+positions. Without a list these checks report "not verified" (a warning).
+The gene `feature_chromosome` check does not use these lists: it compares with
+the gene tables of the annotation release.
 
 ```bash
 docker-compose exec website bin/rake asap_data:load_genome_sequences
@@ -617,6 +515,8 @@ start with the releases projects use, e.g.
 
 ## Step 21 -- Network: HTTPS to rest.uniprot.org
 
+**Production:** by hand (network); `deploy_production.sh` checks it in phase `checks`.
+
 The `experimental_condition_ontology_term_id` check looks up UniProt accessions
 (`uniprot:` / `anti-uniprot:` terms) at rest.uniprot.org, batched and cached 7
 days (`Scfair::UniprotAccessionLookup`). The containers that run the compliance
@@ -643,6 +543,8 @@ docker-compose exec website bin/rails runner 'p Scfair::UniprotAccessionLookup.n
 
 ## Step 22 -- Optional: file_formats rows for ZARR and H5MU
 
+**Production:** optional, by hand (`file_formats` is not synced).
+
 The upload form and the file format page already offer ZARR (`.zarr.zip`) and
 H5MU (`.h5mu`) from `FileFormat::BUILT_IN` when `file_formats` has no row for
 them (a row of the same name wins). To store them as rows (not synced by
@@ -656,6 +558,8 @@ docker-compose exec website bin/rails runner 'FileFormat::BUILT_IN.each { |n, a|
 
 ## Step 23 -- Remove COMPLIANCE_USE_EXTRACT_PIPELINE
 
+**Production:** by hand (`.env`); `deploy_production.sh` warns in phase `checks` while it is set.
+
 The legacy Loom validator (`ScfairLoomValidatorService`, with
 `ScfairLoomFileValidatorService`) was deleted: project compliance always uses
 the extract-based file check, which was already the default
@@ -667,6 +571,8 @@ change to the extract-based checks.
 ---
 
 ## Step 24 -- Optional: read-only re-validation report
+
+**Production:** optional, by hand.
 
 Re-validates project Loom files and compares pass/fail and counts with each
 project's latest stored validation, without writing anything:
@@ -681,6 +587,8 @@ caps the errors listed per project.
 ---
 
 ## Step 25 -- scFAIR file check: validator commit, run limits, upload cleanup
+
+**Production:** `src/REVISION` is written by `deploy_production.sh` (phase `code`); run limits are optional settings.
 
 **Validator commit in reports.** Every compliance report records the SHA-256 of
 the `rules.yaml` it used and the asap_web commit that produced it

@@ -502,8 +502,13 @@ class ReferenceDataStepsStdMethodsSync
     attrs.select { |column, _value| target_columns.include?(column) }
   end
 
+  # Columns that describe the terms loaded in this database (set by rake load_ontologies /
+  # extract_ids_from_ontologies), not the ontology's configuration: never copied from the source,
+  # otherwise the target's stale terms pass for parsed with the current parser and are not reloaded.
+  CELL_ONTOLOGY_LOCAL_STATE_COLUMNS = %w[obo_format_version isa_lineage_version].freeze
+
   def prepare_cell_ontology_row(row)
-    attrs = row.except("id")
+    attrs = row.except("id", *CELL_ONTOLOGY_LOCAL_STATE_COLUMNS)
     target_columns = CellOntology.column_names.to_set
     attrs.select { |column, _value| target_columns.include?(column) }
   end

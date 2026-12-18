@@ -56,6 +56,7 @@ module MarkersV8StdMethods
       { 'opt' => '--input-dataset', 'param_key' => 'input_matrix_dataset' },
       { 'opt' => '--group-dataset', 'param_key' => 'groups_dataset' },
       { 'opt' => '--is-count', 'value' => '#{input_matrix_is_count_table}' },
+      { 'opt' => '--log-transform', 'value' => '#{input_matrix_log_transform}', 'omit_when_null' => true },
       { 'opt' => '--write-tsv', 'value' => 'true', 'valueless_flag' => true },
       { 'opt' => '--preview-cell-fraction', 'param_key' => 'preview_cell_fraction', 'omit_when_null' => true },
       { 'opt' => '--preview-max-cells', 'param_key' => 'preview_max_cells', 'omit_when_null' => true }

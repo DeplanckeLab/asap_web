@@ -16,6 +16,10 @@ module Basic
   DE_OUTPUT_TXT_LAYOUT_IDENTITY = 'gene_identity_from_matrix_v2'
   # Accession ASAP writes for genes missing from the gene DB: never a gene id, never an Ensembl link.
   UNKNOWN_ACCESSION = '__unknown'
+
+  # data_transformations.id -> name (migration 20260521180000): the log transformation of a matrix, passed to scripts as
+  # #{<attr>_log_transform} ("unknown" when not recorded)
+  DATA_TRANSFORMATION_NAMES = { 1 => 'none', 2 => 'log10', 3 => 'log2', 4 => 'ln' }.freeze
   # Result of validating a scFAIR H5AD export (ScfairH5adValidationJob), written in the export run's output dir.
   SCFAIR_H5AD_VALIDATION_FILENAME = 'scfair_validation.json'
   # Fixed gene-list TSV columns written by run_de_filter / shown in DE gene tables.
@@ -7251,6 +7255,11 @@ module Basic
                   h_var[k + "_is_count_table"] = (linked_annot["data_class_ids"].split(",").map{|e| h_p[:h_data_classes][e.to_i].name}.flatten.include?("int_matrix")) ? 'true' : 'false'
                 else  
                   puts "Cannot find output with key #{(dt) ? dt['output_attr_name'] : 'NA'} #{linked_annot.to_json}!!!"
+                end
+
+                # Log transformation of a single input dataset, e.g. for DE, whose fold changes assume ln (log1p) values
+                if list_datasets.size == 1
+                  h_var[k + "_log_transform"] = DATA_TRANSFORMATION_NAMES[linked_annot&.data_transformation_id] || 'unknown'
                 end
 
                 logger.debug("DATA_TMP:" + dt.to_json)

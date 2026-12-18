@@ -63,15 +63,14 @@ module HvgV8StdMethods
       "description" => "After standardization, values above this are clipped. auto: square root of the number of cells (Seurat's default)",
       "default" => "auto"
     },
+    # Mean var. plot only. Not folded: the two cutoffs decide which genes it keeps (n_top_genes only caps the count).
     "mean_cutoff" => {
-      "advanced" => true,
       "label" => "Mean cutoff",
       "widget" => "textfield",
       "description" => "Min and max mean expression cutoffs as 'min,max' (e.g. '0.1,8')",
       "default" => "0.1,8"
     },
     "dispersion_cutoff" => {
-      "advanced" => true,
       "label" => "Dispersion cutoff",
       "widget" => "textfield",
       "description" => "Min and max dispersion cutoffs as 'min,max' (e.g. '1,Inf')",

@@ -255,21 +255,30 @@ docker-compose exec website bin/rake reference_data:pca_v8_std_methods
 docker-compose exec website bin/rake reference_data:heatmap_v8_std_methods
 docker-compose exec website bin/rake reference_data:markers_v8_std_methods
 docker-compose exec website bin/rake reference_data:normalization_v8_std_methods
+docker-compose exec website bin/rake reference_data:scaling_v8_std_methods
+docker-compose exec website bin/rake reference_data:de_preview_v8_std_methods
 docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
 ```
 
-- All nine tasks also mark the parameters usually left at their defaults (seeds,
+Run them after the image rebuild above: `scaling_v8_std_methods` adds `--features` to
+Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` add
+`--log-transform` to DE; an image built before 18 December 2026 rejects both options
+("unrecognized arguments").
+
+- The tasks also mark the parameters usually left at their defaults (seeds,
   distance metrics, solver options, fit spans...) as `"advanced"`: the forms fold them
   under "More parameters", closed by default. A method's own fields can be flagged the
   same way from the admin std_methods page (`"advanced": true` in `attrs_json`).
 
 - `hvg`: the Seurat vst options Loess span and Clip max now reach Seurat (Clip max
   defaults to `auto`, Seurat's own default); dispersion no longer shows the cutoffs,
-  which it ignores, and mvp no longer shows the number of bins.
+  which it ignores, and mvp no longer shows the number of bins. mvp shows its mean and
+  dispersion cutoffs unfolded: they decide which genes it keeps.
 - `clustering`: the Seurat methods no longer offer the Pearson metric, which Annoy
   does not have.
 - `tsne_umap` / `seurat_tsne_umap`: t-SNE allows at most 3 dimensions, and 2 from
-  100,000 cells (FFT t-SNE).
+  100,000 cells (FFT t-SNE). "Number of dimensions" moves from the input card to the
+  parameters card, folded.
 - `doublet`: new field "Sample (capture)" (`--sample_meta`), a cell metadata naming the
   10x channel of each cell; the form requires it from 100,000 cells in the input matrix,
   as the scripts do. The cluster-label and sample fields list only cell metadata. The
@@ -282,13 +291,26 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
   from 100,000 on) and the random seed (`--seed_use`). The other four methods keep their
   form and command line. The task now also compares `attrs_json`, so a normalization
   method whose `attrs_json` was edited by hand in the database is reset to the seed.
-  Check before running it: on asap-test (18 December) SCTransform wrote
-  `/layers/norm_seurat_sct`, while the seed's command line writes
-  `/layers/_norm_<run>_<method>`, so the database rows differ from the seed and the task
-  replaces the command lines of all five normalization methods with the seed's.
+  On asap-test (18 December) the database rows write fixed paths (`--output_meta
+  /layers/norm_seurat_log`, `/layers/norm_seurat_sct`, with `--output_dir`), while the seed
+  writes `/layers/_norm_#{run_num}_#{std_method_name}` (`OUTPUT_MATRIX_DATASET` in
+  `src/lib/normalization_v8_std_methods.rb`, since 29 May 2026) with `-o`: the task
+  replaces the command lines of all five normalization methods with the seed's. No code
+  reads the `norm_seurat_*` names, and earlier runs keep their layers.
 - `scaling`: when the only normalization output is SCTransform's (excluded by the step's
   `excluded_source_methods`), the lock reason now says so and points to PCA, instead of
   only "Missing inputs".
+- `scaling_v8_std_methods` (new; the Scaling methods exist only in the database, so the
+  task only adds to their rows): both methods get "Variable features metadata"
+  (`--features`), pre-selected with the HVG output of the input matrix's lineage as in
+  PCA. Only those genes are scaled, as Seurat's ScaleData does by default; the other genes
+  are 0 and take no space (PBMC 1k: the Loom grew from 32.7 to 60.1 MB when every gene was
+  scaled). Scanpy's Zero center and Max value are folded.
+- `de_preview_v8_std_methods` / `markers_v8_std_methods`: DE passes the input's log
+  transformation (`--log-transform #{input_matrix_log_transform}`, from
+  `annots.data_transformation_id`; omitted when unknown). The scripts no longer warn "Data
+  is assumed to be logged" on a natural-log layer, and say so precisely for log2, log10
+  or non-log input. The two preview fields are folded.
 - `pca`: "Variable features metadata" is pre-selected with the latest HVG output computed
   on the chosen input matrix or one of its parent runs (`preselect_from_input_lineage`,
   set by `reference_data:pca_v8_std_methods`); nothing after SCTransform, whose layer

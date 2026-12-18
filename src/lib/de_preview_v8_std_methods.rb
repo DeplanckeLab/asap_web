@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Adds preview_cell_fraction / preview_max_cells to DE StdMethods that run
-# de_approx.v8.py (the Python CLI that implements --preview-cell-fraction).
+# de_approx.v8.py (the Python CLI that implements --preview-cell-fraction), and --log-transform.
 #
 # predict_params includes those keys so Basic.apply_preview_to_predict_nber_cols
 # scales nber_cols for RAM/time prediction when the user sets a fraction.
@@ -24,8 +24,18 @@ module DePreviewV8StdMethods
     'omit_when_null' => true
   }.freeze
 
+  # The input's log transformation (Basic::DATA_TRANSFORMATION_NAMES): the DE scripts warn about fold changes only
+  # when it is not ln. Omitted when unknown to asap_web, so the script falls back to its generic note.
+  LOG_TRANSFORM_OPT = {
+    'opt' => '--log-transform',
+    'value' => '#{input_matrix_log_transform}',
+    'omit_when_null' => true
+  }.freeze
+
+  # Folded under "More parameters" (closed by default), like the same fields of the markers step.
   PREVIEW_ATTRS = {
     'preview_cell_fraction' => {
+      'advanced' => true,
       'label' => 'Preview cell fraction',
       'widget' => 'textfield',
       'type' => 'float',
@@ -37,6 +47,7 @@ module DePreviewV8StdMethods
       'trigger_upd_pred' => true
     },
     'preview_max_cells' => {
+      'advanced' => true,
       'label' => 'Preview max cells',
       'widget' => 'textfield',
       'type' => 'integer',
@@ -74,6 +85,7 @@ module DePreviewV8StdMethods
         opts = Array(cmd['opts']).map(&:dup)
         ensure_opt!(opts, PREVIEW_CELL_FRACTION_OPT)
         ensure_opt!(opts, PREVIEW_MAX_CELLS_OPT)
+        ensure_opt!(opts, LOG_TRANSFORM_OPT)
         cmd['opts'] = opts
 
         predict = Array(cmd['predict_params']).map(&:to_s)

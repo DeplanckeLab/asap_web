@@ -21,8 +21,10 @@ module TsneUmapV8StdMethods
     }.merge(NBER_PCS_EXPRESSIONS)
   }.freeze
 
+  # Folded under "More parameters" in the Parameters card: almost every run keeps 2 dimensions.
   N_COMPONENTS_ATTR = {
     "n_components" => {
+      "advanced" => true,
       "description" => "Number of embedding dimensions to compute.",
       "label" => "Number of dimensions",
       "type" => "int",
@@ -251,7 +253,7 @@ module TsneUmapV8StdMethods
               "container_class" => "col-md-6",
               "class" => "card h-100",
               "label_class" => "col-md-6",
-              "attr_list" => ["input_matrix", "nber_pcs", "n_components"]
+              "attr_list" => ["input_matrix", "nber_pcs"]
             },
             {
               "type" => "card",
@@ -259,7 +261,7 @@ module TsneUmapV8StdMethods
               "container_class" => "col-md-6",
               "class" => "card h-100",
               "label_class" => "col-md-6",
-              "attr_list" => defn[:param_attr_list].reject { |a| %w[nber_pcs n_components].include?(a) }
+              "attr_list" => ["n_components"] + defn[:param_attr_list].reject { |a| %w[nber_pcs n_components].include?(a) }
             }
           ]
         }

@@ -61,6 +61,8 @@ module SeuratTsneUmapV8StdMethods
     {
       id: 348,
       name: "seurat",
+      # Rows created before 6de7222c (5 July 2026) have the names this task used then.
+      aliases: %w[seurat_tsne],
       short_label: "RunTSNE",
       label: "t-SNE [Seurat]",
       description: "t-SNE embedding with Seurat v5 RunTSNE on PCA cell embeddings.",
@@ -85,6 +87,7 @@ module SeuratTsneUmapV8StdMethods
     {
       id: 349,
       name: "seurat",
+      aliases: %w[seurat_umap],
       short_label: "RunUMAP",
       label: "UMAP [Seurat]",
       description: "UMAP embedding with Seurat v5 RunUMAP (uwot) on PCA cell embeddings.",
@@ -139,8 +142,9 @@ module SeuratTsneUmapV8StdMethods
       DEFINITIONS.each do |defn|
         record = StdMethod.find(defn[:id])
         raise "StdMethod id=#{defn[:id]} (#{defn[:short_label]}) not found" unless record
-        unless record.name == defn[:name] && record.short_label == defn[:short_label]
-          raise "Expected name=#{defn[:name]} short_label=#{defn[:short_label]}, " \
+        names = [defn[:name], *defn[:aliases]]
+        unless names.include?(record.name) && record.short_label == defn[:short_label]
+          raise "Expected name=#{names.join(' or ')} short_label=#{defn[:short_label]}, " \
                 "got name=#{record.name} short_label=#{record.short_label}"
         end
 

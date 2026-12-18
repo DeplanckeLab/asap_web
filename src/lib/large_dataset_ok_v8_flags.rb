@@ -36,7 +36,8 @@ module LargeDatasetOkV8Flags
     { step_name: 'hvg', method_name: 'hvg_seurat' },
     { step_name: 'hvg', method_name: 'hvg_seurat_v3' },
     { step_name: 'hvg', method_name: 'hvg_cell_ranger' },
-    { step_name: 'pca_sc', method_name: 'pca' },
+    # aliases: names of rows created before the reference_data tasks renamed these methods (4-5 July 2026).
+    { step_name: 'pca_sc', method_name: 'pca', aliases: %w[scanpy] },
     { step_name: 'pca_sc', method_name: 'seurat' },
     { step_name: 'clustering', method_name: 'seurat_louvain' },
     { step_name: 'clustering', method_name: 'seurat_louvain_mlr' },
@@ -45,10 +46,10 @@ module LargeDatasetOkV8Flags
     { step_name: 'clustering', method_name: 'scanpy_leiden' },
     { step_name: 'clustering', method_name: 'scanpy_louvain' },
     { step_name: 'tsne', method_name: 'scanpy' },
-    { step_name: 'tsne', method_name: 'seurat' },
+    { step_name: 'tsne', method_name: 'seurat', aliases: %w[seurat_tsne] },
     { step_name: 'umap', method_name: 'scanpy' },
     # umap.v8.R from asap_run 8.11 on (before, its unused FindNeighbors call failed above about 500k cells)
-    { step_name: 'umap', method_name: 'seurat' },
+    { step_name: 'umap', method_name: 'seurat', aliases: %w[seurat_umap] },
     { step_name: 'de', method_name: 't_test_approx' },
     { step_name: 'de', method_name: 'wilcoxon' },
     { step_name: 'de', method_name: 't_test' },
@@ -95,11 +96,9 @@ module LargeDatasetOkV8Flags
           next
         end
 
-        std_method = StdMethod.find_by(
-          docker_image_id: docker_image.id,
-          step_id: step.id,
-          name: spec[:method_name]
-        )
+        std_method = [spec[:method_name], *spec[:aliases]].lazy.filter_map do |name|
+          StdMethod.find_by(docker_image_id: docker_image.id, step_id: step.id, name: name)
+        end.first
         unless std_method
           summary[:missing] << "std_method:#{spec[:step_name]}/#{spec[:method_name]}"
           next

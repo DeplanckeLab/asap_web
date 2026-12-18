@@ -1,0 +1,319 @@
+# Pending Dev Updates
+
+What to run on the dev instance (`/srv/asap2_test`) before a release is promoted to
+production. Production then receives the results through `./deploy_production.sh`; what is
+left to run on production itself is in [PENDING_PRODUCTION_MIGRATION.md](PENDING_PRODUCTION_MIGRATION.md).
+
+Run each step from `/srv/asap2_test` with `docker compose exec website bin/rake ...`.
+
+Last updated: 2026-12-18
+
+---
+
+## Why most data changes are made on dev only
+
+The `sync` phase of `deploy_production.sh` (`reference_data:steps_std_methods:sync_from_dev`)
+copies these tables from dev to production, matching rows by id:
+
+`steps`, `std_methods`, `versions`, `docker_images` (with the asap_run pin `runtime_tag`),
+`docker_builds`, `speeds`, `news_items`, `cell_ontologies` (production-only rows are deleted
+with their terms), `ontology_term_types`, `upload_types`, `project_types`,
+`compliance_schemas`, `statuses`, `tool_types`, `tools`, and the external catalog.
+
+So:
+
+- A task or hand edit that writes only to these tables is run **on dev only**.
+- Never edit these tables on production: the next deploy overwrites the rows with dev's.
+- Data in other tables (projects, runs, annots, compliance mappings, ontology terms...) is
+  not synced: each instance runs its own tasks for it.
+
+## Shared with production
+
+Dev and production run on the same host and share:
+
+| What | Consequence |
+|------|-------------|
+| The Docker daemon | Rebuilding an asap_run tag production uses changes production at once. Production runs `v8.10` (18 December 2026), so rebuilding `v8.11` is safe. |
+| The asap_run checkout `/srv/asap_run_new` (`LOCAL_ASAP_RUN_DIR` of both) | Pulling it changes production too: the doublet and H5AD export scripts mounted over the image (`Basic.asap_run_script_overlay_mount_args`) and the `ASAP.jar` that runs ModuleScore in the website container. |
+| `/mnt/asap_data/ensembl` | Genome sequence lists loaded from one instance serve both. |
+
+---
+
+## Status on 2026-12-18
+
+| Item | Dev |
+|------|-----|
+| Migrations, gems | done |
+| Steps 1-12 and 14-19 of the production list (February and December) | done, or nothing to do on dev |
+| D1 asap_run checkout | done (18 December) |
+| D2 asap_run v8.11 image | done (rebuilt 18 December, 15:17 UTC) |
+| D3 method definitions | done (18 December; database dumped first to `/data/asap2_test/dumps/asap2_development_20261218_111712.dump`, task output in `d3_reference_data_20261218_114733.log` there) |
+| D4 hand edits | **not done** |
+| D5 RAM units and prediction models | **not done** |
+| D6 genome sequence lists | **none loaded** (optional) |
+
+---
+
+## D1 -- Pull the asap_run checkout
+
+```bash
+cd /srv/asap_run_new && git pull
+```
+
+Brings the asap_run commits of 11-18 December 2026: scaling `--features` (Scanpy), DE
+`--log-transform`, PCA and HVG fixes, the doublet threshold, power-law prediction models
+(`prediction.tool.2.R`), and `ModuleScore -m mean -indexes_file` in the jar.
+
+This checkout is production's too (see above). The gene-set scores of the visualization run
+`java -jar $LOCAL_ASAP_RUN_DIR/ASAP.jar -T ModuleScore` in the website container: the scores
+of the project's own gene sets (local collections and manual sets) now call
+`ModuleScore -m mean -indexes_file` instead of `ExtractRow` in the asap_run container, and
+with an older jar they fail with "The entered model, mean, does not exist". ModuleScore now
+runs on 1 million cells (it ran out of memory there).
+
+---
+
+## D2 -- Rebuild asap_run v8.11
+
+```bash
+cd /srv/asap2_test && ./build_asap_run.sh 8.11
+```
+
+It builds `fabdavid/asap_run:v8.11` from `Dockerfile.v8.11` in `ASAP_RUN_DIR` (default
+`/srv/asap_run_new`), pushes that tag, registers the DockerBuild in the development
+database and pins dev to it. It never touches production nor the `:v8` / `:latest` tags.
+The tag already exists: the script asks before overwriting it and before replacing its
+DockerBuild row (`FORCE=1` skips both questions). If production ever runs `v8.11` itself,
+it uses the rebuilt image as soon as the build ends, before any test on dev.
+
+The image holds:
+
+- zarr-python 3 outside site-packages, in `/opt/zarr3` (`ASAP_ZARR_PATH`). The scFAIR
+  extractor (`lib/scfair/scfair_loom_h5ad_extract_parser.py`) needs it to read
+  AnnData-Zarr stores (`.zarr.zip` uploads and file checks), and so do
+  preparsing/parsing of `.zarr.zip` uploads.
+- openTSNE 1.0.4, for t-SNE from 100,000 cells.
+- glmGamPoi 1.22.0 (Bioconductor 3.22), the model fit SCTransform v2 expects. Without
+  it, sctransform fitted each gene with MASS, slower, and the runs showed "iteration
+  limit reached", "alternation limit reached" and "NaNs produced". SCTransform results
+  change very slightly (tested on 120,000 cells: 2,947 of the 3,000 variable genes
+  unchanged, per-gene correlation at least 0.9998). Its install line sits after the
+  Python packages, so the rebuild does not reinstall the other R packages.
+- The scripts that run the v8 single-cell methods on up to about 1 million cells
+  (tested on 1,074,610 cells x 30,000 genes).
+
+---
+
+## D3 -- Method definitions (synced to production)
+
+After D2: `scaling_v8_std_methods` adds `--features` to Scaling [Scanpy], and
+`de_preview_v8_std_methods` and `markers_v8_std_methods` add `--log-transform` to DE; an
+image built before 18 December 2026 rejects both options ("unrecognized arguments").
+
+```bash
+docker compose exec website bin/rake reference_data:hvg_v8_std_methods
+docker compose exec website bin/rake reference_data:clustering_v8_std_methods
+docker compose exec website bin/rake reference_data:tsne_umap_v8_std_methods
+docker compose exec website bin/rake reference_data:seurat_tsne_umap_v8_std_methods
+docker compose exec website bin/rake reference_data:doublet_v8_std_methods
+docker compose exec website bin/rake reference_data:normalization_v8_std_methods
+docker compose exec website bin/rake reference_data:pca_v8_std_methods
+docker compose exec website bin/rake reference_data:heatmap_v8_std_methods
+docker compose exec website bin/rake reference_data:markers_v8_std_methods
+docker compose exec website bin/rake reference_data:scaling_v8_std_methods
+docker compose exec website bin/rake reference_data:de_preview_v8_std_methods
+docker compose exec website bin/rake asap:large_dataset_ok_v8_flags
+```
+
+`reference_data:normalization_v8_std_methods` is run by hand only (no script, deploy step
+or other task calls it). Run it in this release: dev's SCTransform row (`seurat_sct`,
+std_method 358) does not have the three new parameters yet (18 December 2026). The task only
+adds the SCTransform parameters below to that row and keeps everything else; it creates a
+method only when no row of that name exists in the v8 normalization step (on dev, all five
+exist: `seurat` is the obsolete row 313, which stays obsolete). It expects the output
+`created: (none)` and `updated: seurat_sct`.
+
+What the tasks change:
+
+- The tasks also mark the parameters usually left at their defaults (seeds,
+  distance metrics, solver options, fit spans...) as `"advanced"`: the forms fold them
+  under "More parameters", closed by default. A method's own fields can be flagged the
+  same way from the admin std_methods page (`"advanced": true` in `attrs_json`).
+- `hvg`: the Seurat vst options Loess span and Clip max now reach Seurat (Clip max
+  defaults to `auto`, Seurat's own default); dispersion no longer shows the cutoffs,
+  which it ignores, and mvp no longer shows the number of bins. mvp shows its mean and
+  dispersion cutoffs unfolded: they decide which genes it keeps. The three Scanpy methods
+  get a "Number of top genes" field (`--n_top_genes`, default 2,000) and now pass `-o`:
+  without it `hvg.v8.py` prints `output.json` to stdout and writes its plots next to the
+  input Loom. Seurat v3 [Scanpy], which models raw counts, takes its input from the count
+  matrices (parsing, cell filtering, gene filtering) instead of normalization outputs.
+- `clustering`: the Seurat methods no longer offer the Pearson metric, which Annoy
+  does not have. The help of "Number of PCs from PCA to use" no longer says "(NULL = all)"
+  (same in `tsne_umap`).
+- `tsne_umap` / `seurat_tsne_umap`: t-SNE allows at most 3 dimensions, and 2 from
+  100,000 cells (FFT t-SNE). "Number of dimensions" moves from the input card to the
+  parameters card, folded.
+- `doublet`: new field "Sample (capture)" (`--sample_meta`), a cell metadata naming the
+  10x channel of each cell; the form requires it from 100,000 cells in the input matrix,
+  as the scripts do. The cluster-label and sample fields list only cell metadata. The
+  "Variable features metadata" field is gone (no script ever accepted `--features`);
+  scrublet's expected doublet rate is now passed as `--doublet_rate`, the option the
+  script reads.
+- `normalization`: SCTransform gets a Parameters card: number of variable genes
+  (`--variable_features_n`, default 3,000) and, folded, cells used to fit the model
+  (`--n_cells`; empty lets the script choose: every cell below 100,000 cells, 5,000
+  from 100,000 on) and the random seed (`--seed_use`). The task now only patches: it adds
+  these three fields, options and card to the existing SCTransform row and keeps
+  everything else, including the command lines set by hand in the database (fixed output
+  paths such as `/layers/norm_seurat_sct`, `--output_dir`). The other four methods are not
+  touched; a method missing from the database is still created from the seed.
+- `scaling`: when the only normalization output is SCTransform's (excluded by the step's
+  `excluded_source_methods`), the lock reason now says so and points to PCA, instead of
+  only "Missing inputs".
+- `scaling_v8_std_methods` (new; the Scaling methods exist only in the database, so the
+  task only adds to their rows): both methods get "Variable features metadata"
+  (`--features`), pre-selected with the HVG output of the input matrix's lineage as in
+  PCA. Only those genes are scaled, as Seurat's ScaleData does by default; the other genes
+  are 0 and take no space (PBMC 1k: the Loom grew from 32.7 to 60.1 MB when every gene was
+  scaled). Scanpy's Zero center and Max value are folded.
+- `de_preview_v8_std_methods` / `markers_v8_std_methods`: DE passes the input's log
+  transformation (`--log-transform #{input_matrix_log_transform}`, from
+  `annots.data_transformation_id`; omitted when unknown). The scripts no longer warn "Data
+  is assumed to be logged" on a natural-log layer, and say so precisely for log2, log10
+  or non-log input. The two preview fields are folded.
+- `pca`: "Variable features metadata" is pre-selected with the latest HVG output computed
+  on the chosen input matrix or one of its parent runs (`preselect_from_input_lineage`,
+  set by `reference_data:pca_v8_std_methods`); nothing after SCTransform, whose layer
+  only has residuals for its own variable genes. The task also marks RunPCA [Seurat] as
+  the step's recommended method (`default_std_method` in the step's `attrs_json`; PCA had
+  none), unless one is already set.
+- `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
+  timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
+  CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:
+  Brennecke `hvg`, `m3drop`) stay closed above 100,000 cells; if those two are no longer
+  used, they can be marked `obsolete`.
+  The task prints `missing:` for a step or method it does not find: check that list.
+
+---
+
+## D4 -- Hand edits of method and step rows (synced to production)
+
+No task; edit the rows on dev (admin pages or the database). Production gets them with the
+next deploy.
+
+- Module score [Seurat]: its input matrix recommends the scaled layer, but AddModuleScore
+  scores normalized data (`java/src/module_score/ModuleScore.java` says the same). Add
+  `"preferred_source_steps": ["normalization"]` to the `input_matrix` attr (in the method's
+  `attrs_json`, or in the step's `method_attrs_json` if `input_matrix` is defined there), as
+  the heatmap seed does.
+- Gene enrichment step, `method_attrs_json`, `adj_method`: description "Statitical
+  adjustment method for multiple comparison" -> "Statistical adjustment method for multiple
+  comparisons", and `"not_null": true` (keep the list fdr, bonferroni, none and the default
+  fdr).
+- Folds under "More parameters" (`"advanced": true` on the attr, wherever it is defined:
+  the method's `attrs_json` or the step's `method_attrs_json`): Gene enrichment `adj_method`,
+  `min` and `max` (pathway size); Module score [Seurat] `n_bins`, `n_background_genes` and
+  `seed`.
+- Normalization, edgeR TMM (std_method 285): it is offered in single-cell projects. If it
+  is meant for bulk only, add `"project_types": ["bulk"]` to its `obj_attrs_json`, as the
+  seeded methods do with `["sc"]`. Its description ends "[Robinson et al. 2010" with no
+  closing bracket, and its form has no "Input data" heading (its `attr_layout_json` puts
+  `input_matrix` in no titled card). Methods 286 (voom), 311 (DESeq2 VST) and 289 (no
+  description) are in the step's method list but never shown in the dropdown: if they are
+  retired, mark them `obsolete`.
+
+---
+
+## D5 -- RAM units and prediction models (dev's own runs)
+
+`runs.max_ram` has been stored in MB since e016b22e (17 December 2025; GNU time's KB
+before), but the models and every reader of a prediction use KB, so forms showed "812KB"
+for about 812 MB, and SLURM jobs could get `--mem` 1024 times too small.
+`Basic.get_run_stats` now gives the models KB, `prediction.tool.2.R` (asap_run) fits a power
+law, log(y) ~ log(cells) + log(genes), which cannot go below 0 (the linear fit went negative
+for small inputs, shown as "0s" / "0 B"), and a zero prediction shows "?". Models built
+before keep working (read as linear) until rebuilt.
+
+`runs` is not synced: dev and production each convert their own runs. After D1:
+
+1. Find when e016b22e was deployed on dev; convert the RAM of the runs that finished
+   before then from KB to MB, in `runs` and `del_runs` (`max_ram = max_ram / 1024.0`,
+   restricted to those runs).
+2. Rebuild the models: `docker compose exec website bin/rake build_pred_models`.
+
+---
+
+## D6 -- Optional: Ensembl genome sequence lists
+
+Step 20 of the production list. The folder is shared, so loading them once, from dev,
+serves both instances. Start with the releases projects use:
+
+```bash
+docker compose exec -e ENSEMBL_DB_NAME=homo_sapiens,mus_musculus -e ENSEMBL_RELEASES=110,115 website bin/rake asap_data:load_genome_sequences
+```
+
+---
+
+## D7 -- Restart and test
+
+```bash
+docker compose restart website jobs
+```
+
+Then test on dev, in particular the code-only changes below, before running
+`./deploy_production.sh`.
+
+### Code-only changes of this release (nothing to run)
+
+Doublet calling: DoubletFinder results now record their threshold (the lowest pANN of the
+called cells) and Scrublet with a set doublet rate the lowest called score. The page showed
+"Threshold used 0.0000" and drew every cell as a doublet; for earlier runs it now derives
+the threshold from the number of called cells, and the calling method reads "top_n"
+(DoubletFinder) instead of "auto".
+
+Forms: an optional select no longer gets a blank "None" first entry when it has a default
+or its list already has a none entry (Gene enrichment listed "None, FDR, Bonferroni, None",
+and the blank one ran FDR). The gene set collection defaults to PanglaoDB in Heatmap and to
+GO Biological Processes (then Reactome, KEGG) in Gene enrichment, instead of DrugBank, the
+first alphabetically. A step locked because an allow-list (`source_methods`) refuses the
+outputs present now says, e.g., "PCA uses Normalization output only from SCTransform
+[Seurat]: run Scaling first".
+
+PCA results show a "Number of PCs to use" card: the standard deviation of each PC with
+a suggested range, from the findPC elbow of the first 30 PCs to the last PC above the
+Marchenko-Pastur noise level (`lib/pca_dimension_suggestion.rb`). Computed from
+`output.json`, so it also appears for earlier PCA runs.
+
+DE results: the REFERENCE GROUP column of v8 runs (`/attrs/_de_<num>_<method>`) is the
+run's `group_ref`; it showed the first category of the group metadata ("0") for every run.
+The Markers tab reads each run's `de/<run>/annot_<id>/output.txt` and builds the missing
+ones on open (it read the old `de/<run>/output.txt` and said "No marker genes found"). Run
+pages draw Plotly figure outputs with the new `projects/_plotly_plot` partial ("Partial
+'plotly_plot' not found"), including the base64 arrays plotly.py 6 writes. The sidebar
+badge uses the same words everywhere (Pending / Running / Success / Failed/Stopped), and
+the DE table and the Markers picker show parameter labels and hide empty values instead of
+raw keys such as `all_against_compl:true`. The DE text tables are now built by a background
+job (`DeOutputTxtBuildJob`, Solid Queue `default` queue, one at a time per project) when a
+DE run finishes: built on the first visit of the DE tab, they kept its counts on
+"Refreshing" for 25 s or more. Runs finished before the deploy still get theirs on the
+first visit.
+
+Forms and run pages: run pages' Parameters card also lists the parameters left at their
+default, after the others, in grey with a dashed border (t-SNE listed only its PCA
+matrix); compact run lists still hide them. The Gene enrichment form says which DE cutoffs
+it uses (the project's DE filter, e.g. "FDR ≤ 0.05 and |FC| ≥ 2"), and its gene set details
+highlight the enriched genes again for v8 DE runs (it read the old `de/<run>/output.txt`).
+`/col_attrs/_StableID` and `/row_attrs/_StableID` (row indexes) are no longer offered as
+inputs (Scaling offered "Parsing - _StableID" as a covariate).
+
+Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier runs
+(more genes at FDR < 0.05); fold-changes and averages are unchanged.
+
+The cell filtering page now keeps its QC file (`parsing/compressed_zip_annot.json`) and
+rebuilds it only when `parsing/output.loom` is newer; above 20,000 cells it used to be
+rebuilt at every visit. Files written by earlier versions are rebuilt once, at the first
+visit, in the new format (depth no longer wraps above 65,535).
+
+Standalone file checks: a download from a URL cut mid-file resumes with an HTTP Range
+request instead of failing, also after a worker restart (partial file and
+`<task>.download.resume.json` in `isolated_compliance_uploads`).

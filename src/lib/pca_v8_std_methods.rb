@@ -146,8 +146,11 @@ module PcaV8StdMethods
       summary = { created: [], updated: [], unchanged: [] }
 
       definitions.each do |defn|
-        record = StdMethod.find_by(name: defn[:name], step_id: step.id, version_id: version_id)
+        record = find_existing_std_method(defn, step: step, version_id: version_id)
         attrs = build_attrs(defn, step: step, docker_image: docker_image, speed: speed)
+        # An existing row keeps its name (dev's Scanpy row is "scanpy": renaming it would change the output metadata
+        # names of its next runs) and its output definition.
+        attrs = attrs.merge(name: record.name, output_json: record.output_json.presence || attrs[:output_json]) if record
 
         if record.nil?
           StdMethod.create!(attrs)
@@ -180,6 +183,8 @@ module PcaV8StdMethods
       [
         {
           name: "pca",
+          # A row created before 240548bd (4 July 2026) has the name this task used then.
+          aliases: %w[scanpy],
           label: "PCA [Scanpy]",
           short_label: "pca",
           description: "Principal component analysis with scanpy (sc.pp.pca) on the selected matrix. " \
@@ -217,6 +222,14 @@ module PcaV8StdMethods
       raise "No DockerImage found for version_id=#{version_id}" unless image
 
       image
+    end
+
+    def find_existing_std_method(defn, step:, version_id:)
+      [defn[:name], *defn[:aliases]].each do |name|
+        record = StdMethod.find_by(name: name, step_id: step.id, version_id: version_id)
+        return record if record
+      end
+      nil
     end
 
     def build_attrs(defn, step:, docker_image:, speed:)
@@ -299,7 +312,8 @@ module PcaV8StdMethods
           { "opt" => "-o", "param_key" => "output_dir" },
           { "opt" => "--n_pcs", "param_key" => "nber_dims" },
           { "opt" => "--weight_by_var", "param_key" => "weight_by_var" },
-          { "opt" => "--seed_use", "param_key" => "seed_use" }
+          # An emptied seed field leaves the option out (the script then uses its own default), as set in the database.
+          { "opt" => "--seed_use", "param_key" => "seed_use", "omit_when_null" => true }
         ],
         "predict_params" => %w[nber_cols nber_rows std_method_name]
       }

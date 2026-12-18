@@ -125,8 +125,10 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
       %w[de t_test_approx], %w[de wilcoxon], %w[umap seurat], %w[tsne scanpy], %w[normalization seurat_sct],
       %w[clustering seurat_leiden], %w[pca_sc seurat], %w[doublet_calling scrublet], %w[integration harmony]
     ].each do |step_name, method_name|
-      assert_includes specs, { step_name: step_name, method_name: method_name }
+      assert_includes specs.map { |s| s.slice(:step_name, :method_name) }, { step_name: step_name, method_name: method_name }
     end
+    # Rows created before the tasks renamed these methods (4-5 July 2026) keep their names
+    assert_includes specs, { step_name: 'umap', method_name: 'seurat', aliases: %w[seurat_umap] }
     names = specs.map { |s| s[:method_name] }
     %w[deseq2 cca rpca].each { |m| assert_not_includes names, m }
     assert_equal specs.uniq.size, specs.size

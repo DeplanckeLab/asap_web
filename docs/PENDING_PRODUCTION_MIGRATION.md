@@ -387,8 +387,10 @@ outputs with the new `projects/_plotly_plot` partial ("Partial 'plotly_plot' not
 including the base64 arrays plotly.py 6 writes. The sidebar badge uses the same words
 everywhere (Pending / Running / Success / Failed/Stopped), and the DE table and the Markers
 picker show parameter labels and hide empty values instead of raw keys such as
-`all_against_compl:true`. Not fixed: the DE counts still take a long time ("Refreshing")
-the first time the tab opens, while the text tables are built.
+`all_against_compl:true`. The DE text tables are now built by a background job
+(`DeOutputTxtBuildJob`, Solid Queue `default` queue, one at a time per project) when a DE
+run finishes: built on the first visit of the DE tab, they kept its counts on "Refreshing"
+for 25 s or more. Runs finished before the deploy still get theirs on the first visit.
 
 Forms and run pages (code only): run pages' Parameters card also lists the parameters left
 at their default, after the others, in grey with a dashed border (t-SNE listed only its PCA

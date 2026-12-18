@@ -8873,6 +8873,14 @@ puts "TEST RUN"
           )
         end
       end
+      if run && run.status_id.to_i == 3 && step&.name == 'de'
+        # Build the DE text tables now, not on the first visit of the DE tab (counts stayed on "Refreshing")
+        begin
+          DeOutputTxtBuildJob.perform_later(project.id, run.id)
+        rescue StandardError => e
+          logger.error("[Basic.finish_run] DE tables job not queued run=#{run.id} #{e.class}: #{e.message}")
+        end
+      end
       return h_results
     end
     

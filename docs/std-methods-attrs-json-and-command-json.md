@@ -561,7 +561,7 @@ The **module_score** step defines form attrs in `Step#method_attrs_json` (not in
 |------|------|
 | `src/lib/basic.rb` | `get_std_method_attrs` (merge), `set_run` (command resolution), DE annot/index helpers, value resolution |
 | `src/lib/form_attr_constraints.rb` | Canonical required/optional rules; `optional` to `not_null` / `min_nber_items` migration |
-| `src/lib/normalization_v8_std_methods.rb` | Only in-repo programmatic `command_json` builder; `attrs_json` is `"{}"` |
+| `src/lib/normalization_v8_std_methods.rb` | Normalization `command_json` builder; `attrs_json` holds the SCTransform options (`"{}"` for the other methods) |
 | `src/app/views/projects/views/_attributes.html.erb` | Form rendering using all `attrs_json` options |
 | `src/app/controllers/reqs_controller.rb` | Run creation, `validate_required_if_constraints`, `combinatorial_runs` |
 | `src/app/controllers/runs_controller.rb` | Run restart with rebuilt `command_json` |

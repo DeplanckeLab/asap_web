@@ -254,10 +254,11 @@ docker-compose exec website bin/rake reference_data:doublet_v8_std_methods
 docker-compose exec website bin/rake reference_data:pca_v8_std_methods
 docker-compose exec website bin/rake reference_data:heatmap_v8_std_methods
 docker-compose exec website bin/rake reference_data:markers_v8_std_methods
+docker-compose exec website bin/rake reference_data:normalization_v8_std_methods
 docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
 ```
 
-- All eight tasks also mark the parameters usually left at their defaults (seeds,
+- All nine tasks also mark the parameters usually left at their defaults (seeds,
   distance metrics, solver options, fit spans...) as `"advanced"`: the forms fold them
   under "More parameters", closed by default. A method's own fields can be flagged the
   same way from the admin std_methods page (`"advanced": true` in `attrs_json`).
@@ -275,6 +276,12 @@ docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
   "Variable features metadata" field is gone (no script ever accepted `--features`);
   scrublet's expected doublet rate is now passed as `--doublet_rate`, the option the
   script reads.
+- `normalization`: SCTransform gets a Parameters card: number of variable genes
+  (`--variable_features_n`, default 3,000) and, folded, cells used to fit the model
+  (`--n_cells`; empty lets the script choose: every cell below 100,000 cells, 5,000
+  from 100,000 on) and the random seed (`--seed_use`). The other four methods keep their
+  form and command line. The task now also compares `attrs_json`, so a normalization
+  method whose `attrs_json` was edited by hand in the database is reset to the seed.
 - `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
   timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
   CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:

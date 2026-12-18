@@ -254,7 +254,6 @@ docker-compose exec website bin/rake reference_data:doublet_v8_std_methods
 docker-compose exec website bin/rake reference_data:pca_v8_std_methods
 docker-compose exec website bin/rake reference_data:heatmap_v8_std_methods
 docker-compose exec website bin/rake reference_data:markers_v8_std_methods
-docker-compose exec website bin/rake reference_data:normalization_v8_std_methods
 docker-compose exec website bin/rake reference_data:scaling_v8_std_methods
 docker-compose exec website bin/rake reference_data:de_preview_v8_std_methods
 docker-compose exec website bin/rake asap:large_dataset_ok_v8_flags
@@ -264,6 +263,10 @@ Run them after the image rebuild above: `scaling_v8_std_methods` adds `--feature
 Scaling [Scanpy], and `de_preview_v8_std_methods` and `markers_v8_std_methods` add
 `--log-transform` to DE; an image built before 18 December 2026 rejects both options
 ("unrecognized arguments").
+
+`reference_data:normalization_v8_std_methods` is optional and run by hand only (no script,
+deploy step or other task calls it): the normalization rows are maintained by hand, and the
+task only adds the three SCTransform parameters below to the existing SCTransform row.
 
 - The tasks also mark the parameters usually left at their defaults (seeds,
   distance metrics, solver options, fit spans...) as `"advanced"`: the forms fold them

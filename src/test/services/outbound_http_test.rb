@@ -218,4 +218,17 @@ class OutboundHttpTest < ActiveSupport::TestCase
     end
     assert_equal 'The download was interrupted: the connection closed before the end of the file', error.message
   end
+
+  test 'a connection reset while the body streams is an interruption, a disk error is not' do
+    transport = ->(_target, _headers, &blk) { blk.call(response(Net::HTTPOK, '200', 'Content-Length' => '100')) }
+    with_public_dns do
+      error = assert_raises(OutboundHttp::Interrupted) do
+        OutboundHttp.get('https://files.example.org/f', transport: transport) { |*| raise Errno::ECONNRESET }
+      end
+      assert_equal 'The download was interrupted: the remote server reset the connection', error.message
+      assert_raises(Errno::ENOSPC) do
+        OutboundHttp.get('https://files.example.org/f', transport: transport) { |*| raise Errno::ENOSPC }
+      end
+    end
+  end
 end

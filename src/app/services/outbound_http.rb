@@ -22,6 +22,10 @@ class OutboundHttp
     end
   end
 
+  # The connection broke while the body was streaming (closed early, reset or timed out): a caller can
+  # resume from the bytes it already has with a Range request.
+  class Interrupted < Error; end
+
   # Final 2xx response of a redirect chain, without its body.
   Probe = Struct.new(:url, :target, :content_length, keyword_init: true)
 
@@ -33,6 +37,12 @@ class OutboundHttp
   NETWORK_ERRORS = [
     SocketError, SystemCallError, IOError, EOFError, Timeout::Error, OpenSSL::SSL::SSLError,
     Net::HTTPBadResponse, Net::ProtocolError
+  ].freeze
+
+  # Socket errors while reading a body; any other SystemCallError from the caller's block is the caller's own
+  # (e.g. ENOSPC while writing the file).
+  BODY_NETWORK_ERRNOS = [
+    Errno::ECONNRESET, Errno::ECONNABORTED, Errno::EPIPE, Errno::ETIMEDOUT, Errno::EHOSTUNREACH, Errno::ENETUNREACH
   ].freeze
 
   class << self
@@ -67,9 +77,11 @@ class OutboundHttp
       raise Error, 'Too many redirects while downloading'
     rescue *NETWORK_ERRORS => e
       # A file-system error from the caller's block (e.g. ENOSPC while writing) is not a network failure.
-      raise if in_caller_block && e.is_a?(SystemCallError)
+      raise if in_caller_block && e.is_a?(SystemCallError) && BODY_NETWORK_ERRNOS.none? { |k| e.is_a?(k) }
 
       Rails.logger.warn("[OutboundHttp] #{url}: #{e.class}: #{e.message}")
+      raise Interrupted, network_error_message(e) if in_caller_block
+
       # An HTTPS tunnel the proxy did not open raises with the proxy's answer.
       refuse_if_proxy_denied!(e.response) if e.respond_to?(:response) && e.response
       raise Error, network_error_message(e)
@@ -147,6 +159,8 @@ class OutboundHttp
       case error
       when Timeout::Error then 'The remote server did not respond in time'
       when EOFError then 'The download was interrupted: the connection closed before the end of the file'
+      when Errno::ECONNRESET, Errno::ECONNABORTED, Errno::EPIPE
+        'The download was interrupted: the remote server reset the connection'
       when OpenSSL::SSL::SSLError then 'Could not establish a secure (HTTPS) connection to the remote server'
       when SocketError then 'Could not resolve the remote server'
       else 'Could not connect to the remote server'

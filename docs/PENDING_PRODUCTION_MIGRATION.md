@@ -54,7 +54,7 @@ resumes after a failure).
 | before | 21, 23, 25 | Settings: outbound HTTPS to rest.uniprot.org; remove `COMPLIANCE_USE_EXTRACT_PIPELINE` from `.env`; optional run limits. |
 | after | 9 | `compliance:backfill_mapping_ott` (`compliance_mappings` is not synced). 211 of 322 mappings had no type on 2026-12-18; some stay empty, as on dev. |
 | after | 12 | `projects:fix_parsing_matrix_data_classes` (production's own annotations). |
-| after | 13 (RAM) | Convert `max_ram` of production's old runs from KB to MB, then `build_pred_models` (see step 13). |
+| after | 13 (RAM) | Right after the deploy: convert `max_ram` from KB to MB by value (see step 13), then `build_pred_models` (from production only: the models folder is shared with dev). |
 | optional | 20 | Genome sequence lists: `/mnt/asap_data/ensembl` is shared, so lists loaded from dev serve production too. |
 | optional | 22, 24 | `file_formats` rows; read-only re-validation report. |
 | optional | 15 | `./retag_asap_run_major.sh v8` |
@@ -288,10 +288,13 @@ pin to dev's v8.11 build. The full list of changes of this release is in that fi
 before), but the models and every reader of a prediction used KB. `runs` and `del_runs`
 are not synced, so production converts its own:
 
-1. Find when e016b22e was deployed **on production** (not dev's date); convert the RAM of
-   the runs that finished before then from KB to MB, in `runs` and `del_runs`
-   (`max_ram = max_ram / 1024.0`, restricted to those runs).
-2. Rebuild the models: `docker compose exec website bin/rake build_pred_models`.
+1. Convert by value, not by date: KB values kept being written until about August 2026.
+   Check the gap in production's own data first, then apply the rule and SQL of
+   [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md), D5 (MB kept: created on or after
+   2025-12-17 and `max_ram < 30000`; every other value divided by 1024), in `runs` and
+   `del_runs`. Do it right after the deploy: the deployed code reads every `max_ram` as MB.
+2. Rebuild the models: `docker compose exec website bin/rake build_pred_models`. Run it
+   from production only: the models folder `/data/asap/pred_models` is shared with dev.
 
 Models built before keep working (read as linear) until rebuilt.
 

@@ -49,7 +49,7 @@ Dev and production run on the same host and share:
 | D2 asap_run v8.11 image | done (rebuilt 18 December, 15:17 UTC) |
 | D3 method definitions | done (18 December; database dumped first to `/data/asap2_test/dumps/asap2_development_20261218_111712.dump`, task output in `d3_reference_data_20261218_114733.log` there) |
 | D4 form fixes | done (18 December, `reference_data:module_score_ge_v8_fixes`); edgeR TMM (285) bulk only: done (same task) |
-| D5 RAM units and prediction models | **not done** |
+| D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
 | D6 genome sequence lists | **none loaded** (optional) |
 
 ---
@@ -241,12 +241,40 @@ law, log(y) ~ log(cells) + log(genes), which cannot go below 0 (the linear fit w
 for small inputs, shown as "0s" / "0 B"), and a zero prediction shows "?". Models built
 before keep working (read as linear) until rebuilt.
 
-`runs` is not synced: dev and production each convert their own runs. After D1:
+`runs` is not synced: dev and production each convert their own runs.
 
-1. Find when e016b22e was deployed on dev; convert the RAM of the runs that finished
-   before then from KB to MB, in `runs` and `del_runs` (`max_ram = max_ram / 1024.0`,
-   restricted to those runs).
-2. Rebuild the models: `docker compose exec website bin/rake build_pred_models`.
+**No date cutoff.** The data shows KB values written until about August 2026 (some paths kept
+writing GNU time %M after e016b22e); only SLURM runs stored MB. The two groups are separated by
+a clean gap (no value between about 25,000 and 31,600), so the rule is by value:
+
+- MB (kept): runs created on or after 2025-12-17 with `max_ram < 30000`;
+- KB (divided by 1024): every other non-null value.
+
+Check the gap on the instance's own data before converting (histogram of `log10(max_ram)`,
+and that no SLURM run since 2025-12-17 has `max_ram >= 30000`), then, in one transaction
+committed only if the counts are the ones expected:
+
+```sql
+UPDATE runs     SET max_ram = max_ram / 1024.0
+WHERE max_ram IS NOT NULL AND NOT (created_at >= '2025-12-17' AND max_ram < 30000);
+UPDATE del_runs SET max_ram = max_ram / 1024.0
+WHERE max_ram IS NOT NULL AND NOT (created_at >= '2025-12-17' AND max_ram < 30000);
+```
+
+The code that reads `max_ram` must be the version that expects MB everywhere (deployed with
+the conversion): `Run#max_ram_mb` returns the stored value (it used to divide runs created
+before 2025-12-17 by 1024, which would now convert them twice), and the run pages display
+`display_mem(max_ram * 1024 * 1024)` (they used `* 1000`, showing MB values as KB).
+
+Done on dev on 18 December: 40,660 `runs` and 518,815 `del_runs` rows converted; 214 and 60
+kept (log in `/data/asap2_test/dumps/d5_max_ram_*.log`).
+
+**Prediction models: do not rebuild from dev.** Both instances read them from
+`PROD_DATA_DIR/pred_models` (`/data/asap/pred_models`, `PROD_DATA_DIR=/data/asap` in both
+`.env`): `build_pred_models` on dev would replace production's models with models of dev's
+runs, in the new power-law format, while production still runs the old code. Rebuild them once,
+from production, after its deploy and its own conversion (production step 13). Until then dev
+uses the current models (read as linear).
 
 ---
 

@@ -143,21 +143,10 @@ class Run < ApplicationRecord
     nil
   end
 
-  # runs.max_ram storage units:
-  # - Before 2025-12-17 Basic.finish_run wrote GNU time %M directly (kilobytes).
-  # - Since then it stores megabytes (KB/1024). Slurm monitor also stores MB.
-  # Values that would be >= 1 TiB if read as MB are still unconverted KB writes.
-  MAX_RAM_STORED_AS_MB_FROM = Time.utc(2025, 12, 17)
-  MAX_PLAUSIBLE_RAM_MB = 1024 * 1024
-
+  # runs.max_ram is in megabytes. Until about August 2026 some paths wrote GNU time %M (kilobytes); those values were
+  # converted in the database (runs and del_runs, docs/PENDING_DEV_UPDATE.md D5, production step 13).
   def max_ram_mb
-    return nil if max_ram.nil?
-
-    value = max_ram.to_f
-    return value / 1024.0 if value >= MAX_PLAUSIBLE_RAM_MB
-    return value / 1024.0 if created_at.present? && created_at < MAX_RAM_STORED_AS_MB_FROM
-
-    value
+    max_ram&.to_f
   end
 
   def max_ram_gb

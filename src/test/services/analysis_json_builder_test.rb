@@ -290,7 +290,7 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
     assert step_doc['parameters'].any? { |p| p['name'] == 'input_matrix_filename' && p['value'] == 'parsing/output.loom' }
   end
 
-  test 'converts legacy kilobyte max_ram values to memory_gb' do
+  test 'memory_gb reads max_ram as megabytes, also for a run from before the unit change' do
     user = register_for_test_cleanup(User.create!(email: "ajb5_#{SecureRandom.hex(4)}@example.com", password: 'password1234'))
     project = create_test_project!(user_id: user.id)
     success = Status.find_by(name: 'success')
@@ -315,7 +315,7 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
       )
     )
 
-    # Legacy GNU time %M kilobytes (1.3223 GB), stored before MB conversion.
+    # 1.3223 GB: GNU time %M wrote 1,386,572 KB for this 2021 run, converted to MB in the database (D5).
     run = register_for_test_cleanup(
       Run.create!(
         project_id: project.id,
@@ -323,7 +323,7 @@ class AnalysisJsonBuilderTest < ActiveSupport::TestCase
         std_method_id: std.id,
         status_id: success.id,
         user_id: user.id,
-        max_ram: 1_386_572.0,
+        max_ram: 1_386_572.0 / 1024,
         command_json: { 'program' => 'Rscript norm.R', 'opts' => [], 'args' => [] }.to_json,
         attrs_json: {}.to_json,
         output_json: {

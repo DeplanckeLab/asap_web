@@ -36,7 +36,7 @@
     <% if run.max_ram %>
       <div>
         <span class="text-xs font-medium text-gray-500 uppercase">Max RAM</span>
-        <p class="text-sm text-gray-900 mt-1"><%= display_mem(run.max_ram * 1000) %></p>
+        <p class="text-sm text-gray-900 mt-1"><%= display_mem(run.max_ram * 1024 * 1024) %></p>
       </div>
     <% end %>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">

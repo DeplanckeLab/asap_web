@@ -3167,10 +3167,18 @@ module Basic
         end
 
         if attrs_des.any?
+          h_run_attrs = nil
           attrs_des.each do |a|
             m = de_attrs_de_output_matrix_match(a.name)
             k = m ? m[1] : 0
-            ref_label = de_reference_group_label_for_contrast_index(groups_annot, k)
+            # /attrs/_de_<num>_<method> holds the one contrast of its run (index 0): its reference group is the run's
+            # group_ref, not the first category of the group metadata (the table showed "0" for every run)
+            run_ref = nil
+            if m && m[0].nil?
+              h_run_attrs ||= safe_parse_json(run.attrs_json, {})
+              run_ref = h_run_attrs['group_ref'].to_s.strip.presence if h_run_attrs.is_a?(Hash)
+            end
+            ref_label = run_ref || de_reference_group_label_for_contrast_index(groups_annot, k)
             rows << {
               run: run,
               annot: a,

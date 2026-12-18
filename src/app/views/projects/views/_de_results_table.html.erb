@@ -41,7 +41,7 @@
               <% if v.is_a?(Hash) %>
                 <% annot_id = v['annot_id'] || v[:annot_id] %>
                 <% run_id_ref = v['run_id'] || v[:run_id] %>
-                <% display_label = k.to_s %>
+                <% display_label = run_param_label(k, h_method_attrs) %>
                 <% is_im = k.to_s.start_with?('input_matrix') %>
                 <% dbg = is_im ? 'bg-blue-100 text-blue-700 border-blue-200 hover:bg-blue-200' : 'bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200' %>
                 <% dlc = is_im ? 'text-blue-800' : 'text-purple-800' %>
@@ -99,7 +99,7 @@
                 <% first_item = v.first %>
                 <% arr_annot_id = first_item['annot_id'] || first_item[:annot_id] %>
                 <% arr_run_id = first_item['run_id'] || first_item[:run_id] %>
-                <% arr_label = k.to_s %>
+                <% arr_label = run_param_label(k, h_method_attrs) %>
                 <% is_im_a = k.to_s.start_with?('input_matrix') %>
                 <% abg = is_im_a ? 'bg-blue-100 text-blue-700 border-blue-200 hover:bg-blue-200' : 'bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200' %>
                 <% alc = is_im_a ? 'text-blue-800' : 'text-purple-800' %>
@@ -152,8 +152,10 @@
                 <% next %>
               <% end %>
               <% next if v.is_a?(Array) %>
+              <% shown_v = run_param_display_value(v) %>
+              <% next if shown_v.nil? %>
               <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-700 mr-1 mb-1 cursor-help" title="<%= param_tooltip(k, h_method_attrs) %>">
-                <span class="font-semibold"><%= k %>:</span><span><%= v.to_s.truncate(30) %></span>
+                <span class="font-semibold"><%= run_param_label(k, h_method_attrs) %>:</span><span class="ml-1"><%= shown_v %></span>
               </span>
             <% end %>
           </td>
@@ -234,10 +236,13 @@
               <td class="px-3 py-2 text-gray-900 font-semibold">#<%= run.num || run.id %></td>
               <td class="px-3 py-2 text-gray-900"><%= method_label %></td>
               <td class="px-3 py-2 text-gray-600 text-xs">
+                <% h_failed_method_attrs = (std_method && @step) ? (Basic.get_std_method_attrs(std_method, @step)[:h_attrs] rescue Basic.safe_parse_json(std_method.attrs_json, {})) : {} %>
                 <% h_attrs.each do |k, v| %>
                   <% next if v.is_a?(Array) || v.is_a?(Hash) %>
+                  <% shown_v = run_param_display_value(v) %>
+                  <% next if shown_v.nil? %>
                   <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-700 mr-1 mb-1">
-                    <span class="font-semibold"><%= k %>:</span><span><%= v.to_s.truncate(30) %></span>
+                    <span class="font-semibold"><%= run_param_label(k, h_failed_method_attrs) %>:</span><span class="ml-1"><%= shown_v %></span>
                   </span>
                 <% end %>
               </td>

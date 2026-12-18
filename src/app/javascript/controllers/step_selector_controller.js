@@ -2857,11 +2857,12 @@ export default class extends Controller {
       return key
     }
 
+    // Same labels as the server-rendered grid (ApplicationHelper#run_summary_tooltip_label)
     const labelFor = (key) => {
-      if (key === 'waiting' || key === 'pending') return 'Waiting'
+      if (key === 'waiting' || key === 'pending') return 'Pending'
       if (key === 'running') return 'Running'
-      if (key === 'completed' || key === 'success') return 'Completed'
-      if (key === 'failed') return 'Failed'
+      if (key === 'completed' || key === 'success') return 'Success'
+      if (key === 'failed') return 'Failed/Stopped'
       return key
     }
 

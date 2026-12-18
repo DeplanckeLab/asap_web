@@ -1,0 +1,17 @@
+<%# Plotly figure JSON outputs of a run (e.g. the DE volcano plot, output.plot.json), for a step layout card naming
+    the "plotly_plot" partial; drawn by plotly_figure_controller.js %>
+<% output_name = horiz_element['output_name'] %>
+<% max_bytes = 20 * 1024 * 1024 %>
+<div class='<%= tw_class('card-header') %>'><%= horiz_element['title'].presence || 'Plot' %></div>
+<div class='<%= tw_class('card-body') %>'>
+  <% @h_outputs[output_name].each_key do |f| %>
+    <% path = @project_dir + f %>
+    <% if !File.exist?(path) %>
+      <p class="text-sm text-gray-500">The plot file was not found.</p>
+    <% elsif File.size(path) > max_bytes %>
+      <p class="text-sm text-gray-500">The plot is too large to show here (<%= number_to_human_size(File.size(path)) %>).</p>
+    <% else %>
+      <div class="w-full h-96" data-controller="plotly-figure" data-plotly-figure-figure-value="<%= File.read(path) %>"></div>
+    <% end %>
+  <% end %>
+</div>

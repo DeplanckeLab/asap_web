@@ -291,6 +291,9 @@ import DoubletCallingController from "controllers/doublet_calling_controller"
 application.register("doublet-calling", DoubletCallingController)
 console.log('Doublet calling controller registered')
 
+import PlotlyFigureController from "controllers/plotly_figure_controller"
+application.register("plotly-figure", PlotlyFigureController)
+
 import ConfirmDeleteController from "controllers/confirm_delete_controller"
 application.register("confirm-delete", ConfirmDeleteController)
 console.log('Confirm delete controller registered')

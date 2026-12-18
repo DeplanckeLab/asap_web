@@ -360,6 +360,18 @@ Database-only fixes (no task; edit the rows):
   comparisons", and `"not_null": true` (keep the list fdr, bonferroni, none and the default
   fdr).
 
+DE results (code only, no task): the REFERENCE GROUP column of v8 runs
+(`/attrs/_de_<num>_<method>`) is the run's `group_ref`; it showed the first category of the
+group metadata ("0") for every run. The Markers tab reads each run's
+`de/<run>/annot_<id>/output.txt` and builds the missing ones on open (it read the old
+`de/<run>/output.txt` and said "No marker genes found"). Run pages draw Plotly figure
+outputs with the new `projects/_plotly_plot` partial ("Partial 'plotly_plot' not found"),
+including the base64 arrays plotly.py 6 writes. The sidebar badge uses the same words
+everywhere (Pending / Running / Success / Failed/Stopped), and the DE table and the Markers
+picker show parameter labels and hide empty values instead of raw keys such as
+`all_against_compl:true`. Not fixed: the DE counts still take a long time ("Refreshing")
+the first time the tab opens, while the text tables are built.
+
 Wilcoxon DE now uses tie correction: new runs give smaller p-values than earlier
 runs (more genes at FDR < 0.05); fold-changes and averages are unchanged.
 

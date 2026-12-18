@@ -590,6 +590,22 @@ module ApplicationHelper
     end
   end
 
+  # Label of a run parameter in compact tables (DE results): the method's attr label, else the humanized key
+  # (the table showed raw keys such as "all_against_compl:true")
+  def run_param_label(key, h_method_attrs)
+    a = h_method_attrs.is_a?(Hash) ? h_method_attrs[key.to_s] : nil
+    (a.is_a?(Hash) && a['label'].presence) || key.to_s.humanize
+  end
+
+  # Scalar run parameter value for compact tables; nil for an empty one, which is not shown
+  def run_param_display_value(value)
+    return nil if value.nil? || value.to_s.strip.empty?
+    return 'yes' if [true, 'true'].include?(value)
+    return 'no' if [false, 'false'].include?(value)
+
+    value.to_s.truncate(30)
+  end
+
   # Options of a single select: a blank "None" entry (attr "null_name") comes first for an optional select, unless the
   # select has a default (a blank value runs the default: Basic.command_json_resolve_param_raw) or its list already
   # has a none entry (Gene enrichment listed "None, FDR, Bonferroni, None", and the first None ran FDR).

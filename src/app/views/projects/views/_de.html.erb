@@ -40,7 +40,7 @@
       end
       tag_key = tag_attrs.to_json
 
-      analyses[tag_key] ||= { label_attrs: tag_attrs, runs: [] }
+      analyses[tag_key] ||= { label_attrs: tag_attrs, runs: [], std_method: std_method }
       analyses[tag_key][:runs] << r
     end
 
@@ -48,7 +48,11 @@
     analyses.each do |key, data|
       attrs = data[:label_attrs]
       method_name = attrs['method'] || 'unknown'
-      param_parts = attrs.reject { |k, _| k == 'method' }.map { |k, v| "#{k}: #{v}" }
+      h_meth_attrs = (data[:std_method] && @step) ? (Basic.get_std_method_attrs(data[:std_method], @step)[:h_attrs] rescue {}) : {}
+      param_parts = attrs.reject { |k, _| k == 'method' }.filter_map do |k, v|
+        shown_v = run_param_display_value(v)
+        "#{run_param_label(k, h_meth_attrs)}: #{shown_v}" if shown_v
+      end
       analysis_options << {
         key: key,
         method_name: method_name,

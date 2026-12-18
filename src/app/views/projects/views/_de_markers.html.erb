@@ -129,9 +129,13 @@
   end
 
   markers_data = []
+  # v8 DE runs have their table at de/<run>/annot_<id>/output.txt (built by run_de_filter); older runs at de/<run>/output.txt
+  de_rows_by_run_id = Basic.de_table_rows_for_runs(runs).group_by { |r| r[:run].id }
   runs.each do |run|
     h_attrs = h_attrs_by_run_id[run.id] || {}
-    file = project_dir + 'de' + run.id.to_s + 'output.txt'
+    de_row = Array(de_rows_by_run_id[run.id]).find { |r| r[:annot] }
+    file = de_row ? Basic.de_annot_output_txt_path(project_dir, de_row[:annot]) : nil
+    file = project_dir + 'de' + run.id.to_s + 'output.txt' unless file && File.exist?(file)
     next unless File.exist?(file)
 
     up_genes = []

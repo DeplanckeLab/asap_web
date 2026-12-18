@@ -8462,6 +8462,7 @@ class ProjectsController < ApplicationController
           # DE has dedicated sub-views (de_filter, markers, dashboard) that must
           # bypass generic std_step rendering flags.
           if @step&.name == 'de' && %w[de_filter markers dashboard].include?(params[:view].to_s)
+            prepare_de_markers_output_txt! if params[:view].to_s == 'markers'
             render partial: 'projects/views/de', layout: false
             return
           end
@@ -14970,6 +14971,18 @@ class ProjectsController < ApplicationController
     return false if annot.nber_cats.to_i <= 1
 
     true
+  end
+
+  # The Markers tab reads each DE run's text table (de/<run>/annot_<id>/output.txt), which run_de_filter builds on
+  # demand: build the missing ones (and the cached stats) as the DE results tab does on its first load.
+  def prepare_de_markers_output_txt!
+    completed = Array(@runs).select { |r| r.status_id == 3 }
+    return if completed.empty?
+
+    h_filter = Basic.safe_parse_json(@project.de_filter_json, { 'fc_cutoff' => 2, 'fdr_cutoff' => 0.05 })
+    run_de_filter(Annot.light.where(run_id: completed.map(&:id)).to_a, h_filter, de_runs: completed)
+  rescue StandardError => e
+    Rails.logger.warn("[Markers] could not build the DE tables: #{e.class}: #{e.message}")
   end
 
   def run_de_filter(annots, h_de_filter, de_runs: nil)

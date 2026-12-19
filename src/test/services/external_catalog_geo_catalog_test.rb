@@ -240,6 +240,12 @@ class ExternalCatalogGeoCatalogTest < ActiveSupport::TestCase
     assert_nil @catalog.send(:entry_from_summary, summary, mode: 'sc')
   end
 
+  test 'eutils JSON with raw control characters in strings still parses' do
+    body = %({"result": {"uids": ["1"], "1": {"summary": "a\tb\nc"}}})
+    assert_raises(JSON::ParserError) { JSON.parse(body) }
+    assert_equal 'a b c', @catalog.send(:parse_eutils_json, body).dig('result', '1', 'summary')
+  end
+
   # GSE296540: neutral title, "single-cell" only in the description, matrices only inside RAW.tar.
   def gse296540_like_summary(overrides = {})
     {

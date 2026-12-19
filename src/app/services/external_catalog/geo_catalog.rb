@@ -162,9 +162,7 @@ module ExternalCatalog
       EUTILS_ATTEMPTS.times do |attempt|
         throttle_eutils!
         response = perform_eutils_get("#{EUTILS}/#{path}", query: query)
-        if response.success?
-          return JSON.parse(response.body)
-        end
+        return parse_eutils_json(response.body) if response.success?
 
         last_error = "HTTP #{response.code}"
         unless EUTILS_RETRYABLE_STATUS.include?(response.code.to_i)
@@ -183,6 +181,14 @@ module ExternalCatalog
       end
 
       raise "GEO #{label} failed after #{EUTILS_ATTEMPTS} attempts: #{last_error}"
+    end
+
+    # NCBI summaries sometimes carry raw control characters (e.g. a tab) inside JSON strings, which JSON.parse
+    # refuses; as spaces they are valid both inside and outside strings.
+    def parse_eutils_json(body)
+      JSON.parse(body)
+    rescue JSON::ParserError
+      JSON.parse(body.to_s.gsub(/[\x00-\x1f]/, ' '))
     end
 
     def perform_eutils_get(url, query:)

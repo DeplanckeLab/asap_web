@@ -1244,10 +1244,11 @@ def loom_tile_shape(node: h5py.Dataset) -> tuple[int, int]:
 
 
 def summarize_loom_matrix(f: h5py.File, path: str, content: bool, row_groups: dict[str, np.ndarray] | None = None,
-                          obs_names: Any = None) -> dict[str, Any]:
+                          obs_names: Any = None, features: bool = False) -> dict[str, Any]:
     """A Loom matrix in AnnData orientation (shape cells x genes). Loom stores dense matrices, so there is no
-    sparse encoding to check: without content only shape and dtype are read; with content (the raw matrix) the
-    counts rules, streamed in chunk-aligned tiles of genes x cells."""
+    sparse encoding to check: without content or features only shape and dtype are read; with content (the raw
+    matrix) the counts rules, streamed in chunk-aligned tiles of genes x cells. features: also list the genes
+    without a non-zero value (zero_feature_indices), as for an .h5ad (feature_is_filtered against X and raw.X)."""
     info: dict[str, Any] = {"encoding": "array", "orientation": "genes_x_cells", "loom_path": path}
     node = f[path] if path in f else None
     if node is None or not is_array(node) or node.ndim != 2:
@@ -1257,9 +1258,9 @@ def summarize_loom_matrix(f: h5py.File, path: str, content: bool, row_groups: di
         return info
     n_genes, n_cells = (int(s) for s in node.shape)
     info.update({"shape": [n_cells, n_genes], "dtype": str(node.dtype)})
-    if not content:
+    if not content and not features:
         return info
-    scan = MatrixScan(n_cells, n_genes, True)
+    scan = MatrixScan(n_cells, n_genes, content, features)
     tile_genes, tile_cells = loom_tile_shape(node)
     try:
         for cell0 in range(0, n_cells, tile_cells):
@@ -1272,12 +1273,18 @@ def summarize_loom_matrix(f: h5py.File, path: str, content: bool, row_groups: di
         return info
     info["n_stored"] = info["n_values"] = n_cells * n_genes
     info["n_zeros"] = n_cells * n_genes - scan.n_nonzero
+    zero_features = scan.zero_features()
+    if zero_features is not None:
+        info["zero_feature_indices"] = zero_features
+    if not content:
+        return info
     return add_counts_summary(info, scan, n_cells, row_groups, obs_names)
 
 
 def summarize_loom_matrices(f: h5py.File, obs_series: dict[str, ObsColumn], obs_index: ObsColumn | None = None) -> dict[str, Any]:
     """X, raw/X and layers of a Loom file, keyed as in an .h5ad extract; the raw matrix (raw.X, or X without
-    raw.X) with the counts rules."""
+    raw.X) with the counts rules. With raw.X, X and raw.X also list their all-zero genes (feature_is_filtered
+    rules): ASAP's H5AD export copies /row_attrs/feature_is_filtered to var unchanged."""
     mapping = read_loom_mapping(f)
     x_path, raw_path, layers = loom_matrix_roles(f, mapping)
     raw_role = "raw/X" if raw_path else "X"
@@ -1296,7 +1303,8 @@ def summarize_loom_matrices(f: h5py.File, obs_series: dict[str, ObsColumn], obs_
     for role, path in roles:
         content = role == raw_role
         summary = summarize_loom_matrix(f, path, content, in_tissue_groups(obs_series) if content else None,
-                                        obs_names if content else None)
+                                        obs_names if content else None,
+                                        features=raw_path is not None and role in ("X", "raw/X"))
         summary["raw_counts"] = content
         out[role] = summary
     return out
@@ -3415,6 +3423,7 @@ def run_loom_matrix_self_tests(tmp: Path, assert_true: Any, counts: np.ndarray, 
         layer = matrices["layers/X"]
         assert_true(not layer["raw_counts"] and layer["shape"] == [n_cells, n_genes] and "n_zeros" not in layer,
                     f"{name}: a layer that is not the raw matrix is not read")
+        assert_true("zero_feature_indices" not in x, f"{name}: without raw.X, the all-zero genes are not listed")
 
     mapped = write_loom("mapped.loom", (2, 3), {"x_path": "/layers/X", "raw_x_path": "/matrix", "obs_index_key": "CellID",
                                                 "layers": {"X": "/layers/X", "spliced": "/layers/spliced"}})
@@ -3425,6 +3434,22 @@ def run_loom_matrix_self_tests(tmp: Path, assert_true: Any, counts: np.ndarray, 
     assert_true(raw["loom_path"] == "/matrix" and raw["raw_counts"] and raw["n_duplicate_rows"] == 2
                 and raw["empty_row_examples"] == ["c1", "c5"] and raw["row_groups"]["in_tissue=1"]["n_rows"] == 4,
                 "raw.X from raw_x_path, with the counts rules, obs names and in_tissue groups")
+    # feature_is_filtered rules: with raw.X, X and raw.X list their all-zero genes (a layer does not).
+    zero_genes = np.flatnonzero(~counts.any(axis=0)).tolist()
+    assert_true(matrices["X"]["zero_feature_indices"] == zero_genes and raw["zero_feature_indices"] == zero_genes
+                and "zero_feature_indices" not in matrices["layers/spliced"],
+                f"all-zero genes of X and raw.X: {matrices['X'].get('zero_feature_indices')}, {raw.get('zero_feature_indices')}")
+    with h5py.File(mapped, "a") as h:
+        h["layers/X"][1, :] = 0
+    saved = MATRIX_BLOCK_VALUES
+    try:
+        MATRIX_BLOCK_VALUES = 1
+        matrices = parse_file(mapped)["matrices"]
+    finally:
+        MATRIX_BLOCK_VALUES = saved
+    assert_true(matrices["X"]["zero_feature_indices"] == sorted(set(zero_genes) | {1})
+                and matrices["raw/X"]["zero_feature_indices"] == zero_genes,
+                f"a gene zeroed in X only, read in tiles: {matrices['X'].get('zero_feature_indices')}")
     broken = write_loom("broken.loom", (2, 3), {"x_path": "matrix", "raw_x_path": "/layers/absent"})
     matrices = parse_file(broken)["matrices"]
     assert_true(matrices["X"]["loom_path"] == "/matrix" and not matrices["X"]["raw_counts"], "relative x_path")

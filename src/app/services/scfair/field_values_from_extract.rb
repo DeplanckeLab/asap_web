@@ -22,8 +22,11 @@ module Scfair
     # 0-based indices of the all-zero features of X and raw/X ({ 'X' => [...], 'raw/X' => [...] }), recorded when
     # raw.X exists (feature_is_filtered rules, VarCrossFieldValidator).
     ZERO_FEATURES_KEY = 'matrices#zero_features'
+    # AnnData roles of the matrices of the extract ('X', 'raw/X', 'layers/<name>'), readable or not: a Loom file has
+    # no AnnData raw summary (RAW_KEY), so whether it has a raw.X is read here (VarCrossFieldValidator).
+    MATRIX_ROLES_KEY = 'matrices#roles'
     INTERNAL_KEYS = [OBS_CATEGORY_COUNTS_KEY, RAW_KEY, SEGMENT_IDS_KEY, SEGMENTATION_KEY, OBS_COLUMNS_KEY,
-                     VAR_COLUMNS_KEY, ZERO_FEATURES_KEY].freeze
+                     VAR_COLUMNS_KEY, ZERO_FEATURES_KEY, MATRIX_ROLES_KEY].freeze
     # Validators get every value (row-level var checks pair the full series). Stored reports
     # only need display values: see .persistable.
     PERSISTED_VALUES_LIMIT = 200
@@ -170,13 +173,15 @@ module Scfair
     end
 
     # AnnData raw summary (H5AD only): { 'present', 'x_present', 'var' => { 'column_names',
-    # 'n_vars', 'index_matches_var' } }.
+    # 'n_vars', 'index_matches_var' } }; the matrix roles and the all-zero features of X and raw.X (H5AD and Loom).
     def merge_raw!(out)
       raw = @extract['raw']
       out[RAW_KEY] = raw if raw.is_a?(Hash)
 
       matrices = @extract['matrices']
       return unless matrices.is_a?(Hash)
+
+      out[MATRIX_ROLES_KEY] = matrices.keys.map(&:to_s)
 
       zeros = %w[X raw/X].each_with_object({}) do |path, found|
         indices = matrices.dig(path, 'zero_feature_indices')

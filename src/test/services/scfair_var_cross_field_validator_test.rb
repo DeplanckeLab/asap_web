@@ -563,6 +563,53 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
     assert_match(/\ANot verified: feature_is_filtered against X and raw.X/, stale[:message])
   end
 
+  test 'a Loom with raw.X checks feature_is_filtered against the matrices taking the X and raw.X roles' do
+    roles_key = Scfair::FieldValuesFromExtract::MATRIX_ROLES_KEY
+    run = lambda do |flags, zeros, roles: %w[X raw/X], ids: %w[G1 G2 G3 G4], gene_policy: nil|
+      values = { '/row_attrs/Accession#series' => ids, '/row_attrs/feature_is_filtered#series' => flags }
+      values[roles_key] = roles if roles
+      values[Scfair::FieldValuesFromExtract::ZERO_FEATURES_KEY] = zeros if zeros
+      result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'loom', lookup: Object.new,
+                                                  gene_policy: gene_policy).call
+      checks = result[:valid_checks].group_by { |entry| entry[:field] }
+      assert_equal 'skipped', checks['var.cross_field.raw_var'].first[:status]
+      checks['var.cross_field.feature_is_filtered']&.first
+    end
+
+    # G2 is filtered (zero in X, not in raw.X); G4 is zero in both matrices.
+    assert_equal 'passed', run.call(%w[False True False False], { 'X' => [1, 3], 'raw/X' => [3] })[:status]
+
+    bad = run.call(%w[False False False False], { 'X' => [1, 3], 'raw/X' => [3] })
+    assert_equal 'failed', bad[:status]
+    assert_includes bad[:message], '1 features are all zeros in X but not in raw.X and have feature_is_filtered False (e.g. G2)'
+
+    # The scFAIR H5AD export of a project with a gene policy leaves the genes not found in Ensembl out.
+    unknown = %w[G1 __unknown G3 G4]
+    assert_equal 'failed', run.call(%w[False False False False], { 'X' => [1, 3], 'raw/X' => [3] }, ids: unknown)[:status]
+    assert_equal 'passed', run.call(%w[False False False False], { 'X' => [1, 3], 'raw/X' => [3] }, ids: unknown,
+                                                                                                   gene_policy: 'keep_max')[:status]
+
+    stale = run.call(%w[False True False False], nil)
+    assert_equal 'warning', stale[:status]
+    assert_match(/\ANot verified: feature_is_filtered against X and raw.X/, stale[:message])
+
+    no_roles = run.call(%w[False True False False], nil, roles: nil)
+    assert_equal 'warning', no_roles[:status]
+    assert_match(/\ANot verified: feature_is_filtered against the Loom matrices/, no_roles[:message])
+  end
+
+  test 'a Loom without raw.X must have feature_is_filtered False for every feature' do
+    run = lambda do |flags|
+      values = { '/row_attrs/feature_is_filtered#series' => flags,
+                 Scfair::FieldValuesFromExtract::MATRIX_ROLES_KEY => %w[X layers/spliced] }
+      result = Scfair::VarCrossFieldValidator.new(field_values: values, format: 'loom', lookup: Object.new).call
+      result[:valid_checks].find { |entry| entry[:field] == 'var.cross_field.feature_is_filtered' }
+    end
+
+    assert_equal 'passed', run.call(%w[False False])[:status]
+    assert_match(/1 of 2 are True/, run.call(%w[True False])[:message])
+  end
+
   # Spike-in features: their checks need no gene tables nor NCBITaxon lineage.
   def spike_in_field_values(raw_columns)
     columns = %w[feature_biotype feature_length feature_name feature_reference feature_type feature_chromosome]

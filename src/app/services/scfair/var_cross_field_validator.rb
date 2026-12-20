@@ -62,7 +62,7 @@ module Scfair
 
     FILTERED_FIELD = 'feature_is_filtered'
 
-    # schema.md var and raw.var (H5AD; Loom has no AnnData raw):
+    # schema.md var and raw.var (H5AD; Loom has no AnnData raw, see validate_loom_filtered):
     # - raw.var index MUST be identical to var index
     # - feature_is_filtered MUST NOT be in raw.var; the other feature_* columns are required there (the ATAC
     #   columns for ATAC features)
@@ -71,6 +71,8 @@ module Scfair
     def validate_raw_var(errors, valid_checks)
       raw_check = "#{CHECK_PREFIX}.raw_var"
       filtered_check = "#{CHECK_PREFIX}.#{FILTERED_FIELD}"
+      return validate_loom_filtered(errors, valid_checks, raw_check, filtered_check) if @format == 'loom'
+
       raw = @field_values[FieldValuesFromExtract::RAW_KEY]
       unless @format == 'h5ad' && raw.is_a?(Hash)
         record_skip(valid_checks, raw_check, 'raw.var checks apply to H5AD files (AnnData raw)')
@@ -108,6 +110,26 @@ module Scfair
                                         var_checks: valid_checks).call
       errors.concat(values[:errors])
       valid_checks.concat(values[:valid_checks])
+    end
+
+    # A Loom file has no raw.var, but ASAP's H5AD export copies /row_attrs/feature_is_filtered to var unchanged, so
+    # the feature_is_filtered rules apply to the Loom matrices that take the X and raw.X roles (/attrs/anndata_mapping,
+    # or the Loom convention: /matrix is X and there is no raw.X).
+    def validate_loom_filtered(errors, valid_checks, raw_check, filtered_check)
+      record_skip(valid_checks, raw_check, 'raw.var checks apply to H5AD files (AnnData raw)')
+      roles = @field_values[FieldValuesFromExtract::MATRIX_ROLES_KEY]
+      unless roles.is_a?(Array)
+        record_warning(valid_checks, filtered_check,
+                       "Not verified: #{FILTERED_FIELD} against the Loom matrices (the extract lists no matrices); " \
+                       're-run the check to verify it')
+        return
+      end
+
+      if roles.include?('raw/X')
+        validate_filtered_against_matrices(errors, valid_checks, filtered_check)
+      else
+        validate_filtered_without_raw(errors, valid_checks, filtered_check)
+      end
     end
 
     # Required var and raw.var columns: the ATAC feature columns for ATAC features (an unpaired .h5ad, or
@@ -741,6 +763,9 @@ module Scfair
       flagged_nonzero = []
       unflagged_zero = []
       values.each_with_index do |value, row|
+        # A project loom: the scFAIR H5AD export leaves the genes not found in Ensembl out (GenePolicy).
+        next if @gene_policy && VarIndexValidator.unknown_id?(ids[row].to_s)
+
         if SpatialAssayHelper.truthy?(value)
           flagged_nonzero << row unless x_zero.include?(row)
         elsif x_zero.include?(row) && !raw_zero.include?(row)

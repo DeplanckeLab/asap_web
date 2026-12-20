@@ -265,4 +265,14 @@ class ScfairFieldValuesFromExtractTest < TestBaseWithoutFixtures
     assert_equal({ 'X' => [1, 3], 'raw/X' => [3] }, values[Scfair::FieldValuesFromExtract::ZERO_FEATURES_KEY])
     refute Scfair::FieldValuesFromExtract.persistable(values).key?(Scfair::FieldValuesFromExtract::ZERO_FEATURES_KEY)
   end
+
+  test 'the matrix roles are kept, readable or not, so a Loom tells whether it has a raw.X' do
+    extract = { 'matrices' => { 'X' => { 'loom_path' => '/layers/X' },
+                                'raw/X' => { 'loom_path' => '/layers/absent', 'readable' => false } } }
+    values = Scfair::FieldValuesFromExtract.call(extract, format: 'loom')
+
+    assert_equal %w[X raw/X], values[Scfair::FieldValuesFromExtract::MATRIX_ROLES_KEY]
+    refute Scfair::FieldValuesFromExtract.persistable(values).key?(Scfair::FieldValuesFromExtract::MATRIX_ROLES_KEY)
+    refute Scfair::FieldValuesFromExtract.call({}, format: 'loom').key?(Scfair::FieldValuesFromExtract::MATRIX_ROLES_KEY)
+  end
 end

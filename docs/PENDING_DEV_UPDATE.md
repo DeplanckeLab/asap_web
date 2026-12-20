@@ -122,8 +122,17 @@ docker compose exec website bin/rake reference_data:heatmap_v8_std_methods
 docker compose exec website bin/rake reference_data:markers_v8_std_methods
 docker compose exec website bin/rake reference_data:scaling_v8_std_methods
 docker compose exec website bin/rake reference_data:de_preview_v8_std_methods
+docker compose exec website bin/rake reference_data:export_h5ad_v8_std_methods
 docker compose exec website bin/rake asap:large_dataset_ok_v8_flags
 ```
+
+`reference_data:export_h5ad_v8_std_methods` gives `loom_to_h5ad` (std_method 385, step 131
+`export_h5ad`) the `--dburl` and `--scfair_genes` options of the scFAIR-compliant H5AD export
+(asap_web 34b4c81c, asap_run ce62739). Without them the "Save and export scFAIR H5AD" button of
+the compliance page stores the gene choice but refuses to start the export. It was missing on
+dev until 20 December 2026, so `sync_from_dev` kept copying the old row to production; it was
+run on dev and on production that day (`updated: loom_to_h5ad`). Run again, it expects
+`unchanged: loom_to_h5ad`.
 
 `reference_data:normalization_v8_std_methods` is run by hand only (no script, deploy step
 or other task calls it). Run it in this release: dev's SCTransform row (`seurat_sct`,

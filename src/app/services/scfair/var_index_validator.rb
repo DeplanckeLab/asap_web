@@ -23,6 +23,20 @@ module Scfair
       id.to_s.strip[MADE_UNIQUE_ENSEMBL, 1]
     end
 
+    # What the scFAIR H5AD export would reduce (Scfair::GenePolicy): Ensembl IDs repeated on several rows and genes
+    # not found in Ensembl. Stored in the project report (gene_index), where the compliance page reads whether the
+    # owner has a choice to make.
+    def self.gene_index_summary(ids)
+      counts = Array(ids).map { |id| id.to_s.strip }.reject(&:empty?).tally
+      repeated = counts.reject { |id, count| count < 2 || unknown_id?(id) }
+      {
+        n_genes: counts.values.sum,
+        n_repeated_ids: repeated.size,
+        n_repeated_rows: repeated.values.sum,
+        n_unknown: counts.sum { |id, count| unknown_id?(id) ? count : 0 }
+      }
+    end
+
     # gene_policy (Scfair::GenePolicy) applies to a project loom only: the scFAIR H5AD export then writes one row per
     # Ensembl ID, so repeated and unknown IDs in the loom pass with a note saying what the export does with them.
     def initialize(field_values:, format:, gene_policy: nil)
@@ -52,7 +66,7 @@ module Scfair
       validate_uniqueness(errors, valid_checks, ids)
       validate_format(errors, valid_checks, ids)
 
-      { errors: errors, valid_checks: valid_checks }
+      { errors: errors, valid_checks: valid_checks, gene_index: self.class.gene_index_summary(ids) }
     end
 
     private

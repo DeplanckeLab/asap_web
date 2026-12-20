@@ -15,6 +15,8 @@ module CompliancePipeline
     :provenance,
     # The anndata version the file's on-disk layout shows (">=0.8", "0.7", "<0.7"), nil when not shown.
     :anndata_version,
+    # { n_genes:, n_repeated_ids:, n_repeated_rows:, n_unknown: } (Scfair::VarIndexValidator.gene_index_summary).
+    :gene_index,
     keyword_init: true
   )
 
@@ -160,7 +162,8 @@ module CompliancePipeline
       schema_id: hash[:schema_id] || DEFAULT_SCHEMA_ID,
       facet_metadata: facet_metadata,
       provenance: hash.slice(:rules_file, :validator_commit),
-      anndata_version: hash[:anndata_version]
+      anndata_version: hash[:anndata_version],
+      gene_index: hash[:gene_index]
     )
   end
 

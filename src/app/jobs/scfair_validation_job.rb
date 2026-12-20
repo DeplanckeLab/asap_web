@@ -206,6 +206,8 @@ class ScfairValidationJob < ApplicationJob
         data[:format] = result.format
       end
       data[:anndata_version] = result.anndata_version if result.respond_to?(:anndata_version)
+      # Whether the scFAIR H5AD export has genes to reduce (the compliance page's gene choice).
+      data[:gene_index] = result.gene_index if result.respond_to?(:gene_index) && result.gene_index.present?
       # rules_file, validator_commit: the rules and code that produced the report.
       data.merge!(result.provenance) if result.respond_to?(:provenance) && result.provenance.is_a?(Hash)
       data.compact

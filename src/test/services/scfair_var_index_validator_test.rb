@@ -138,4 +138,22 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     assert_equal 'failed', format_check[:status]
     assert_match(/ENSG00000186092-1: repeat of ENSG00000186092 renamed by the H5AD export/, format_check[:message])
   end
+
+  # The compliance page offers the gene choice only when the export has something to reduce.
+  test 'the result summarises repeated and unknown gene IDs for the report' do
+    loom_path = Scfair::Rules.var_index_file_path('loom')
+    result = validate({ "#{loom_path}#series" => LOOM_IDS }, format: 'loom')
+    assert_equal({ n_genes: 7, n_repeated_ids: 1, n_repeated_rows: 3, n_unknown: 3 }, result[:gene_index])
+
+    unique = validate({ "#{loom_path}#series" => %w[ENSMUSG00000102439 ENSMUSG00000025900] }, format: 'loom')
+    assert_equal({ n_genes: 2, n_repeated_ids: 0, n_repeated_rows: 0, n_unknown: 0 }, unique[:gene_index])
+    assert_nil validate({}, format: 'loom')[:gene_index], 'no summary without a var index'
+  end
+
+  test 'the gene choice is needed only with repeated or unknown gene IDs' do
+    refute Scfair::GenePolicy.choice_needed?('n_genes' => 2, 'n_repeated_ids' => 0, 'n_unknown' => 0)
+    assert Scfair::GenePolicy.choice_needed?(n_genes: 7, n_repeated_ids: 1, n_unknown: 0)
+    assert Scfair::GenePolicy.choice_needed?('n_repeated_ids' => 0, 'n_unknown' => 1)
+    assert Scfair::GenePolicy.choice_needed?(nil), 'a report from before gene_index keeps offering the choice'
+  end
 end

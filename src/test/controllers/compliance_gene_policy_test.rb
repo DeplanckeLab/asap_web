@@ -114,4 +114,55 @@ class ComplianceGenePolicyTest < ActionDispatch::IntegrationTest
     FileUtils.rm_rf(project_dir) if project_dir
   end
 
+  test 'export=1 without a choice only exports: no choice stored, no validation' do
+    calls = []
+    sign_in @owner
+    ScfairValidationJob.stub(:perform_later, ->(*) { flunk 'an export alone must not re-validate' }) do
+      Basic.stub(:find_or_start_h5ad_export, lambda { |_logger, project, loom_rel, _user_id, scfair: false|
+        calls << [project.id, loom_rel, scfair]
+        { run: Struct.new(:id).new(1), h5ad_status: 'pending', error: nil }
+      }) do
+        post_policy(export: '1')
+      end
+    end
+
+    assert_equal [[@project.id, 'parsing/output.loom', true]], calls
+    assert_nil @project.reload.scfair_gene_policy
+    assert_match(/scFAIR H5AD export started for 1 file/, flash[:scfair_notice])
+  end
+
+  def render_compliance_page(report)
+    project_dir = Pathname.new(ENV.fetch('USER_DATA_DIR')).join(@owner.id.to_s, @project.key)
+    FileUtils.mkdir_p(project_dir.join('parsing'))
+    File.write(project_dir.join('cxg_validation_result.json'),
+               { valid: false, errors: [], warnings: [], validated_at: Time.current.iso8601 }.merge(report).to_json)
+    sign_in @owner
+    Basic.stub(:latest_h5ad_export_run, ->(*_args, **_kw) {}) do
+      get project_path(@project.key, view: 'compliance')
+    end
+    assert_response :success
+    response.body
+  ensure
+    FileUtils.rm_rf(project_dir) if project_dir
+  end
+
+  test 'the box offers no gene choice when every gene has its own Ensembl ID' do
+    body = render_compliance_page(gene_index: { n_genes: 35_477, n_repeated_ids: 0, n_repeated_rows: 0, n_unknown: 0 })
+
+    assert_includes body, 'scFAIR-compliant H5AD'
+    assert_includes body, 'Every gene of this dataset has its own Ensembl ID'
+    assert_includes body, 'Export scFAIR H5AD'
+    refute_includes body, 'Genes sharing an Ensembl ID'
+    refute_includes body, 'not chosen yet'
+    refute_includes body, 'name="scfair_gene_policy"'
+  end
+
+  test 'the box offers the gene choice and says what the dataset has to reduce' do
+    body = render_compliance_page(gene_index: { n_genes: 100, n_repeated_ids: 2, n_repeated_rows: 5, n_unknown: 3 })
+
+    assert_includes body, 'Genes sharing an Ensembl ID'
+    assert_includes body, 'not chosen yet'
+    assert_includes body, 'In this dataset, 2 Ensembl IDs are shared by 5 rows and 3 genes were not found in Ensembl.'
+    assert_match(/name="scfair_gene_policy" value="keep_max"[^>]*checked/, body)
+  end
 end

@@ -588,11 +588,15 @@ class ComplianceController < ApplicationController
   # POST /compliance/projects/:id/gene_policy
   # Stores how the scFAIR H5AD export handles genes sharing an Ensembl ID (Scfair::GenePolicy). With export=1, also
   # starts the scFAIR export of every matrix loom. A changed choice re-validates the loom, whose gene ID checks
-  # depend on it.
+  # depend on it. export=1 without a choice only exports (the box offers no choice when every gene has its own
+  # Ensembl ID).
   def set_gene_policy
     compliance_url = project_path(@project, view: 'compliance')
     policy = params[:scfair_gene_policy].to_s
-    unless Scfair::GenePolicy.valid?(policy)
+    # "Export scFAIR H5AD" of a dataset whose genes each have their own Ensembl ID: no choice to store (the export
+    # uses the default, which changes nothing there).
+    export_only = policy.blank? && params[:export].present?
+    unless export_only || Scfair::GenePolicy.valid?(policy)
       redirect_to compliance_url, flash: { scfair_alert: 'Choose how to handle genes sharing an Ensembl ID.' }
       return
     end
@@ -601,7 +605,7 @@ class ComplianceController < ApplicationController
       return
     end
 
-    changed = @project.scfair_gene_policy != policy
+    changed = !export_only && @project.scfair_gene_policy != policy
     if changed
       @project.update!(scfair_gene_policy: policy, being_validated: true)
       ScfairValidationJob.perform_later(@project.id)

@@ -1,5 +1,7 @@
 <%# scFAIR-compliant H5AD: how genes sharing an Ensembl ID are handled (projects.scfair_gene_policy) and the
-    *.scfair.h5ad export of each matrix loom, with its validation (ScfairH5adValidationJob). Locals: project. %>
+    *.scfair.h5ad export of each matrix loom, with its validation (ScfairH5adValidationJob).
+    Locals: project, validation_result (the report shown: its gene_index says whether there is a choice to make;
+    the choice is only offered when some Ensembl ID is on several rows or some gene was not found in Ensembl). %>
 <%
   exports = begin
     Basic.scfair_h5ad_exports(project)
@@ -16,15 +18,35 @@
     'stale' => 'Out of date: export again', 'failed' => 'Export failed'
   }
   listed = exports.select { |e| e[:run] || e[:status] != 'missing' }
+  report = local_assigns[:validation_result] || {}
+  gene_index = report[:gene_index] || report['gene_index']
+  gene_index = gene_index.to_h.transform_keys(&:to_s) if gene_index.is_a?(Hash)
+  choice_needed = Scfair::GenePolicy.choice_needed?(gene_index)
+  if choice_needed && gene_index.is_a?(Hash)
+    n_ids = gene_index['n_repeated_ids'].to_i
+    n_unknown = gene_index['n_unknown'].to_i
+    found = []
+    found << "#{n_ids} Ensembl #{n_ids == 1 ? 'ID is' : 'IDs are'} shared by #{gene_index['n_repeated_rows'].to_i} rows" if n_ids.positive?
+    found << "#{n_unknown} #{n_unknown == 1 ? 'gene was' : 'genes were'} not found in Ensembl" if n_unknown.positive?
+    dataset_genes_text = "In this dataset, #{found.join(' and ')}."
+  end
 %>
 <div id="scfair-h5ad" class="bg-white rounded-lg shadow-sm border border-gray-200 p-6 mb-6">
   <h2 class="text-lg font-semibold text-gray-900">scFAIR-compliant H5AD</h2>
-  <p class="text-sm text-gray-600 mt-1 max-w-4xl">
-    scFAIR needs one row per Ensembl gene ID. ASAP keeps every row of your file, so several rows can share an ID
-    (for example R copies such as Flg and Flg.1, or a gene and its alias) and genes not found in Ensembl have none.
-    This export leaves out the genes not found in Ensembl and keeps one row per ID. The H5AD of the download window
-    keeps every row.
-  </p>
+  <% if choice_needed %>
+    <p class="text-sm text-gray-600 mt-1 max-w-4xl">
+      scFAIR needs one row per Ensembl gene ID. ASAP keeps every row of your file, so several rows can share an ID
+      (for example R copies such as Flg and Flg.1, or a gene and its alias) and genes not found in Ensembl have none.
+      This export leaves out the genes not found in Ensembl and keeps one row per ID. The H5AD of the download window
+      keeps every row.
+      <% if dataset_genes_text %><span class="font-medium text-gray-800"><%= dataset_genes_text %></span><% end %>
+    </p>
+  <% else %>
+    <p class="text-sm text-gray-600 mt-1 max-w-4xl">
+      Every gene of this dataset has its own Ensembl ID, so there is no gene handling to choose: this export holds the
+      same genes as the H5AD of the download window, and is validated against the scFAIR schema.
+    </p>
+  <% end %>
 
   <% if flash[:scfair_notice].present? %>
     <p class="mt-3 text-sm text-blue-800 bg-blue-50 border border-blue-200 rounded px-3 py-2"><%= flash[:scfair_notice] %></p>
@@ -33,7 +55,12 @@
     <p class="mt-3 text-sm text-orange-800 bg-orange-50 border border-orange-200 rounded px-3 py-2 whitespace-pre-line"><%= flash[:scfair_alert] %></p>
   <% end %>
 
-  <% if can_edit %>
+  <% if can_edit && !choice_needed %>
+    <%= form_with url: compliance_project_gene_policy_path(project), method: :post, local: true,
+                  html: { class: 'mt-4', data: { turbo: false } } do %>
+      <button type="submit" name="export" value="1" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Export scFAIR H5AD</button>
+    <% end %>
+  <% elsif can_edit %>
     <%= form_with url: compliance_project_gene_policy_path(project), method: :post, local: true,
                   html: { class: 'mt-4', data: { turbo: false } } do %>
       <fieldset>
@@ -58,7 +85,7 @@
         <button type="submit" name="export" value="1" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Save and export scFAIR H5AD</button>
       </div>
     <% end %>
-  <% else %>
+  <% elsif choice_needed %>
     <p class="mt-3 text-sm text-gray-700">
       Genes sharing an Ensembl ID: <%= chosen ? Scfair::GenePolicy.label(chosen).downcase : 'not chosen' %>.
     </p>
@@ -89,7 +116,7 @@
               </td>
               <td class="py-2 pr-4 text-gray-700">
                 <%= status_labels[e[:status]] || e[:status] %>
-                <% if e[:gene_policy].present? && %w[ready pending running].include?(e[:status]) %>
+                <% if choice_needed && e[:gene_policy].present? && %w[ready pending running].include?(e[:status]) %>
                   <span class="block text-xs text-gray-500"><%= Scfair::GenePolicy.label(e[:gene_policy]) %></span>
                 <% end %>
                 <% if e[:error].present? %>

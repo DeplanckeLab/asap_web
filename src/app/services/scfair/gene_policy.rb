@@ -43,5 +43,15 @@ module Scfair
     def effect(policy)
       POLICIES.dig(policy.to_s, :effect)
     end
+
+    # Whether the owner has a choice to make, from the report's gene_index (VarIndexValidator.gene_index_summary):
+    # some Ensembl ID is on several rows, or some gene was not found in Ensembl. Without a gene_index (a report from
+    # before it was recorded) the choice is offered, as before.
+    def choice_needed?(gene_index)
+      return true unless gene_index.is_a?(Hash)
+
+      index = gene_index.transform_keys(&:to_s)
+      index['n_repeated_ids'].to_i.positive? || index['n_unknown'].to_i.positive?
+    end
   end
 end

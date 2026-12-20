@@ -185,6 +185,8 @@ module Scfair
         source_url: schema[:source_url],
         # anndata version the file's on-disk layout shows (">=0.8", "0.7", "<0.7"); nil for Loom or when not shown.
         anndata_version: (extract['container'] || {})['anndata_version'],
+        # Repeated and unknown gene IDs (VarIndexValidator.gene_index_summary); nil without a var index.
+        gene_index: var_index_check[:gene_index],
         # rules_file and validator_commit (asap_web git commit, nil when unknown).
         **ValidatorProvenance.call(Rules.current_bundle.rules_path),
         validated_at: Time.current.iso8601,

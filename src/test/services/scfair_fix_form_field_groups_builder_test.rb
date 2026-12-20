@@ -178,6 +178,8 @@ class ScfairFixFormFieldGroupsBuilderTest < TestBaseWithoutFixtures
     assert_equal %w[gene spike-in].sort, biotype[:term_valid_values].sort
     assert_equal %w[false true], filtered[:term_valid_values]
     assert_equal 'false', filtered[:default_fix_value]
+    assert_equal 'from_matrices', filtered[:compute_action], 'feature_is_filtered can be computed from X and raw.X'
+    assert_nil biotype[:compute_action]
   end
 
   # schema_atac.md "var for ATAC features": an unpaired scATAC-seq dataset uses peak or tile.

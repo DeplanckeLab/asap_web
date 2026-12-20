@@ -44,6 +44,8 @@
   # Check if this field group has a schema constraint forcing its value
   constraint = schema_constraints[group_id]
   is_constrained = constraint.present?
+  # Values ASAP computes from the data (rules.yaml compute_action; ComplianceComputedFixJob)
+  has_compute = group[:compute_action] == 'from_matrices'
   is_auto_filled = is_auto_organism || is_auto_title || is_auto_schema_version ||
                    is_auto_schema_reference || is_auto_ensembl
 %>
@@ -355,6 +357,7 @@
       pf_action = if is_constrained && group_has_no_errors then 'skip'
                   elsif is_constrained then 'set_value'
                   elsif group_has_no_errors then 'skip'
+                  elsif has_compute then 'compute_from_matrices'
                   elsif pf_single_term then 'set_value'
                   elsif pf_has_source then 'map_from'
                   elsif pf_has_terms then 'set_value'
@@ -442,6 +445,37 @@
                    class="text-blue-600 focus:ring-blue-500">
             <span class="text-gray-700">Set fixed value</span>
           </label>
+
+          <% if has_compute %>
+            <label class="inline-flex items-center gap-1.5 text-sm">
+              <input type="radio"
+                     name="group_action_<%= group_id %>"
+                     value="compute_from_matrices"
+                     <%= 'checked' if pf_action == 'compute_from_matrices' %>
+                     data-action="change->compliance-fix#toggleGroupAction"
+                     data-group-id="<%= group_id %>"
+                     class="text-blue-600 focus:ring-blue-500">
+              <span class="text-gray-700">Compute from X and raw.X</span>
+            </label>
+          <% end %>
+        </div>
+      <% end %>
+
+      <%# ── Compute from the matrices (ComplianceComputedFixJob) ── %>
+      <% if has_compute && !is_constrained %>
+        <div id="compute_<%= group_id %>" class="<%= pf_action == 'compute_from_matrices' ? '' : 'hidden' %> pl-6">
+          <div class="bg-gray-50 border border-gray-200 rounded-md p-3 text-xs text-gray-600 space-y-1">
+            <p>
+              ASAP sets each gene from the matrices: <strong>True</strong> when the gene has only zeros in X but not in raw.X;
+              <strong>False</strong> when it has a non-zero value in X. A gene with only zeros in both matrices keeps its
+              current value. Without a raw.X, every gene is set to False.
+            </p>
+            <p>
+              Each LOOM file of the project (cell- and gene-filtered variants included) is computed from its own matrices.
+              This runs in the background: reading the matrices can take several minutes for a large dataset, then the
+              validation runs.
+            </p>
+          </div>
         </div>
       <% end %>
 
@@ -961,6 +995,7 @@
         term_initial_action = case pf_action
                               when 'map_from' then 'map_from'
                               when 'set_value' then 'set_value'
+                              when 'compute_from_matrices' then 'compute_from_matrices'
                               else 'skip'
                               end
       %>

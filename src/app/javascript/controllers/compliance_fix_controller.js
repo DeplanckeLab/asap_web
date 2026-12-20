@@ -2,7 +2,7 @@ import { Controller } from "@hotwired/stimulus"
 import consumer from "channels/consumer"
 
 // Handles the compliance fix form:
-// - Toggling field group actions (skip / map_from / set_value)
+// - Toggling field group actions (skip / map_from / set_value / compute_from_matrices)
 // - Updating hidden action inputs so the backend knows which action to apply
 // - Previewing metadata values when selecting a source annotation
 // - Ontology term autocomplete with paired field auto-fill
@@ -781,7 +781,10 @@ export default class extends Controller {
         break
       }
       case 'failed':
-        this.updateOverlay(`Validation failed: ${data.message || 'Unknown error'}. Redirecting...`)
+        // stage computed_fix: the background computation of a fix failed (its message says so), not the validation
+        this.updateOverlay(data.stage === 'computed_fix'
+          ? `${data.message || 'The computation failed'}. Redirecting...`
+          : `Validation failed: ${data.message || 'Unknown error'}. Redirecting...`)
         setTimeout(() => {
           const resultUrl = this.hasResultUrlValue ? this.resultUrlValue : null
           if (resultUrl) {
@@ -853,9 +856,11 @@ export default class extends Controller {
 
     const mapPanel = document.getElementById(`map_from_${groupId}`)
     const valuePanel = document.getElementById(`set_value_${groupId}`)
+    const computePanel = document.getElementById(`compute_${groupId}`)
 
     if (mapPanel) mapPanel.classList.toggle('hidden', action !== 'map_from')
     if (valuePanel) valuePanel.classList.toggle('hidden', action !== 'set_value')
+    if (computePanel) computePanel.classList.toggle('hidden', action !== 'compute_from_matrices')
 
     // Clean up resolve inputs and state when switching away from map_from
     if (action !== 'map_from' && mapPanel) {
@@ -881,6 +886,9 @@ export default class extends Controller {
         input.value = 'map_from'
       } else if (action === 'set_value') {
         input.value = 'set_value'
+      } else if (action === 'compute_from_matrices') {
+        // Values computed by ASAP from the data, in the background (ComplianceComputedFixJob)
+        input.value = 'compute_from_matrices'
       }
     })
 
@@ -1980,6 +1988,12 @@ export default class extends Controller {
       const termOk = !termHasError || termFilled
       const labelOk = !labelHasError || labelFilled
       badge.classList.toggle('hidden', !(termOk && labelOk))
+      return
+    }
+
+    if (action === 'compute_from_matrices') {
+      // ASAP computes every value from the data
+      badge.classList.remove('hidden')
       return
     }
 

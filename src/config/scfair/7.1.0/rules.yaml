@@ -1546,11 +1546,16 @@ fix_form:
       layer: var
       term_field: feature_is_filtered
       label: Feature Is Filtered
-      description: Per-gene filter flag (true/false). When missing, default to false for all genes unless a legacy row column already records filtering.
+      description: Per-gene filter flag (true/false). A gene with only zeros in X but not in raw.X MUST be True, and a
+        gene flagged True MUST have only zeros in X; "Compute from X and raw.X" sets each gene from the matrices.
       display_order: 20
       field_kind: boolean
       allowed_values: ['false', 'true']
       default_fix_value: 'false'
+      # ComplianceComputedFixJob, in the background: True when the gene has only zeros in X and either is not all
+      # zeros in raw.X or was already True; False otherwise, and False for every gene without a raw.X. Each loom
+      # (main and variants) is computed from its own matrices.
+      compute_action: from_matrices
     - id: feature_biotype
       layer: var
       term_field: feature_biotype

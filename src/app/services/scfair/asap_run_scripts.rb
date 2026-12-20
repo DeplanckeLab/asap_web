@@ -99,6 +99,26 @@ module Scfair
       end
     end
 
+    # Host folder shared with the asap_run container (scripts, outputs): SCFAIR_EXTRACT_REPO_ROOT, else DATA_DIR
+    # (prod /data/asap, test /data/asap2_test), else the parent of USER_DATA_DIR. Nil when none is set.
+    def shared_root
+      ENV['SCFAIR_EXTRACT_REPO_ROOT'].presence ||
+        ENV['DATA_DIR'].to_s.chomp('/').presence ||
+        ENV['USER_DATA_DIR'].to_s.sub(%r{/users/?\z}, '').presence
+    end
+
+    # The path of a host file as the asap_run container sees it (a path under WORKSPACE_ROOT is mounted under the
+    # shared root; other paths are the same in both).
+    def container_path(path, root = shared_root)
+      abs = File.expand_path(path.to_s)
+      return abs if root.blank? || abs.start_with?(root)
+
+      workspace = ENV['WORKSPACE_ROOT'].to_s.chomp('/')
+      return abs.sub(workspace, root) if workspace.present? && abs.start_with?("#{workspace}/")
+
+      abs
+    end
+
     # The reason a script refused its input (REFUSED_MARKER line), or nil.
     def refusal(stderr)
       marked_line(stderr, REFUSED_MARKER)

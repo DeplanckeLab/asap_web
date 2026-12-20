@@ -8,7 +8,8 @@ class ComplianceMapping < ApplicationRecord
 
   validates :field_group_id, presence: true
   validates :target_path, presence: true
-  validates :action_type, presence: true, inclusion: { in: %w[map_from resolve_paired set_value] }
+  # compute_from_matrices: values computed by ASAP from the data (ComplianceComputedFixJob)
+  validates :action_type, presence: true, inclusion: { in: %w[map_from resolve_paired set_value compute_from_matrices] }
 
   # Parse the resolve map from JSON
   def resolve_map

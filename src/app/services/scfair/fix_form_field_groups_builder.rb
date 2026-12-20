@@ -62,6 +62,7 @@ module Scfair
 
       default_fix_value = entry[:default_fix_value].to_s.presence
       group[:default_fix_value] = default_fix_value if default_fix_value.present?
+      group[:compute_action] = entry[:compute_action] if entry[:compute_action].present?
 
       enrich_constraints!(group, term_field)
       group

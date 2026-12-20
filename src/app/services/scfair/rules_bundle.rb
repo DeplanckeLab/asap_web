@@ -98,6 +98,9 @@ module Scfair
         paths << 'ontology.organism_specific.development_stage'
       when 'assay_ontology_term_id', 'assay'
         paths << 'ontology.semantics.assay_ontology_term_id.lineage'
+      when 'feature_is_filtered'
+        # VarCrossFieldValidator: the flags against the all-zero features of X and raw.X
+        paths << 'var.cross_field.feature_is_filtered'
       end
 
       # Ontology semantic / label-pair validators emit field ids like
@@ -2053,11 +2056,25 @@ module Scfair
         auto_fill: cfg[:auto_fill].to_s.presence,
         term_format_hint: cfg[:term_format_hint].to_s.presence,
         allowed_values: Array(cfg[:allowed_values]).map(&:to_s).presence,
-        default_fix_value: cfg[:default_fix_value].to_s.presence
+        default_fix_value: cfg[:default_fix_value].to_s.presence,
+        compute_action: fix_form_compute_action(cfg[:compute_action])
       }.compact.freeze
     end
 
-    private :normalize_cross_field_rule, :normalize_cross_field_mapping, :normalize_fix_form_field_group
+    # Values computed by ASAP instead of mapped or set (fix_form.field_groups[].compute_action).
+    # from_matrices: feature_is_filtered from the all-zero genes of X and raw.X (ComplianceComputedFixJob).
+    FIX_FORM_COMPUTE_ACTIONS = %w[from_matrices].freeze
+
+    def fix_form_compute_action(value)
+      action = value.to_s.presence
+      return nil unless action
+      return action if FIX_FORM_COMPUTE_ACTIONS.include?(action)
+
+      raise ArgumentError, "fix_form.field_groups compute_action must be one of #{FIX_FORM_COMPUTE_ACTIONS.join(', ')} (got #{action.inspect})"
+    end
+
+    private :normalize_cross_field_rule, :normalize_cross_field_mapping, :normalize_fix_form_field_group,
+            :fix_form_compute_action
 
     def symbolize_spatial_section(section)
       section ||= {}

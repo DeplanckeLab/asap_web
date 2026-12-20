@@ -69,4 +69,19 @@ class ScfairRulesMultiValueFieldsTest < TestBaseWithoutFixtures
     assert_includes paths, 'uns/ensembl_release'
     assert_includes paths, 'uns.ensembl.release'
   end
+
+  test 'the feature_is_filtered group gets the error of the check against X and raw.X' do
+    assert_includes Scfair::Rules.compliance_field_message_paths('/row_attrs/feature_is_filtered'),
+                    'var.cross_field.feature_is_filtered'
+    refute_includes Scfair::Rules.compliance_field_message_paths('/row_attrs/feature_name'),
+                    'var.cross_field.feature_is_filtered'
+  end
+
+  test 'a fix form compute_action outside the known ones is refused' do
+    bundle = Scfair::Rules.current_bundle
+    assert_nil bundle.send(:fix_form_compute_action, nil)
+    assert_equal 'from_matrices', bundle.send(:fix_form_compute_action, 'from_matrices')
+    error = assert_raises(ArgumentError) { bundle.send(:fix_form_compute_action, 'from_thin_air') }
+    assert_match(/compute_action must be one of from_matrices/, error.message)
+  end
 end

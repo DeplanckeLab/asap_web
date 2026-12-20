@@ -4345,6 +4345,9 @@ module Basic
     # "stale" means a successful analysis for this loom finished after the H5AD file
     # was last written — not merely that the loom file mtime changed (attrs refreshes
     # for anndata_mapping / analysis_pipeline bump mtime without new analyses).
+    # It is also "stale" when the export ran on another asap_run image than the one pinned now (h5ad_export_image_outdated?:
+    # the export code changed), or when metadata was written to the loom after it (loom_annots_newer_than_h5ad?: e.g. a
+    # compliance fix, which is no analysis run).
     # scfair: status of the scFAIR H5AD, which is also "stale" when the project's gene choice changed since it was written.
     def h5ad_export_status(project, loom_rel, run: nil, scfair: false)
       loom_rel = normalize_project_loom_rel(loom_rel)
@@ -4372,6 +4375,8 @@ module Basic
         if loom_analysis_newer_than_h5ad?(project, loom_rel, h5ad_abs)
           return 'stale'
         end
+        return 'stale' if h5ad_export_image_outdated?(run)
+        return 'stale' if loom_annots_newer_than_h5ad?(project, loom_rel, h5ad_abs)
         return 'ready'
       end
 
@@ -4409,6 +4414,34 @@ module Basic
     end
 
     # True when a successful non-export analysis linked to this loom finished after the H5AD mtime.
+    # True when the export run used an asap_run image tag other than the one the instance is pinned to now
+    # (docker_images.runtime_tag): its H5AD was written by older export code (e.g. v8.11 wrote raw.var without the
+    # feature columns). False when either is unknown (runs from before builds were recorded, no pin).
+    def h5ad_export_image_outdated?(run)
+      run_tag = run.try(:docker_build)&.tag.to_s
+      return false if run_tag.blank?
+
+      pinned = pinned_asap_run_tag
+      pinned.present? && run_tag != pinned
+    end
+
+    # The asap_run patch tag this instance runs now (docker_images.runtime_tag of the latest asap_run image), or "".
+    def pinned_asap_run_tag
+      get_latest_asap_docker&.runtime_tag.to_s
+    end
+
+    # Annots ASAP rewrites on its own (validation and downloads refresh analysis_pipeline): not a change of the data.
+    H5AD_STALENESS_IGNORED_ANNOTS = ['/attrs/analysis_pipeline'].freeze
+
+    # True when metadata was added to the loom after the H5AD was written: a new Annot (a compliance fix archives the
+    # previous one and creates a new one, with no analysis run behind it).
+    def loom_annots_newer_than_h5ad?(project, loom_rel, h5ad_abs)
+      newest = Annot.where(project_id: project.id, filepath: normalize_project_loom_rel(loom_rel))
+                    .where.not(name: H5AD_STALENESS_IGNORED_ANNOTS)
+                    .maximum(:created_at)
+      newest.present? && newest > File.mtime(h5ad_abs)
+    end
+
     def loom_analysis_newer_than_h5ad?(project, loom_rel, h5ad_abs)
       activity_at = latest_loom_analysis_activity_at(project, loom_rel)
       return false if activity_at.nil?

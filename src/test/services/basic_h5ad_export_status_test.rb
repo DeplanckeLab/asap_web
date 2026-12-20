@@ -117,6 +117,48 @@ class BasicH5adExportStatusTest < ActiveSupport::TestCase
     end
   end
 
+  # An H5AD written by another asap_run image than the one pinned now was made by older export code.
+  test 'h5ad_export_status stale when the export ran on another image than the pinned one' do
+    File.write(@h5ad_abs, 'h5ad-bytes')
+    FileUtils.touch(@h5ad_abs, mtime: Time.now + 2)
+    build = Struct.new(:tag)
+    run_on = ->(tag) { Struct.new(:status_id, :attrs_json, :docker_build).new(3, '{}', tag && build.new(tag)) }
+    with_h5ad_matrix_x do
+      Basic.stub(:pinned_asap_run_tag, 'v8.12') do
+        assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: run_on.call('v8.12'))
+        assert_equal 'stale', Basic.h5ad_export_status(@project, @loom_rel, run: run_on.call('v8.11'))
+        assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: run_on.call(nil)),
+                     'a run without a recorded build is not judged'
+      end
+      Basic.stub(:pinned_asap_run_tag, '') do
+        assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: run_on.call('v8.11')),
+                     'no pin: not judged'
+      end
+    end
+  end
+
+  # A compliance fix writes metadata without an analysis run: its new Annot makes the H5AD out of date.
+  test 'h5ad_export_status stale when an Annot of the loom was created after the H5AD' do
+    File.write(@h5ad_abs, 'h5ad-bytes')
+    FileUtils.touch(@h5ad_abs, mtime: Time.now - 60)
+    make_annot = lambda do |name|
+      register_for_test_cleanup(
+        Annot.create!(project_id: @project.id, user_id: @user.id, name: name, filepath: @loom_rel, dim: 2,
+                      nber_rows: 10, nber_cols: 1)
+      )
+    end
+
+    with_h5ad_matrix_x do
+      make_annot.call('/attrs/analysis_pipeline')
+      assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: nil),
+                   'analysis_pipeline is rewritten by ASAP itself'
+      make_annot.call('/row_attrs/feature_is_filtered')
+      assert_equal 'stale', Basic.h5ad_export_status(@project, @loom_rel, run: nil)
+      FileUtils.touch(@h5ad_abs, mtime: Time.now + 60)
+      assert_equal 'ready', Basic.h5ad_export_status(@project, @loom_rel, run: nil), 'exported again after the fix'
+    end
+  end
+
   test 'h5ad_export_status ready when loom mtime is newer but no newer analyses' do
     File.write(@h5ad_abs, 'h5ad-bytes')
     FileUtils.touch(@h5ad_abs, mtime: Time.now)

@@ -1023,6 +1023,34 @@ class H5DataService
     stdout.strip == 'EXISTS'
   end
 
+  # The subset of +paths+ (datasets or groups, with or without leading slash) present in
+  # +h5_file+, as given. One docker call for all paths. Raises when the check cannot run,
+  # unlike metadata_dataset_exists?, so callers never read a failed check as "missing".
+  def self.existing_h5_paths(h5_file, paths)
+    paths = Array(paths).map(&:to_s).reject(&:blank?).uniq
+    return [] if paths.empty?
+
+    script = <<~PYTHON
+      import h5py
+      import json
+      import sys
+
+      paths = json.loads(sys.argv[2])
+      with h5py.File(sys.argv[1], 'r', locking=False) as f:
+          print(json.dumps([p for p in paths if p.lstrip('/') in f]))
+    PYTHON
+    stdout, stderr, status = Open3.capture3(
+      'docker', 'exec', '-i', ASAP_RUN_CONTAINER, 'python3', '-', h5_file.to_s, paths.to_json,
+      stdin_data: script
+    )
+    raise "existing_h5_paths failed for #{h5_file}: #{stderr.presence || stdout}" unless status.success?
+
+    found = JSON.parse(stdout.to_s.lines.last.to_s)
+    raise "existing_h5_paths: unexpected output #{stdout.inspect}" unless found.is_a?(Array)
+
+    found
+  end
+
   # Copy an existing metadata dataset to a new path. Fails if source is missing or target exists.
   def self.copy_metadata_dataset!(h5_file, source_path, target_path, already_locked: false)
     source = strip_leading_slash(source_path)

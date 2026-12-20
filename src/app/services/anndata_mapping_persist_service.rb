@@ -44,6 +44,7 @@ class AnndataMappingPersistService
       input_group: @input_group,
       existing: existing
     )
+    drop_paths_missing_from_loom!(loom_path, payload)
     !mapping_documents_equal?(existing, payload)
   end
 
@@ -63,6 +64,7 @@ class AnndataMappingPersistService
       input_group: @input_group,
       existing: existing
     )
+    dropped = drop_paths_missing_from_loom!(loom_path, payload)
     json_string = JSON.generate(payload)
 
     if @only_if_changed && existing && mapping_documents_equal?(existing, payload)
@@ -79,6 +81,7 @@ class AnndataMappingPersistService
         x_path: payload['x_path'],
         raw_x_path: payload['raw_x_path'],
         nber_obsm: payload['obsm'].is_a?(Hash) ? payload['obsm'].size : 0,
+        dropped_paths: dropped,
         bytes: json_string.bytesize
       }
     end
@@ -103,11 +106,49 @@ class AnndataMappingPersistService
       x_path: payload['x_path'],
       raw_x_path: payload['raw_x_path'],
       nber_obsm: payload['obsm'].is_a?(Hash) ? payload['obsm'].size : 0,
+      dropped_paths: dropped,
       bytes: json_string.bytesize
     }
   end
 
   private
+
+  # Mapping sections whose values are loom paths the exporter must find. x_path is left
+  # alone: a missing X is a real error the export should report.
+  PRUNABLE_PATH_SECTIONS = %w[layers obsm varm uns_groups].freeze
+
+  # Annot rows can outlive their data (e.g. a failed run that left its /layers/... row),
+  # and the exporter aborts on any mapped path absent from the loom. Remove such entries
+  # (and raw_x_path) from +payload+ in place; returns the removed paths. When the check
+  # cannot run, the payload is kept as built and the error logged.
+  def drop_paths_missing_from_loom!(loom_path, payload)
+    paths = PRUNABLE_PATH_SECTIONS.flat_map { |k| payload[k].is_a?(Hash) ? payload[k].values : [] }
+    paths << payload['raw_x_path'] if payload['raw_x_path'].present?
+    paths = paths.map(&:to_s).reject(&:blank?).uniq
+    return [] if paths.empty?
+
+    missing = paths - H5DataService.existing_h5_paths(loom_path.to_s, paths)
+    return [] if missing.empty?
+
+    PRUNABLE_PATH_SECTIONS.each do |k|
+      payload[k] = payload[k].reject { |_key, path| missing.include?(path.to_s) } if payload[k].is_a?(Hash)
+    end
+    if missing.include?(payload['raw_x_path'].to_s)
+      payload.delete('raw_x_path')
+      payload['notes'] = payload['notes'].to_s.split('; ').reject { |n| n.start_with?('raw_x_path=') }.join('; ')
+    end
+    Rails.logger&.warn(
+      "[AnndataMappingPersistService] project=#{@project.key} loom=#{@loom_filepath} " \
+      "dropped mapped paths missing from the loom: #{missing.join(', ')}"
+    )
+    missing
+  rescue StandardError => e
+    Rails.logger&.error(
+      "[AnndataMappingPersistService] project=#{@project.key} loom=#{@loom_filepath} " \
+      "could not check mapped paths: #{e.class}: #{e.message}"
+    )
+    []
+  end
 
   def mapping_documents_equal?(existing, payload)
     JSON.parse(JSON.generate(existing)) == JSON.parse(JSON.generate(payload))

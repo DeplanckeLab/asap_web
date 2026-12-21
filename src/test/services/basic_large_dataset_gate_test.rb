@@ -129,6 +129,8 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     end
     # Rows created before the tasks renamed these methods (4-5 July 2026) keep their names
     assert_includes specs, { step_name: 'umap', method_name: 'seurat', aliases: %w[seurat_umap] }
+    # LogNormalize: the live row is seurat_log, the seurat row is obsolete on dev and prod
+    assert_includes specs, { step_name: 'normalization', method_name: 'seurat_log', aliases: %w[seurat] }
     names = specs.map { |s| s[:method_name] }
     %w[deseq2 cca rpca].each { |m| assert_not_includes names, m }
     assert_equal specs.uniq.size, specs.size

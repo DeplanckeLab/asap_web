@@ -25,7 +25,9 @@ module LargeDatasetOkV8Flags
   VERSION_ID = 8
   STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge module_score].freeze
   STD_METHOD_SPECS = [
-    { step_name: 'normalization', method_name: 'seurat' },
+    # LogNormalize [Seurat] is seurat_log (id 343) on dev and prod, where the seurat row (313) is obsolete: the first
+    # name found is flagged, so seurat_log comes first (until 21 Dec 2026 only the obsolete row was flagged).
+    { step_name: 'normalization', method_name: 'seurat_log', aliases: %w[seurat] },
     { step_name: 'normalization', method_name: 'seurat_rc' },
     { step_name: 'normalization', method_name: 'seurat_clr' },
     { step_name: 'normalization', method_name: 'seurat_sct' },

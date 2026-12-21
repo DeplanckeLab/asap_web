@@ -544,6 +544,16 @@ After the deploy, on production (in its own container, so a website restart does
 On 2026-12-21: 38 such projects on production (8 v8 and 2 v5 live, 28 v8 archived); dev's two
 public projects have no scFAIR metadata, so nothing to fix there.
 
+Options to choose the projects: `INCLUDE_UNVALIDATED=1` also takes the public projects that never
+went through compliance (their first validation is made by the task: on production 86 more, v4 to
+v7, 19 of them live), `VERSIONS=5,6` keeps these version_ids, and
+`SKIP_VALIDATED_SINCE=2026-12-21` leaves out the projects validated at or after that time (in the
+application time zone). With `LIVE_ONLY=1` and `ONLY=<key>`, they can be combined, e.g.
+
+    docker compose run -d --rm --name asap_autofix -e DRY_RUN=1 -e LIVE_ONLY=1 \
+      -e INCLUDE_UNVALIDATED=1 -e SKIP_VALIDATED_SINCE=2026-12-21 -e STATE_NAME=autofix_unvalidated_dry \
+      website bash -lc 'bin/rake compliance:autofix_public >> log/compliance_autofix_unvalidated_dry.log 2>&1'
+
 ### Code-only changes (nothing to run)
 
 Cell filtering: the five QC values are read in parallel, and on production some reads fail

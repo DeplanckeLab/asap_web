@@ -38,4 +38,39 @@ class ComplianceAutofixPublicTest < ActiveSupport::TestCase
     end
     assert_equal [42], validated
   end
+
+  test 'selection: validated projects by default, the others with INCLUDE_UNVALIDATED, by version, skipping recent validations' do
+    old_v, new_v = Version.where('id > ?', Project::LEGACY_ASAP_OLD_MAX_VERSION_ID).order(:id).limit(2).pluck(:id)
+    skip 'Two versions after the legacy ones are needed' unless new_v
+    user = register_for_test_cleanup(User.create!(email: "autofix_sel_#{SecureRandom.hex(4)}@example.com",
+                                                  password: 'password1234'))
+    make = lambda do |version_id, validated_at|
+      project = create_test_project!(user_id: user.id, key: "af#{SecureRandom.hex(3)}", public: true,
+                                     version_id: version_id)
+      if validated_at
+        ComplianceValidation.create!(project_id: project.id, passed: false, errors_count: 1, warnings_count: 0,
+                                     valid_checks_count: 0, validated_at: validated_at)
+      end
+      project.key
+    end
+    never = make.call(old_v, nil)
+    old_validated = make.call(new_v, 3.days.ago)
+    today = make.call(new_v, 1.hour.ago)
+    mine = [never, old_validated, today]
+    pick = lambda do |env|
+      keys = env.keys
+      saved = keys.to_h { |k| [k, ENV[k]] }
+      env.each { |k, v| ENV[k] = v }
+      AutofixPublicRun.new.selected_projects.map(&:key) & mine
+    ensure
+      saved.each { |k, v| ENV[k] = v }
+    end
+
+    assert_equal [old_validated, today], pick.call({})
+    assert_equal mine, pick.call('INCLUDE_UNVALIDATED' => '1')
+    assert_equal [never], pick.call('INCLUDE_UNVALIDATED' => '1', 'VERSIONS' => old_v.to_s)
+    assert_equal [never, old_validated],
+                 pick.call('INCLUDE_UNVALIDATED' => '1', 'SKIP_VALIDATED_SINCE' => 1.day.ago.iso8601)
+    assert_equal [old_validated], pick.call('VERSIONS' => new_v.to_s, 'SKIP_VALIDATED_SINCE' => 1.day.ago.iso8601)
+  end
 end

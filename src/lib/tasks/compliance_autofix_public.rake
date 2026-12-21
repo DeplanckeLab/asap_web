@@ -11,7 +11,10 @@
 #     'bin/rake compliance:autofix_public >> log/compliance_autofix_public.log 2>&1'
 #
 # Options: DRY_RUN=1 (plan only: archived projects are still restored to be read, and archived again),
-# LIVE_ONLY=1 (projects not archived), ONLY=<key>, STATE_NAME (state file tmp/<name>_state.json).
+# LIVE_ONLY=1 (projects not archived), ONLY=<key>, STATE_NAME (state file tmp/<name>_state.json),
+# INCLUDE_UNVALIDATED=1 (also the public projects that never went through compliance: their first validation is made
+# here), VERSIONS=5,6 (only these version_ids), SKIP_VALIDATED_SINCE=2026-12-21 (not the projects validated at or
+# after this time, in the application time zone).
 # Resumable: a project marked done in the state file is skipped. Pauses between 01:30 and 02:30 America/New_York,
 # when the nightly projects:archive_inactive cron runs.
 namespace :compliance do
@@ -38,18 +41,46 @@ class AutofixPublicRun
   end
 
   def run
-    projects = Project.where(public: true).where('version_id >= ?', Project::LEGACY_ASAP_OLD_MAX_VERSION_ID + 1)
-                      .where(id: ComplianceValidation.select(:project_id)).to_a
-    projects.select! { |p| p.key == ENV['ONLY'] } if ENV['ONLY'].present?
-    projects.select! { |p| p.archive_status_id.to_i == 1 } if ENV['LIVE_ONLY'] == '1'
+    projects = selected_projects
     live, archived = projects.partition { |p| p.archive_status_id.to_i == 1 }
-    log("#{@dry_run ? '[DRY RUN] ' : ''}#{projects.size} public project(s) through compliance " \
-        "(#{live.size} live, #{archived.size} archived)")
+    log("#{@dry_run ? '[DRY RUN] ' : ''}#{projects.size} public project(s) " \
+        "(#{live.size} live, #{archived.size} archived)#{selection_note}")
     (live + archived.sort_by { |p| p.disk_size_archived.to_i }).each { |project| process(project) }
     log("#{@dry_run ? '[DRY RUN] ' : ''}finished")
   end
 
+  def selected_projects
+    scope = Project.where(public: true).where('version_id >= ?', Project::LEGACY_ASAP_OLD_MAX_VERSION_ID + 1)
+    scope = scope.where(id: ComplianceValidation.select(:project_id)) unless ENV['INCLUDE_UNVALIDATED'] == '1'
+    scope = scope.where(version_id: versions) if versions.any?
+    if (since = validated_since)
+      scope = scope.where.not(id: ComplianceValidation.where('validated_at >= ?', since).select(:project_id))
+    end
+    scope = scope.where(key: ENV['ONLY']) if ENV['ONLY'].present?
+    scope = scope.where(archive_status_id: 1) if ENV['LIVE_ONLY'] == '1'
+    scope.order(:id).to_a
+  end
+
   private
+
+  def versions
+    ENV['VERSIONS'].to_s.split(',').map(&:strip).reject(&:empty?).map { |v| Integer(v) }
+  end
+
+  def validated_since
+    raw = ENV['SKIP_VALIDATED_SINCE'].presence or return nil
+    Time.zone.parse(raw) or raise ArgumentError, "SKIP_VALIDATED_SINCE: cannot read a time in #{raw.inspect}"
+  end
+
+  def selection_note
+    notes = []
+    notes << (ENV['INCLUDE_UNVALIDATED'] == '1' ? 'validated or not' : 'through compliance')
+    notes << "v#{versions.join(',')}" if versions.any?
+    notes << "not validated since #{validated_since}" if validated_since
+    notes << 'live only' if ENV['LIVE_ONLY'] == '1'
+    notes << "only #{ENV['ONLY']}" if ENV['ONLY'].present?
+    " [#{notes.join('; ')}]"
+  end
 
   def process(project)
     key = project.key

@@ -6,7 +6,7 @@ left to run on production itself is in [PENDING_PRODUCTION_MIGRATION.md](PENDING
 
 Run each step from `/srv/asap2_test` with `docker compose exec website bin/rake ...`.
 
-Last updated: 2026-12-18
+Last updated: 2026-12-21
 
 ---
 
@@ -33,13 +33,13 @@ Dev and production run on the same host and share:
 
 | What | Consequence |
 |------|-------------|
-| The Docker daemon | Rebuilding an asap_run tag production uses changes production at once. Production runs `v8.10` (18 December 2026), so rebuilding `v8.11` is safe. |
+| The Docker daemon | Rebuilding an asap_run tag production uses changes production at once. Production runs `v8.11` or `v8.12` (one image since 18 December 2026): build new tags only (`v8.13`). |
 | The asap_run checkout `/srv/asap_run_new` (`LOCAL_ASAP_RUN_DIR` of both) | Pulling it changes production too: the doublet and H5AD export scripts mounted over the image (`Basic.asap_run_script_overlay_mount_args`) and the `ASAP.jar` that runs ModuleScore in the website container. |
 | `/mnt/asap_data/ensembl` | Genome sequence lists loaded from one instance serve both. |
 
 ---
 
-## Status on 2026-12-18
+## Status on 2026-12-21
 
 | Item | Dev |
 |------|-----|
@@ -51,6 +51,8 @@ Dev and production run on the same host and share:
 | D4 form fixes | done (18 December, `reference_data:module_score_ge_v8_fixes`); edgeR TMM (285) bulk only: done (same task) |
 | D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
 | D6 genome sequence lists | one list per assembly: latest of each organism loaded 18 December (1,032 lists), older assemblies loading (log `/data/asap2_test/dumps/d6_genome_sequences_per_assembly_20261218_125441.log`) |
+| D8 asap_run v8.12, D9 predictions code | done (18 December, deployed to both instances 23:14) |
+| D10-D12 (January release) | to do |
 
 ---
 
@@ -440,6 +442,57 @@ Code-only on dev; the models are rebuilt from production (D5: the folder is shar
 After production's deploy: `docker compose exec website bin/rake build_pred_models` from
 production (production step 26). Until then both instances keep the R models and the
 size rule of 18 December.
+
+Done on 18 December 2026: D8 (checkout pulled, `v8.12` built; `v8.11` was then rebuilt as the
+same image, digest `a4b9be974e57`), and the D9 code was deployed to both instances. Left:
+production step 26, once the D12 benchmark file is deployed.
+
+---
+
+# Next release (January 2027)
+
+## D10 -- asap_run v8.13: faster PCA [Scanpy], H5AD export waits for the lock
+
+- PCA [Scanpy] reads the scaled layer, stored in 64 x 64 chunks of about 800 bytes each. Its 16
+  reader threads spent their time waiting for each other on h5py's lock: 43 minutes at 1 million
+  cells. It now reads such small chunks on 2 threads: 7 minutes at 1 million cells on the
+  benchmark (2,585 s -> 419 s; 100,000 cells: 205 s -> 50 s), same embeddings (differences below
+  3e-7, the float32 rounding of the stored coordinates).
+- The H5AD export opened the project Loom without waiting: an export started while a step was
+  writing the Loom failed at once with "unable to lock file". It now waits up to 4 hours, like
+  the steps.
+
+1. `cd /srv/asap_run_new && git pull`. This alone fixes the H5AD export on **both instances**
+   (mounted from this checkout over the image).
+2. PCA needs the new image. Production uses `v8.11`/`v8.12`, so build a new tag (never rebuild
+   a tag production uses): `./build_asap_run.sh 8.13` (`Dockerfile.v8.13` in asap_run, same
+   content as v8.12). The sync then moves production's pin.
+
+## D11 -- LogNormalize [Seurat] offered from 100,000 cells
+
+On both instances the LogNormalize [Seurat] method is `seurat_log` (id 343); the row named
+`seurat` (313) is obsolete. `large_dataset_ok_v8_flags` flagged `seurat`, so from 100,000 cells
+the normalization form did not offer LogNormalize [Seurat] (seen on production, 21 December
+2026, project of 1,462,702 cells). Run on dev (synced to production by the deploy):
+
+```bash
+docker compose exec website bin/rake asap:large_dataset_ok_v8_flags
+```
+
+It should print `updated: std_method:seurat_log#343`.
+
+## D12 -- Benchmark points, SLURM memory (code only)
+
+- `src/lib/pred_benchmarks.json`: every v8 method measured from 5,000 to 1,000,000 cells (16
+  CPUs, 7 sizes, 302 records; asap_run `bench/pred`). The models of production step 26 use
+  these points. A point now also reaches a method whose name the benchmark cannot know by
+  the command it runs: cell filtering is `qc_plots` (`filter.v8.py -T FilterCols`). Checked
+  against the method list of production: every measured method gets its points; gene filtering
+  (`filter.v8.py -T FilterRows` is run by no method) and integration (no method on production)
+  have none.
+- SLURM `--mem` was the predicted RAM. One power law per method predicts down to 0.65x the
+  measured peak on the benchmark, and a job above its `--mem` can be killed: jobs now request
+  1.5x the prediction, at least 1 GB more, capped at the largest node (`SlurmService.memory_request_mb`).
 
 ### Code-only changes (nothing to run)
 

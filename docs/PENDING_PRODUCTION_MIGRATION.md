@@ -8,7 +8,7 @@ What to run on dev first is in [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md).
 
 Run hand steps from `/srv/asap` with `docker compose exec website bin/rake ...`.
 
-Last updated: 2026-12-18 (steps 13-25, December 2026; steps 1-12 date from 2026-02-20)
+Last updated: 2026-12-21 (steps 13-26, December 2026; steps 1-12 date from 2026-02-20)
 
 ---
 
@@ -627,11 +627,12 @@ file-check uploads (10 per guest address).
 
 # Next release (after the 18 December 2026 deploy)
 
-## Step 26 -- asap_run v8.12 (lock wait) and prediction models
+## Step 26 -- asap_run v8.12 / v8.13 and prediction models
 
-**Production:** the image is built on dev and its pin synced (dev D8); nothing to run for
-it here. The doublet scripts already get the 4-hour lock wait when `/srv/asap_run_new` is
-pulled (shared, mounted over the image).
+**Production:** the images are built on dev and their pin synced (dev D8, D10), and the
+LogNormalize [Seurat] flag comes with the sync too (dev D11); nothing to run for them here.
+The doublet and H5AD export scripts get their fixes when `/srv/asap_run_new` is pulled
+(shared, mounted over the image).
 
 **By hand on production, after the deploy:** rebuild the prediction models, from
 production only (the folder `/data/asap/pred_models` is shared with dev):
@@ -640,7 +641,8 @@ production only (the folder `/data/asap/pred_models` is shared with dev):
 docker compose exec website bin/rake build_pred_models
 ```
 
-Run it once `src/lib/pred_benchmarks.json` is in the deployed commit. It prints, per
+Run it once `src/lib/pred_benchmarks.json` is in the deployed commit (it is from the
+January 2027 release on, dev D12). It prints, per
 version, "JSON models: N written, M removed (K benchmark points)" before the R build; K = 0
 means the file is missing. A method with fewer than 3 usable runs loses its old models (JSON
 and R), which were trained on failed or pre-v8.11 runs, and shows "?" until it has some:

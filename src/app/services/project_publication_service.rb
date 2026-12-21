@@ -72,9 +72,10 @@ class ProjectPublicationService
       progress: EXPORT_START_PROGRESS,
       message: 'Preparing metadata and submitting H5AD exports'
     )
-    results = Basic.ensure_h5ad_exports_for_project(
-      @logger, @project, @user_id, variants: Basic.publication_h5ad_variants(@project)
-    )
+    policy_error = gene_policy_error
+    return abort!(policy_error) if policy_error
+
+    results = Basic.ensure_h5ad_exports_for_project(@logger, @project, @user_id)
     if results.empty?
       return abort!('No matrix loom files found to export for publication')
     end
@@ -83,7 +84,7 @@ class ProjectPublicationService
     # only sees publication_error now that this runs in a job.
     not_started = results.select { |r| r[:error].present? && !%w[ready pending running].include?(r[:h5ad_status]) }
     if not_started.any?
-      detail = not_started.map { |r| "#{export_label(r[:loom_rel], r[:scfair])}: #{r[:error]}" }.join('; ')
+      detail = not_started.map { |r| "#{r[:loom_rel]}: #{r[:error]}" }.join('; ')
       return abort!("H5AD export could not be started for publication (#{detail})")
     end
 
@@ -102,24 +103,25 @@ class ProjectPublicationService
       return { status: 'aborted', error: @project.publication_error }
     end
 
-    statuses = loom_rels.product(Basic.publication_h5ad_variants(@project)).map do |loom_rel, scfair|
-      run = Basic.latest_h5ad_export_run(@project, loom_rel, scfair: scfair)
-      status = Basic.h5ad_export_status(@project, loom_rel, run: run, scfair: scfair)
-      { loom_rel: loom_rel, scfair: scfair, run: run, h5ad_status: status }
+    statuses = loom_rels.map do |loom_rel|
+      run = Basic.latest_h5ad_export_run(@project, loom_rel)
+      # Stale when written with another gene choice than the project's (prepare! requires a compliant one).
+      status = Basic.h5ad_export_status(@project, loom_rel, run: run)
+      { loom_rel: loom_rel, run: run, h5ad_status: status }
     end
 
     if statuses.any? { |s| %w[pending running].include?(s[:h5ad_status]) }
       report_export_progress(statuses)
       @logger.info(
         "[ProjectPublicationService] waiting for exports project=#{@project.key} " \
-        "statuses=#{statuses.map { |s| "#{export_label(s[:loom_rel], s[:scfair])}=#{s[:h5ad_status]}" }.join(',')}"
+        "statuses=#{statuses.map { |s| "#{s[:loom_rel]}=#{s[:h5ad_status]}" }.join(',')}"
       )
       return { status: 'waiting', looms: statuses }
     end
 
     failed = statuses.select { |s| %w[failed missing stale].include?(s[:h5ad_status]) }
     if failed.any?
-      detail = failed.map { |s| "#{export_label(s[:loom_rel], s[:scfair])}:#{s[:h5ad_status]}" }.join(', ')
+      detail = failed.map { |s| "#{Basic.h5ad_rel_path_for_loom(s[:loom_rel])}:#{s[:h5ad_status]}" }.join(', ')
       reason = "H5AD export incomplete for publication (#{detail})"
       @project.abort_publishing!(reason: reason)
       @logger.warn("[ProjectPublicationService] abort project=#{@project.key} #{reason}")
@@ -152,9 +154,14 @@ class ProjectPublicationService
 
   private
 
-  # What a status or error is about: the loom for its plain export, the scFAIR H5AD for the scFAIR one.
-  def export_label(loom_rel, scfair)
-    scfair ? Basic.h5ad_rel_path_for_loom(loom_rel, scfair: true) : loom_rel
+  # A public H5AD must be scFAIR-compliant: when a loom has genes sharing an Ensembl ID or not found in Ensembl,
+  # the project must have chosen a policy that keeps one row per ID (not KEEP_ALL). Returns the reason, or nil.
+  def gene_policy_error
+    return nil if Scfair::GenePolicy.reduces?(CompliancePipeline.project_gene_policy(@project))
+    return nil unless Basic.project_gene_choice_needed?(@project)
+
+    'Choose how to handle genes sharing an Ensembl ID or not found in Ensembl (one row per Ensembl ID) before ' \
+      'making the project public: keeping every row is not scFAIR-compliant.'
   end
 
   def abort!(reason)
@@ -215,14 +222,12 @@ class ProjectPublicationService
     end
   end
 
-  # Validates the scFAIR H5AD of each loom when the project chose how to handle genes sharing an Ensembl ID
-  # (Basic.publication_uses_scfair_h5ad?), the plain one otherwise.
+  # Validates the H5AD export of each loom against scFAIR.
   def validate_all_h5ads!(loom_rels)
     project_dir = Basic.project_user_dir(@project)
-    scfair = Basic.publication_uses_scfair_h5ad?(@project)
     total = loom_rels.size
     loom_rels.each_with_index do |loom_rel, index|
-      h5ad_rel = Basic.h5ad_rel_path_for_loom(loom_rel, scfair: scfair)
+      h5ad_rel = Basic.h5ad_rel_path_for_loom(loom_rel)
       h5ad_abs = project_dir + h5ad_rel
       unless h5ad_abs.exist? && h5ad_abs.size.positive?
         return "H5AD not found for validation: #{h5ad_rel}"

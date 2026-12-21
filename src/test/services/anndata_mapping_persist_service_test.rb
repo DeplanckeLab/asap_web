@@ -34,6 +34,26 @@ class AnndataMappingPersistServiceTest < ActiveSupport::TestCase
     end
   end
 
+  # Basic.loom_gene_index / H5DataService.loom_gene_index: whether the export needs a gene choice.
+  test 'loom_gene_index counts repeated Ensembl IDs and genes not found in Ensembl' do
+    path = @project_dir + 'parsing/genes.loom'
+    FileUtils.mkdir_p(path.dirname)
+    script = <<~PYTHON
+      import h5py, numpy as np, sys
+      with h5py.File(sys.argv[1], 'w') as f:
+          f['row_attrs/Accession'] = np.array([b'ENSG1', b'ENSG1', b'ENSG1', b'ENSG2', b'__unknown', b'__unknown', b' '])
+    PYTHON
+    _out, err, status = Open3.capture3('docker', 'exec', '-i', ENV.fetch('ASAP_RUN_CONTAINER'), 'python3', '-',
+                                       path.to_s, stdin_data: script)
+    raise err unless status.success?
+
+    index = H5DataService.loom_gene_index(path.to_s)
+    assert_equal({ 'n_genes' => 6, 'n_repeated_ids' => 1, 'n_repeated_rows' => 3, 'n_unknown' => 2 }, index)
+    assert Scfair::GenePolicy.choice_needed?(index)
+    # The test loom of setup has unique IDs.
+    refute Scfair::GenePolicy.choice_needed?(H5DataService.loom_gene_index(@loom_path.to_s))
+  end
+
   test 'mapping drops layers and obsm entries whose Annot rows have no data in the loom' do
     create_annots!
     result = AnndataMappingPersistService.call(project: @project, loom_filepath: LOOM)

@@ -23,7 +23,7 @@ module Scfair
       id.to_s.strip[MADE_UNIQUE_ENSEMBL, 1]
     end
 
-    # What the scFAIR H5AD export would reduce (Scfair::GenePolicy): Ensembl IDs repeated on several rows and genes
+    # What the H5AD export would reduce (Scfair::GenePolicy): Ensembl IDs repeated on several rows and genes
     # not found in Ensembl. Stored in the project report (gene_index), where the compliance page reads whether the
     # owner has a choice to make.
     def self.gene_index_summary(ids)
@@ -37,12 +37,12 @@ module Scfair
       }
     end
 
-    # gene_policy (Scfair::GenePolicy) applies to a project loom only: the scFAIR H5AD export then writes one row per
+    # gene_policy (Scfair::GenePolicy) applies to a project loom only: the H5AD export then writes one row per
     # Ensembl ID, so repeated and unknown IDs in the loom pass with a note saying what the export does with them.
     def initialize(field_values:, format:, gene_policy: nil)
       @field_values = field_values || {}
       @format = format.to_s
-      @gene_policy = @format == 'loom' && GenePolicy.valid?(gene_policy) ? gene_policy.to_s : nil
+      @gene_policy = @format == 'loom' && GenePolicy.reduces?(gene_policy) ? gene_policy.to_s : nil
     end
 
     def call
@@ -113,16 +113,15 @@ module Scfair
       end
       parts << "#{n_unknown} genes were not found in Ensembl and share the placeholder #{UNKNOWN_ID}" if n_unknown > 1
       action = if @format == 'loom'
-                 'choose how the scFAIR H5AD export handles them ("Genes sharing an Ensembl ID", in the ' \
-                   'scFAIR-compliant H5AD box of the compliance page): it then leaves the unknown genes out and ' \
-                   'keeps one row per ID'
+                 'choose how the H5AD export handles them (in the H5AD export box of the compliance page) with ' \
+                   'an option keeping one row per Ensembl ID: the export then leaves the unknown genes out'
                else
                  'merge the repeated rows, and give the unknown genes an Ensembl ID or remove them'
                end
       "Var index identifiers must be unique: #{parts.join('; ')}. scFAIR needs one row per gene: #{action}"
     end
 
-    # A loom with a gene policy: the scFAIR H5AD export leaves the unknown genes out and keeps one row per Ensembl ID.
+    # A loom with a gene policy: the H5AD export leaves the unknown genes out and keeps one row per Ensembl ID.
     def record_reduced_uniqueness(errors, valid_checks, check_id, counts, duplicates)
       repeated = duplicates.reject { |id| self.class.unknown_id?(id) }
       n_unknown = counts.sum { |id, count| self.class.unknown_id?(id) ? count : 0 }
@@ -130,7 +129,7 @@ module Scfair
       if n_known.zero?
         record_failure(errors, valid_checks, field: check_id,
                                              message: "None of the #{counts.values.sum} genes was found in Ensembl, so " \
-                                                      'the scFAIR H5AD would have no gene. Check the project species')
+                                                      'the H5AD export would have no gene. Check the project species')
         return
       end
 
@@ -142,7 +141,7 @@ module Scfair
       end
       parts << "#{n_unknown} #{n_unknown == 1 ? 'gene' : 'genes'} not found in Ensembl are left out" if n_unknown.positive?
       record_pass(valid_checks, check_id,
-                  "The scFAIR H5AD export writes one row per Ensembl ID (#{n_known} genes): #{parts.join('; ')}. " \
+                  "The H5AD export writes one row per Ensembl ID (#{n_known} genes): #{parts.join('; ')}. " \
                   "Choice: #{GenePolicy.label(@gene_policy).downcase}")
     end
 

@@ -3,7 +3,7 @@ import { Controller } from "@hotwired/stimulus"
 // Handles starting publication, cancelling in-progress publication, or unpublishing.
 // public flips only after H5AD export + scFAIR H5AD validation succeed.
 export default class extends Controller {
-  static targets = ["checkbox", "message", "messageText"]
+  static targets = ["checkbox", "message", "messageText", "genePolicy"]
   static values = {
     url: String,
     current: Boolean,
@@ -56,9 +56,7 @@ export default class extends Controller {
           'Accept': 'application/json',
           'X-CSRF-Token': this.getCSRFToken()
         },
-        body: JSON.stringify({
-          public: newState
-        })
+        body: JSON.stringify(this.requestBody(newState))
       })
 
       const data = await response.json()
@@ -90,6 +88,14 @@ export default class extends Controller {
     } finally {
       this.isProcessing = false
     }
+  }
+
+  // The gene handling picked next to the switch (shown only when a loom has genes sharing an Ensembl ID).
+  requestBody(newState) {
+    const body = { public: newState }
+    const chosen = this.genePolicyTargets.find((input) => input.checked)
+    if (newState && chosen) body.gene_policy = chosen.value
+    return body
   }
 
   showMessage(text, type) {

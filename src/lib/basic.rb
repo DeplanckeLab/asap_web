@@ -4255,35 +4255,47 @@ module Basic
 
     end
 
-    # Relative loom path under the project root -> sibling .h5ad path (scfair: the scFAIR-compliant .scfair.h5ad).
-    def h5ad_rel_path_for_loom(loom_rel, scfair: false)
-      loom_rel.to_s.sub(/\.loom\z/i, scfair ? '.scfair.h5ad' : '.h5ad')
+    # Relative loom path under the project root -> its H5AD export (one per loom: output.loom -> output.h5ad).
+    def h5ad_rel_path_for_loom(loom_rel)
+      loom_rel.to_s.sub(/\.loom\z/i, '.h5ad')
     end
 
-    # Gene handling the scFAIR H5AD export uses (loom_to_h5ad --scfair_genes): the project's choice, else the default.
-    # Without a choice the loom only passes compliance when its gene IDs are already unique, so the default changes
-    # nothing but leaving out genes not found in Ensembl.
-    def scfair_export_gene_policy(project)
-      CompliancePipeline.project_gene_policy(project) || Scfair::GenePolicy::DEFAULT
+    # Gene IDs of a matrix loom ({'n_genes', 'n_repeated_ids', 'n_repeated_rows', 'n_unknown'}), cached per version
+    # of the file; nil when the loom is missing or cannot be read.
+    def loom_gene_index(project, loom_rel)
+      loom_abs = project_user_dir(project) + normalize_project_loom_rel(loom_rel)
+      return nil unless File.exist?(loom_abs)
+
+      stat = File.stat(loom_abs)
+      Rails.cache.fetch(['loom_gene_index', loom_abs.to_s, stat.mtime.to_f, stat.size]) do
+        H5DataService.loom_gene_index(loom_abs.to_s)
+      end
+    rescue StandardError => e
+      Rails.logger.warn("loom_gene_index: #{project&.key} #{loom_rel}: #{e.class}: #{e.message}")
+      nil
     end
 
-    # The scFAIR H5AD is what publication validates once the owner chose how to handle genes sharing an Ensembl ID;
-    # until then the plain export is validated (it passes only when the gene IDs are unique).
-    def publication_uses_scfair_h5ad?(project)
-      CompliancePipeline.project_gene_policy(project).present?
+    # Whether exporting this loom needs a gene choice: some Ensembl ID is on several rows or some gene was not found
+    # in Ensembl (also true when the loom cannot be read, so the choice is offered rather than skipped).
+    def h5ad_gene_choice_needed?(project, loom_rel)
+      Scfair::GenePolicy.choice_needed?(loom_gene_index(project, loom_rel))
     end
 
-    # H5AD exports publication prepares per loom (false: plain, true: scFAIR). The plain one is kept for downloads.
-    def publication_h5ad_variants(project)
-      publication_uses_scfair_h5ad?(project) ? [false, true] : [false]
+    # Whether any matrix loom of the project needs a gene choice.
+    def project_gene_choice_needed?(project)
+      project_matrix_loom_rels(project).any? { |loom_rel| h5ad_gene_choice_needed?(project, loom_rel) }
     end
 
-    # The scfair_genes value an export run was started with (nil for a plain export).
-    def h5ad_export_run_scfair_genes(run)
-      safe_parse_json(run&.attrs_json, {})['scfair_genes'].to_s.presence
+    # The gene policy an export run used: attrs gene_policy, or scfair_genes for older scFAIR runs. An older plain
+    # export recorded neither and kept every row.
+    def h5ad_export_run_gene_policy(run)
+      return nil unless run
+
+      attrs = safe_parse_json(run.attrs_json, {})
+      attrs['gene_policy'].to_s.presence || attrs['scfair_genes'].to_s.presence || Scfair::GenePolicy::KEEP_ALL
     end
 
-    # ScfairH5adValidationJob's result for a scFAIR export run ({'valid', 'errors_count', 'errors', ...}), or nil.
+    # ScfairH5adValidationJob's result for an export run ({'valid', 'errors_count', 'errors', ...}), or nil.
     def scfair_h5ad_validation(run)
       return nil unless run
 
@@ -4297,7 +4309,7 @@ module Basic
       nil
     end
 
-    # Notes the scFAIR export wrote in output.json: genes left out or merged (asap_run loom_to_h5ad --scfair_genes).
+    # Notes the export wrote in output.json: genes left out or merged (asap_run loom_to_h5ad --scfair_genes).
     def scfair_h5ad_export_messages(run)
       return [] unless run
 
@@ -4309,17 +4321,21 @@ module Basic
       []
     end
 
-    # Per matrix loom: its scFAIR H5AD export (run, status, error, export notes, validation) for the compliance page.
-    def scfair_h5ad_exports(project)
+    # Per matrix loom: its H5AD export (run, status, gene choice, error, export notes, scFAIR validation), for the
+    # compliance page.
+    def h5ad_exports(project)
       project_matrix_loom_rels(project).map do |loom_rel|
-        run = latest_h5ad_export_run(project, loom_rel, scfair: true)
-        status = h5ad_export_status(project, loom_rel, run: run, scfair: true)
+        run = latest_h5ad_export_run(project, loom_rel)
+        status = h5ad_export_status(project, loom_rel, run: run)
+        choice_needed = h5ad_gene_choice_needed?(project, loom_rel)
         {
           loom_rel: loom_rel,
-          h5ad_rel: h5ad_rel_path_for_loom(loom_rel, scfair: true),
+          h5ad_rel: h5ad_rel_path_for_loom(loom_rel),
           run: run,
           status: status,
-          gene_policy: h5ad_export_run_scfair_genes(run),
+          choice_needed: choice_needed,
+          gene_index: loom_gene_index(project, loom_rel),
+          gene_policy: choice_needed ? h5ad_export_run_gene_policy(run) : nil,
           error: h5ad_export_error(run, status),
           messages: status == 'ready' ? scfair_h5ad_export_messages(run) : [],
           validation: status == 'ready' ? scfair_h5ad_validation(run) : nil
@@ -4348,11 +4364,12 @@ module Basic
     # It is also "stale" when the export ran on another asap_run image than the one pinned now (h5ad_export_image_outdated?:
     # the export code changed), or when metadata was written to the loom after it (loom_annots_newer_than_h5ad?: e.g. a
     # compliance fix, which is no analysis run).
-    # scfair: status of the scFAIR H5AD, which is also "stale" when the project's gene choice changed since it was written.
-    def h5ad_export_status(project, loom_rel, run: nil, scfair: false)
+    # Also "stale" when the loom needs a gene choice and the project's saved choice differs from the one the export
+    # used (h5ad_export_policy_outdated?).
+    def h5ad_export_status(project, loom_rel, run: nil)
       loom_rel = normalize_project_loom_rel(loom_rel)
       project_dir = project_user_dir(project)
-      h5ad_abs = project_dir + h5ad_rel_path_for_loom(loom_rel, scfair: scfair)
+      h5ad_abs = project_dir + h5ad_rel_path_for_loom(loom_rel)
 
       status_id = run&.status_id.to_i
       if [1, 6].include?(status_id)
@@ -4371,7 +4388,7 @@ module Basic
           return 'failed' if status_id == 3
           return 'missing'
         end
-        return 'stale' if scfair && h5ad_export_run_scfair_genes(run) != scfair_export_gene_policy(project)
+        return 'stale' if h5ad_export_policy_outdated?(project, loom_rel, run)
         if loom_analysis_newer_than_h5ad?(project, loom_rel, h5ad_abs)
           return 'stale'
         end
@@ -4483,17 +4500,32 @@ module Basic
       end
     end
 
-    # Latest plain (or, with scfair, scFAIR) export run of a loom; the two kinds differ by attrs scfair_genes.
-    def latest_h5ad_export_run(project, loom_rel, scfair: false)
+    # The project saved a gene choice that differs from the one the export used, for a loom that needs one. Without a
+    # saved choice an export stays as written (an older one kept every row; a visitor's used the default).
+    def h5ad_export_policy_outdated?(project, loom_rel, run)
+      chosen = CompliancePipeline.project_gene_policy(project)
+      return false if chosen.nil? || run.nil?
+      return false if h5ad_export_run_gene_policy(run) == chosen
+
+      h5ad_gene_choice_needed?(project, loom_rel)
+    end
+
+    # Latest export run of a loom. Runs of the former second export (*.scfair.h5ad, see h5ad:merge_scfair_exports)
+    # wrote another file and are not counted.
+    def latest_h5ad_export_run(project, loom_rel)
       loom_rel = normalize_project_loom_rel(loom_rel)
       _image, step, std_method = export_h5ad_step_and_std_method
       return nil unless step && std_method
 
+      h5ad_name = File.basename(h5ad_rel_path_for_loom(loom_rel))
       Run.where(project_id: project.id, step_id: step.id, std_method_id: std_method.id)
          .order(id: :desc)
          .find do |r|
            attrs = Basic.safe_parse_json(r.attrs_json, {})
-           attrs['input_loom'].to_s == loom_rel && attrs['scfair_genes'].to_s.present? == scfair
+           next false unless attrs['input_loom'].to_s == loom_rel
+
+           output = attrs['output_h5ad_abs'].to_s
+           output.blank? || File.basename(output) == h5ad_name
          end
     end
 
@@ -4601,9 +4633,10 @@ module Basic
     # - Rewrite anndata_mapping only when its document would change; if it must change,
     #   H5AD is rebuilt too.
     # - Skip both when H5AD is ready and mapping is unchanged.
-    # variants: which exports to ensure per loom (false: plain, true: scFAIR; see publication_h5ad_variants).
-    # Returns an array of { loom_rel:, scfair:, run:, h5ad_status:, error: } per loom and variant.
-    def ensure_h5ad_exports_for_project(logger, project, user_id, variants: [false])
+    # default_policy: a loom needing a gene choice the project never made is exported with the default (catalog
+    # imports); otherwise it is reported with needs_gene_policy and not exported.
+    # Returns an array of { loom_rel:, run:, h5ad_status:, error:, needs_gene_policy: } per loom.
+    def ensure_h5ad_exports_for_project(logger, project, user_id, default_policy: false)
       loom_rels = project_matrix_loom_rels(project)
       if loom_rels.empty?
         logger&.info("[ensure_h5ad_exports_for_project] project=#{project.key} no matrix looms")
@@ -4614,20 +4647,19 @@ module Basic
         "[ensure_h5ad_exports_for_project] project=#{project.key} looms=#{loom_rels.size} " \
         "user_id=#{user_id}"
       )
-      loom_rels.product(variants).map do |loom_rel, scfair|
+      loom_rels.map do |loom_rel|
         begin
-          result = find_or_start_h5ad_export(logger, project, loom_rel, user_id, scfair: scfair)
+          result = find_or_start_h5ad_export(logger, project, loom_rel, user_id, default_policy: default_policy)
           logger&.info(
-            "[ensure_h5ad_exports_for_project] project=#{project.key} loom=#{loom_rel} scfair=#{scfair} " \
+            "[ensure_h5ad_exports_for_project] project=#{project.key} loom=#{loom_rel} " \
             "status=#{result[:h5ad_status]} run=#{result[:run]&.id} error=#{result[:error]}"
           )
-          { loom_rel: loom_rel, scfair: scfair }.merge(result)
+          { loom_rel: loom_rel }.merge(result)
         rescue StandardError => e
           logger&.error(
-            "[ensure_h5ad_exports_for_project] project=#{project.key} loom=#{loom_rel} scfair=#{scfair} " \
-            "#{e.class}: #{e.message}"
+            "[ensure_h5ad_exports_for_project] project=#{project.key} loom=#{loom_rel} #{e.class}: #{e.message}"
           )
-          { loom_rel: loom_rel, scfair: scfair, run: nil, h5ad_status: 'missing', error: e.message }
+          { loom_rel: loom_rel, run: nil, h5ad_status: 'missing', error: e.message }
         end
       end
     end
@@ -4635,13 +4667,15 @@ module Basic
     # Create or reuse an export_h5ad Run and submit to SLURM when needed.
     # Always uses the latest asap_run step/std_method and runtime image (compose alias),
     # even when the project pipeline version is older than v8.
-    # scfair: the scFAIR-compliant export (*.scfair.h5ad, one gene per Ensembl ID; see scfair_export_gene_policy).
-    # Returns { run:, h5ad_status:, error: }
-    def find_or_start_h5ad_export(logger, project, loom_rel, user_id, scfair: false)
+    # A loom with repeated or unknown gene IDs (h5ad_gene_choice_needed?) is exported with gene_policy, else the
+    # project's saved choice, else (default_policy: visitors, catalog imports) Scfair::GenePolicy::DEFAULT; with none
+    # of them it is not exported and needs_gene_policy is returned. A loom without any is exported as it is.
+    # Returns { run:, h5ad_status:, error: } (+ needs_gene_policy: true)
+    def find_or_start_h5ad_export(logger, project, loom_rel, user_id, gene_policy: nil, default_policy: false)
       loom_rel = normalize_project_loom_rel(loom_rel)
       project_dir = project_user_dir(project)
       loom_abs = project_dir + loom_rel
-      h5ad_rel = h5ad_rel_path_for_loom(loom_rel, scfair: scfair)
+      h5ad_rel = h5ad_rel_path_for_loom(loom_rel)
       h5ad_abs = project_dir + h5ad_rel
 
       unless File.exist?(loom_abs)
@@ -4656,18 +4690,38 @@ module Basic
           error: 'export_h5ad / loom_to_h5ad not configured on the latest asap_run docker image'
         }
       end
-      # An older loom_to_h5ad method has no --scfair_genes: it would write every row under the scFAIR name.
-      if scfair && !std_method.command_json.to_s.include?('scfair_genes')
+      policy = nil
+      if h5ad_gene_choice_needed?(project, loom_rel)
+        policy = [gene_policy, CompliancePipeline.project_gene_policy(project)].find { |p| Scfair::GenePolicy.valid?(p) }
+        policy ||= Scfair::GenePolicy::DEFAULT if default_policy
+        if policy.nil?
+          return {
+            run: nil, h5ad_status: 'missing', needs_gene_policy: true,
+            error: "#{h5ad_rel}: choose how to handle genes sharing an Ensembl ID or not found in Ensembl before " \
+                   'exporting it.'
+          }
+        end
+        unless Scfair::GenePolicy.selectable?(policy, project)
+          return {
+            run: nil, h5ad_status: 'missing', needs_gene_policy: true,
+            error: "#{h5ad_rel}: keeping every row is not scFAIR-compliant, so it is not possible for a public project."
+          }
+        end
+      end
+      # An older loom_to_h5ad method has no --scfair_genes: it would write every row.
+      if Scfair::GenePolicy.reduces?(policy) && !std_method.command_json.to_s.include?('scfair_genes')
         return {
           run: nil,
           h5ad_status: 'missing',
-          error: 'The scFAIR H5AD export is not available yet on this instance (the loom_to_h5ad method has no ' \
-                 'scfair_genes option: run rake reference_data:export_h5ad_v8_std_methods).'
+          error: 'Exporting with one row per Ensembl ID is not available yet on this instance (the loom_to_h5ad ' \
+                 'method has no scfair_genes option: run rake reference_data:export_h5ad_v8_std_methods).'
         }
       end
 
-      existing = latest_h5ad_export_run(project, loom_rel, scfair: scfair)
-      current_status = h5ad_export_status(project, loom_rel, run: existing, scfair: scfair)
+      existing = latest_h5ad_export_run(project, loom_rel)
+      current_status = h5ad_export_status(project, loom_rel, run: existing)
+      # The file was written with another gene choice than the one asked for now.
+      current_status = 'stale' if current_status == 'ready' && policy && h5ad_export_run_gene_policy(existing) != policy
       mapping_needed = anndata_mapping_needs_update?(project, loom_rel)
       # Failed exports often leave a stale anndata_mapping (e.g. 1D X_*.sel_* in obsm).
       # Always rebuild mapping before retrying so the exporter sees the current Annot dims.
@@ -4682,7 +4736,7 @@ module Basic
         if existing.slurm_job_id.blank? && [1, 6].include?(existing.status_id.to_i)
           exec_run(logger, existing)
           existing.reload
-          current_status = h5ad_export_status(project, loom_rel, run: existing, scfair: scfair)
+          current_status = h5ad_export_status(project, loom_rel, run: existing)
         end
         return { run: existing, h5ad_status: current_status, error: nil }
       end
@@ -4735,7 +4789,11 @@ module Basic
         # Same docker-network gene DB endpoint as parsing runs (postgres:5434/...).
         'dburl' => "postgres:5434/#{asap_data_db_name_from_env!(h_env)}"
       }
-      h_attrs['scfair_genes'] = scfair_export_gene_policy(project) if scfair
+      if policy
+        h_attrs['gene_policy'] = policy
+        # Passed to the exporter (--scfair_genes); KEEP_ALL writes every row, like a loom without repeats.
+        h_attrs['scfair_genes'] = policy if Scfair::GenePolicy.reduces?(policy)
+      end
 
       last_run = Run.where(project_id: project.id, step_id: step.id).order(id: :desc).first
       h_run = {
@@ -4757,7 +4815,7 @@ module Basic
       run = Run.new(h_run)
       run.save!
       logger.info(
-        "[find_or_start_h5ad_export] created Run##{run.id} for #{loom_rel} scfair_genes=#{h_attrs['scfair_genes']} " \
+        "[find_or_start_h5ad_export] created Run##{run.id} for #{loom_rel} gene_policy=#{h_attrs['gene_policy']} " \
         "using #{runtime_docker_image.full_name} (project version_id=#{project.version_id})"
       )
 
@@ -4796,7 +4854,7 @@ module Basic
       run.reload
       {
         run: run,
-        h5ad_status: h5ad_export_status(project, loom_rel, run: run, scfair: scfair),
+        h5ad_status: h5ad_export_status(project, loom_rel, run: run),
         error: nil
       }
     end

@@ -725,12 +725,12 @@ class SlurmJobMonitorJob < ApplicationJob
     FinalizeProjectPublicationJob.perform_later(project.id)
   end
 
-  # A scFAIR H5AD export finished outside publication (which validates it by itself): validate the file so the
-  # compliance page can show the result.
+  # An H5AD export finished outside publication (which validates it by itself): validate the file against scFAIR so
+  # the compliance page can show the result, for a project that went through compliance.
   def maybe_validate_scfair_h5ad!(run, project)
     return if project.nil? || project.publishing?
     return unless run.step&.name.to_s == 'export_h5ad' && run.reload.status_id.to_i == 3
-    return if Basic.h5ad_export_run_scfair_genes(run).blank?
+    return unless project.compliance_validation_run?
 
     ScfairH5adValidationJob.perform_later(run.id)
   rescue StandardError => e

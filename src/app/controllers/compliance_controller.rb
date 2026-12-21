@@ -10,6 +10,7 @@ class ComplianceController < ApplicationController
   include ScfairSchemaRules
   include ComplianceHelpers
   include ComplianceFixAnnotChanges
+  include GenePolicyChoice
 
   before_action :set_project, only: %i[validate_project show_project_result fix_project apply_project_fix project_metadata_fields project_status
                                        set_gene_policy]
@@ -586,42 +587,44 @@ class ComplianceController < ApplicationController
   end
 
   # POST /compliance/projects/:id/gene_policy
-  # Stores how the scFAIR H5AD export handles genes sharing an Ensembl ID (Scfair::GenePolicy). With export=1, also
-  # starts the scFAIR export of every matrix loom. A changed choice re-validates the loom, whose gene ID checks
-  # depend on it. export=1 without a choice only exports (the box offers no choice when every gene has its own
-  # Ensembl ID).
+  # Stores how the H5AD export handles genes sharing an Ensembl ID or not found in Ensembl (Scfair::GenePolicy). With
+  # export=1, also starts the export (output.h5ad) of every matrix loom. A changed choice re-validates the loom, whose
+  # gene ID checks depend on it. export=1 without a choice only exports (the box offers no choice when every gene has
+  # its own Ensembl ID, or uses the saved one).
   def set_gene_policy
     compliance_url = project_path(@project, view: 'compliance')
     policy = params[:scfair_gene_policy].to_s
-    # "Export scFAIR H5AD" of a dataset whose genes each have their own Ensembl ID: no choice to store (the export
-    # uses the default, which changes nothing there).
     export_only = policy.blank? && params[:export].present?
     unless export_only || Scfair::GenePolicy.valid?(policy)
       redirect_to compliance_url, flash: { scfair_alert: 'Choose how to handle genes sharing an Ensembl ID.' }
       return
     end
-    if @project.public? && !admin?
+    unless export_only || can_choose_gene_policy?(@project)
       redirect_to compliance_url, flash: { scfair_alert: 'The gene handling of a public project cannot be changed.' }
       return
     end
-
-    changed = !export_only && @project.scfair_gene_policy != policy
-    if changed
-      @project.update!(scfair_gene_policy: policy, being_validated: true)
-      ScfairValidationJob.perform_later(@project.id)
+    unless export_only || Scfair::GenePolicy.selectable?(policy, @project)
+      redirect_to compliance_url,
+                  flash: { scfair_alert: 'Keeping every row is not scFAIR-compliant, so it is not possible for a public project.' }
+      return
     end
+
+    changed = !export_only && save_project_gene_policy!(@project, policy)
     notices = []
-    notices << "Genes sharing an Ensembl ID: #{Scfair::GenePolicy.label(policy).downcase}. Validation is running." if changed
+    if changed
+      notices << "Gene handling: #{Scfair::GenePolicy.label(policy).downcase}."
+      notices << 'Validation is running.' if @project.reload.being_validated
+    end
 
     alerts = []
     if params[:export].present?
-      started, failed = start_scfair_h5ad_exports(@project)
-      notices << "scFAIR H5AD export started for #{started} #{started == 1 ? 'file' : 'files'}." if started.positive?
+      started, failed = start_h5ad_exports(@project)
+      notices << "H5AD export started for #{started} #{started == 1 ? 'file' : 'files'}." if started.positive?
       alerts.concat(failed)
     end
     notices << 'Nothing changed.' if notices.empty? && alerts.empty?
 
-    # Shown in the scFAIR-compliant H5AD box (the project page has no general flash area).
+    # Shown in the H5AD export box (the project page has no general flash area).
     flash[:scfair_notice] = notices.join(' ') if notices.any?
     flash[:scfair_alert] = alerts.join(' ') if alerts.any?
     redirect_to compliance_url
@@ -1211,30 +1214,30 @@ class ComplianceController < ApplicationController
 
   # load_validation_result is provided by ComplianceHelpers concern
 
-  # Find the primary loom file for validation (parsing/output.loom)
-  # Starts (or reuses) the scFAIR H5AD export of every matrix loom; a file already exported but not validated yet
-  # is validated. Returns [number of exports started or running, error messages].
-  def start_scfair_h5ad_exports(project)
+  # Starts (or reuses) the H5AD export of every matrix loom, with the project's gene choice; a file already exported
+  # but not validated yet is validated. Returns [number of exports started or running, error messages].
+  def start_h5ad_exports(project)
     user_id = current_user&.id || project.user_id
     started = 0
     failed = []
     Basic.project_matrix_loom_rels(project).each do |loom_rel|
-      h5ad_rel = Basic.h5ad_rel_path_for_loom(loom_rel, scfair: true)
-      result = Basic.find_or_start_h5ad_export(Rails.logger, project, loom_rel, user_id, scfair: true)
+      h5ad_rel = Basic.h5ad_rel_path_for_loom(loom_rel)
+      result = Basic.find_or_start_h5ad_export(Rails.logger, project, loom_rel, user_id)
       if result[:error].present? && result[:run].nil?
-        failed << "#{h5ad_rel}: #{result[:error]}"
+        failed << (result[:needs_gene_policy] ? result[:error] : "#{h5ad_rel}: #{result[:error]}")
       elsif result[:h5ad_status] == 'ready'
         ScfairH5adValidationJob.perform_later(result[:run].id) if result[:run] && Basic.scfair_h5ad_validation(result[:run]).nil?
       else
         started += 1
       end
     rescue StandardError => e
-      Rails.logger.error("[Compliance] scFAIR export of #{loom_rel} failed to start: #{e.class}: #{e.message}")
+      Rails.logger.error("[Compliance] H5AD export of #{loom_rel} failed to start: #{e.class}: #{e.message}")
       failed << "#{h5ad_rel}: #{e.message}"
     end
     [started, failed]
   end
 
+  # Find the primary loom file for validation (parsing/output.loom)
   def find_project_loom_path(project)
     return nil unless project.respond_to?(:key) && project.respond_to?(:user_id)
     return nil unless project.key.present? && project.user_id.present?

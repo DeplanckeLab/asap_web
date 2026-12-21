@@ -19,7 +19,7 @@ module Scfair
       ).call
     end
 
-    # gene_policy (Scfair::GenePolicy): set for a project loom whose genes the scFAIR H5AD export reduces to one row
+    # gene_policy (Scfair::GenePolicy): set for a project loom whose genes the H5AD export reduces to one row
     # per Ensembl ID; the loom's repeated and unknown gene IDs then pass, with a note.
     # fragments_path: the ATAC fragments file given to a standalone file check (a project reads its own).
     def initialize(file_path:, schema_id:, logger: Rails.logger, progress_cb: nil, project_compliance: false, remote_db: nil,

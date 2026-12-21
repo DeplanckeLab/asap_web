@@ -730,11 +730,11 @@ class ScfairVarCrossFieldValidatorTest < TestBaseWithoutFixtures
 
     without = check_for.call(nil)
     assert_equal 'failed', without[:status]
-    assert_match(/2 genes not found in Ensembl \(__unknown\); choose "Genes sharing an Ensembl ID"/, without[:message])
+    assert_match(/2 genes not found in Ensembl \(__unknown\); choose an option keeping one row per Ensembl ID in the H5AD export box/, without[:message])
 
     with = check_for.call('keep_first')
     assert_equal 'passed', with[:status]
-    assert_match(/2 genes not found in Ensembl, left out of the scFAIR H5AD/, with[:message])
+    assert_match(/2 genes not found in Ensembl, left out of the H5AD export/, with[:message])
   end
 
   # V1: genes from SARS-CoV-2 (schema.md var index and feature_reference)

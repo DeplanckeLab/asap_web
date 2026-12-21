@@ -501,6 +501,25 @@ It should print `updated: step:marker_enrich#125, std_method:seurat_log#343, std
   measured peak on the benchmark, and a job above its `--mem` can be killed: jobs now request
   1.5x the prediction, at least 1 GB more, capped at the largest node (`SlurmService.memory_request_mb`).
 
+## D13 -- One H5AD export per loom, gene choice at export
+
+The compliance page made a second export, `output.scfair.h5ad`, next to the `output.h5ad` of the
+downloads window. The two drifted apart (scFAIR checks the `output.h5ad` URL), so there is now one
+`output.h5ad` per loom. When a loom has genes sharing an Ensembl ID or not found in Ensembl, the
+export asks how to handle them (keep the most expressed row, sum, keep the first row, or keep every
+row, which is not scFAIR-compliant). It asks in the downloads window, the H5AD export box of the
+compliance page and next to the publication switch. Keeping every row is never offered for a
+public project or for publication. A visitor's export uses the saved choice, else keep the most
+expressed row. Every export of a project that went through compliance is validated against scFAIR.
+
+After the deploy, fold the existing `*.scfair.h5ad` files into `output.h5ad` (keeps the file made
+with the saved choice, else the newer one; archived projects are only listed):
+
+    docker compose exec website bin/rake h5ad:merge_scfair_exports           # dry run
+    docker compose exec website env APPLY=1 bin/rake h5ad:merge_scfair_exports
+
+On 2026-12-21 production had three such files (dz2k1m, 5snkpq, 17qtec); dev had none.
+
 ### Code-only changes (nothing to run)
 
 Cell filtering: the five QC values are read in parallel, and on production some reads fail

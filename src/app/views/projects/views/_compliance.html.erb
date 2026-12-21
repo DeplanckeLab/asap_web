@@ -160,7 +160,7 @@
     </div>
 
     <% unless @viewing_historical %>
-      <%= render 'compliance/scfair_h5ad_card', project: @project, validation_result: @validation_result %>
+      <%= render 'compliance/h5ad_export_card', project: @project %>
     <% end %>
 
     <% if compliance_report_uses_check_groups?(@validation_result) %>

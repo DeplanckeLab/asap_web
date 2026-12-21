@@ -7,13 +7,17 @@ export default class extends Controller {
   static values = {
     jsonUrl: String,
     exportUrl: String,
-    scfairUrl: String,
     statusIcons: Array
   }
 
   connect() {
     this.pollTimer = null
     this.latestItems = []
+    // Gene choice of the H5AD export (payload.gene_policy) and the loom whose choice box is open, kept across the
+    // re-renders of polling.
+    this.genePolicy = null
+    this.chooserLoom = null
+    this.chooserValue = null
     this.statusIconsByKey = {}
     ;(this.statusIconsValue || []).forEach((entry) => {
       if (entry && entry.key) this.statusIconsByKey[entry.key] = entry
@@ -125,17 +129,66 @@ export default class extends Controller {
     return `<i class="${this.escapeHtml(cfg.icon_base || "fas fa-circle")}${spin} ${this.escapeHtml(color)}" style="font-size: 12px;" title="${this.escapeHtml(cfg.label || key)}" aria-hidden="true"></i>`
   }
 
-  // scFAIR-compliant H5AD (one gene per Ensembl ID): downloaded here when exported, made on the compliance page.
-  scfairLineHtml(item) {
-    if (item.scfair_h5ad_status === "ready" && item.url_scfair_h5ad) {
-      return `<div class="mt-1 text-xs"><a href="${this.escapeHtml(item.url_scfair_h5ad)}" target="_blank" rel="noopener noreferrer" class="text-blue-700 hover:text-blue-900 hover:underline">Download scFAIR-compliant H5AD</a></div>`
-    }
-    if (!this.scfairUrlValue) return ""
-    return `<div class="mt-1 text-xs"><a href="${this.escapeHtml(this.scfairUrlValue)}" class="text-blue-700 hover:text-blue-900 hover:underline">Export scFAIR-compliant H5AD</a></div>`
+  h5adCellHtml(item) {
+    return this.plainH5adCellHtml(item) + this.genePolicyNoteHtml(item) + this.chooserHtml(item)
   }
 
-  h5adCellHtml(item) {
-    return this.plainH5adCellHtml(item) + this.scfairLineHtml(item)
+  policyLabel(key) {
+    const labels = (this.genePolicy && this.genePolicy.labels) || {}
+    return labels[key] || key
+  }
+
+  // Under a written export of a loom with genes sharing an Ensembl ID: the gene handling it used.
+  genePolicyNoteHtml(item) {
+    if (!item.gene_choice_needed || !item.h5ad_gene_policy || item.h5ad_status === "missing") return ""
+    const compliant = item.h5ad_gene_policy !== "keep_all"
+    const color = compliant ? "text-gray-500" : "text-orange-800"
+    return `<p class="mt-1 text-xs ${color}">${this.escapeHtml(this.policyLabel(item.h5ad_gene_policy))}</p>`
+  }
+
+  // Asks the owner how to handle genes sharing an Ensembl ID or not found in Ensembl before exporting.
+  needsChooser(item) {
+    return !!(item.gene_choice_needed && this.genePolicy && this.genePolicy.can_choose &&
+      Array.isArray(this.genePolicy.policies) && this.genePolicy.policies.length > 0)
+  }
+
+  chooserHtml(item) {
+    if (!this.chooserLoom || item.name !== this.chooserLoom) return ""
+    const policies = this.genePolicy.policies
+    const keys = policies.map((p) => p.key)
+    const fallback = keys.includes(this.genePolicy.chosen) ? this.genePolicy.chosen : this.genePolicy.default
+    const selected = keys.includes(this.chooserValue) ? this.chooserValue : fallback
+    const counts = this.geneIndexText(item.gene_index)
+    const options = policies.map((p) => {
+      const labelColor = p.compliant ? "text-gray-900" : "text-orange-800"
+      const recommended = p.key === this.genePolicy.default ? " (recommended)" : ""
+      return `<label class="flex items-start gap-2 cursor-pointer">
+          <input type="radio" name="h5ad_gene_policy" value="${this.escapeHtml(p.key)}" class="mt-0.5" data-h5ad-gene-policy ${p.key === selected ? "checked" : ""}>
+          <span><span class="font-medium ${labelColor}">${this.escapeHtml(p.label)}${recommended}</span>
+          <span class="block text-gray-600">${this.escapeHtml(p.description)}</span></span>
+        </label>`
+    }).join("")
+    const keepAllNote = keys.includes("keep_all") ? "" :
+      '<p class="text-gray-500">Keeping every row is not offered: the H5AD of a public project must be scFAIR-compliant.</p>'
+    return `<div class="mt-2 p-3 border border-gray-200 rounded-md bg-gray-50 text-xs space-y-2 max-w-md">
+        <p class="text-gray-700">Some genes share an Ensembl ID or were not found in Ensembl${counts}. scFAIR needs one row per Ensembl ID: how should the H5AD handle them?</p>
+        ${options}
+        ${keepAllNote}
+        <div class="flex gap-3 pt-1">
+          <button type="button" class="px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700" data-h5ad-export-confirm="${this.escapeHtml(item.name)}">Export</button>
+          <button type="button" class="px-3 py-1 bg-white border border-gray-300 text-gray-700 rounded hover:bg-gray-100" data-h5ad-export-cancel>Cancel</button>
+        </div>
+      </div>`
+  }
+
+  geneIndexText(index) {
+    if (!index) return ""
+    const parts = []
+    const ids = Number(index.n_repeated_ids || 0)
+    const unknown = Number(index.n_unknown || 0)
+    if (ids > 0) parts.push(`${ids} ${ids === 1 ? "ID" : "IDs"} on ${Number(index.n_repeated_rows || 0)} rows`)
+    if (unknown > 0) parts.push(`${unknown} not found`)
+    return parts.length ? ` (${parts.join(", ")})` : ""
   }
 
   plainH5adCellHtml(item) {
@@ -210,6 +263,8 @@ export default class extends Controller {
     const items = payload.files
     const dnaItems = payload.atac ? payload.dna_accessibility : []
     this.latestItems = items
+    if (payload.gene_policy) this.genePolicy = payload.gene_policy
+    this.lastPayload = payload
     this.bodyTarget.innerHTML = this.loomTableHtml(items) + this.dnaAccessibilityHtml(dnaItems)
     if (this.needsPolling(items)) this.startPolling()
     else this.stopPolling()
@@ -246,7 +301,7 @@ export default class extends Controller {
     }, 3000)
   }
 
-  async startExport(loomPath) {
+  async startExport(loomPath, genePolicy = null) {
     const exportUrl = this.exportUrlValue
     if (!exportUrl) {
       this.bodyTarget.insertAdjacentHTML("afterbegin", '<p class="text-red-600 mb-2">Missing export URL.</p>')
@@ -260,7 +315,7 @@ export default class extends Controller {
         "Content-Type": "application/json",
         "X-CSRF-Token": this.csrfToken()
       },
-      body: JSON.stringify({ input_loom: loomPath })
+      body: JSON.stringify(genePolicy ? { input_loom: loomPath, gene_policy: genePolicy } : { input_loom: loomPath })
     })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
@@ -272,18 +327,57 @@ export default class extends Controller {
   }
 
   handleBodyClick(event) {
+    const radio = event.target.closest("[data-h5ad-gene-policy]")
+    if (radio) {
+      this.chooserValue = radio.value
+      return
+    }
+    if (event.target.closest("[data-h5ad-export-cancel]")) {
+      event.preventDefault()
+      this.chooserLoom = null
+      this.rerender()
+      return
+    }
+    const confirmBtn = event.target.closest("[data-h5ad-export-confirm]")
+    if (confirmBtn) {
+      event.preventDefault()
+      event.stopPropagation()
+      const checked = this.bodyTarget.querySelector("[data-h5ad-gene-policy]:checked")
+      this.runExport(confirmBtn, confirmBtn.getAttribute("data-h5ad-export-confirm"), checked ? checked.value : null)
+      return
+    }
     const btn = event.target.closest("[data-h5ad-export-loom]")
     if (!btn) return
     event.preventDefault()
     event.stopPropagation()
     const loomPath = btn.getAttribute("data-h5ad-export-loom")
     if (!loomPath) return
+    const item = (this.latestItems || []).find((i) => i.name === loomPath)
+    if (item && this.needsChooser(item)) {
+      this.chooserLoom = loomPath
+      this.chooserValue = null
+      this.rerender()
+      return
+    }
+    this.runExport(btn, loomPath, null)
+  }
+
+  runExport(btn, loomPath, genePolicy) {
+    if (!loomPath) return
     btn.disabled = true
-    this.startExport(loomPath).catch((err) => {
+    this.startExport(loomPath, genePolicy).then(() => {
+      this.chooserLoom = null
+      this.rerender()
+    }).catch((err) => {
       btn.disabled = false
       const msg = err && err.message ? err.message : "Export failed to start."
       this.bodyTarget.insertAdjacentHTML("afterbegin", `<p class="text-red-600 mb-2">${this.escapeHtml(msg)}</p>`)
     })
+  }
+
+  rerender() {
+    if (!this.lastPayload) return
+    this.renderRows(this.lastPayload)
   }
 
   async loadAndShow() {

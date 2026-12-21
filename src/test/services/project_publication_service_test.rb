@@ -33,9 +33,15 @@ class ProjectPublicationServiceTest < ActiveSupport::TestCase
         nber_cols: 5
       )
     )
+    # The test loom is no HDF5 file: its gene IDs are given here (unique by default: no gene choice).
+    @gene_index = { 'n_genes' => 3, 'n_repeated_ids' => 0, 'n_repeated_rows' => 0, 'n_unknown' => 0 }
+    test_case = self
+    @original_loom_gene_index = Basic.method(:loom_gene_index)
+    Basic.define_singleton_method(:loom_gene_index) { |_project, _loom_rel| test_case.instance_variable_get(:@gene_index) }
   end
 
   teardown do
+    Basic.define_singleton_method(:loom_gene_index, @original_loom_gene_index) if @original_loom_gene_index
     ENV['USER_DATA_DIR'] = @prev_user_data_dir
     FileUtils.rm_rf(@tmp_root) if @tmp_root && File.exist?(@tmp_root)
   end
@@ -107,6 +113,28 @@ class ProjectPublicationServiceTest < ActiveSupport::TestCase
     @project.reload
     refute @project.publishing?
     assert_match(/parsing\/output.loom: Project version is required/, @project.publication_error)
+  end
+
+  # A public H5AD must be scFAIR-compliant: with genes sharing an Ensembl ID, keeping every row (or no choice) stops
+  # the publication before any export.
+  test 'prepare aborts when a loom needs a gene choice keeping one row per Ensembl ID' do
+    @gene_index = { 'n_genes' => 5, 'n_repeated_ids' => 1, 'n_repeated_rows' => 2, 'n_unknown' => 0 }
+    [nil, 'keep_all'].each do |policy|
+      @project.update!(scfair_gene_policy: policy)
+      @project.start_publishing!
+      Basic.stub(:ensure_h5ad_exports_for_project, ->(*) { flunk 'must not export' }) do
+        assert_equal 'aborted', ProjectPublicationService.prepare!(@project, user_id: @user.id, logger: Rails.logger)[:status]
+      end
+      assert_match(/keeping every row is not scFAIR-compliant/, @project.reload.publication_error)
+    end
+
+    @project.update!(scfair_gene_policy: 'sum')
+    @project.start_publishing!
+    Basic.stub(:ensure_h5ad_exports_for_project, ->(*_args, **_kw) { [{ loom_rel: @loom_rel, h5ad_status: 'pending' }] }) do
+      Basic.stub(:h5ad_export_status, 'pending') do
+        assert_equal 'waiting', ProjectPublicationService.prepare!(@project, user_id: @user.id, logger: Rails.logger)[:status]
+      end
+    end
   end
 
   test 'prepare is a no-op when the project is no longer being published' do

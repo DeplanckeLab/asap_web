@@ -17,7 +17,7 @@ module Scfair
     GENE_CHECKS = %w[feature_reference feature_name.index feature_type feature_chromosome index.release].freeze
     ATAC_CHECKS = %w[atac.index atac.feature_chromosome].freeze
 
-    # gene_policy (Scfair::GenePolicy, project loom only): the scFAIR H5AD export leaves the genes not found in Ensembl
+    # gene_policy (Scfair::GenePolicy, project loom only): the H5AD export leaves the genes not found in Ensembl
     # out, so the release check does not count them.
     # atac_features: true for mod['atac'].var of a .h5mu file (MultiomeStructureValidator); nil decides from the assays.
     # columns_only: only the checks of the feature columns, not those of the index alone nor of raw.var (the raw.var
@@ -27,7 +27,7 @@ module Scfair
       @field_values = field_values || {}
       @format = format.to_s
       @columns_only = columns_only
-      @gene_policy = @format == 'loom' && GenePolicy.valid?(gene_policy) ? gene_policy.to_s : nil
+      @gene_policy = @format == 'loom' && GenePolicy.reduces?(gene_policy) ? gene_policy.to_s : nil
       @lookup = lookup
       @reference_policy = FeatureReferenceTaxonPolicy.new(remote_lookup: lookup)
       @atac = atac_features.nil? ? AssayProjectTypeHelper.atac_feature_var?(@field_values, @format) : atac_features
@@ -644,8 +644,8 @@ module Scfair
       issues = []
       left_out = @gene_policy && unknown_ids.any?
       if unknown_ids.any? && !left_out
-        # A project loom: the scFAIR H5AD export leaves them out once the owner chooses the gene handling.
-        hint = @format == 'loom' ? '; choose "Genes sharing an Ensembl ID" in the scFAIR-compliant H5AD box to leave them out of the export' : ''
+        # A project loom: the H5AD export leaves them out once the owner chooses the gene handling.
+        hint = @format == 'loom' ? '; choose an option keeping one row per Ensembl ID in the H5AD export box to leave them out of the export' : ''
         issues << "#{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl (#{VarIndexValidator::UNKNOWN_ID})#{hint}"
       end
       covid_organism = covid_ids.any? ? @lookup.remote_organism_for_tax_id(extract_tax_id(covid_taxon)) : nil
@@ -695,7 +695,7 @@ module Scfair
         return
       end
 
-      note = left_out ? "; #{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl, left out of the scFAIR H5AD" : ''
+      note = left_out ? "; #{unknown_ids.size} #{unknown_ids.size == 1 ? 'gene' : 'genes'} not found in Ensembl, left out of the H5AD export" : ''
       message = "Var index identifiers are known for the organism at Ensembl release #{release} (#{gene_ids.size} features checked#{note})#{covid_note}"
       # SARS-CoV-2 genes that ASAP cannot look up are not verified: a warning (maintainer decision 8)
       covid_ids.any? && covid_organism.nil? ? record_warning(valid_checks, check_id, message) : record_pass(valid_checks, check_id, message)
@@ -763,7 +763,7 @@ module Scfair
       flagged_nonzero = []
       unflagged_zero = []
       values.each_with_index do |value, row|
-        # A project loom: the scFAIR H5AD export leaves the genes not found in Ensembl out (GenePolicy).
+        # A project loom: the H5AD export leaves the genes not found in Ensembl out (GenePolicy).
         next if @gene_policy && VarIndexValidator.unknown_id?(ids[row].to_s)
 
         if SpatialAssayHelper.truthy?(value)

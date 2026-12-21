@@ -102,6 +102,33 @@
           </label>
         </div>
         
+        <% if !@project.is_public? && !@project.publishing? && !@project.sandbox? &&
+              can_choose_gene_policy?(@project) && Basic.project_gene_choice_needed?(@project) %>
+          <%
+            chosen_policy = CompliancePipeline.project_gene_policy(@project)
+            selected_policy = Scfair::GenePolicy.reduces?(chosen_policy) ? chosen_policy : Scfair::GenePolicy::DEFAULT
+          %>
+          <fieldset class="border border-gray-200 rounded-md p-3 bg-white">
+            <legend class="text-sm font-medium text-gray-900 px-1">Genes sharing an Ensembl ID or not found in Ensembl</legend>
+            <p class="text-xs text-gray-600 mb-2">
+              The published H5AD must be scFAIR-compliant, with one row per Ensembl ID, so keeping every row is not
+              possible here. Genes not found in Ensembl are left out.
+            </p>
+            <div class="space-y-2">
+              <% Scfair::GenePolicy::REDUCING.each do |key| %>
+                <label class="flex items-start gap-2 text-sm cursor-pointer">
+                  <input type="radio" name="publication_gene_policy" value="<%= key %>" class="mt-1"
+                         data-public-toggle-target="genePolicy" <%= 'checked' if key == selected_policy %>>
+                  <span>
+                    <span class="font-medium text-gray-900"><%= Scfair::GenePolicy.label(key) %><%= ' (recommended)' if key == Scfair::GenePolicy::DEFAULT %></span>
+                    <span class="block text-xs text-gray-600"><%= Scfair::GenePolicy::POLICIES.dig(key, :description) %></span>
+                  </span>
+                </label>
+              <% end %>
+            </div>
+          </fieldset>
+        <% end %>
+
         <!-- Status message -->
         <div data-public-toggle-target="message" class="hidden">
           <p class="text-sm px-3 py-2 rounded" data-public-toggle-target="messageText"></p>

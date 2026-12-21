@@ -336,7 +336,7 @@ module ExternalCatalog
         validate_h5ad_or_raise!(project)
         mark_pipeline!(scfair_h5ad_valid: true)
       else
-        Basic.ensure_h5ad_exports_for_project(@logger, project, project.user_id)
+        Basic.ensure_h5ad_exports_for_project(@logger, project, project.user_id, default_policy: true)
         mark_pipeline!(h5ad_export: h5ad_export_ready?(project))
       end
       finalize_project_visibility!(project)

@@ -96,11 +96,11 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     assert_match(/ENSMUSG00000102439 on 3 rows/, check[:message])
     assert_match(/3 genes were not found in Ensembl and share the placeholder __unknown/, check[:message])
     assert_match(/one row per gene/, check[:message])
-    assert_match(/Genes sharing an Ensembl ID/, check[:message])
+    assert_match(/H5AD export box of the compliance page/, check[:message])
     refute_match(/__unknown on/, check[:message])
   end
 
-  # The project chose how the scFAIR H5AD export reduces its genes: the loom check passes and says what happens.
+  # The project chose how the H5AD export reduces its genes: the loom check passes and says what happens.
   test 'loom with a gene policy passes uniqueness with a note' do
     loom_path = Scfair::Rules.var_index_file_path('loom')
     result = validate({ "#{loom_path}#series" => LOOM_IDS }, format: 'loom', gene_policy: 'keep_max')
@@ -108,9 +108,18 @@ class ScfairVarIndexValidatorTest < TestBaseWithoutFixtures
     assert_empty result[:errors]
     check = result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }
     assert_equal 'passed', check[:status]
-    assert_equal 'The scFAIR H5AD export writes one row per Ensembl ID (2 genes): 1 Ensembl ID is shared by 3 rows ' \
+    assert_equal 'The H5AD export writes one row per Ensembl ID (2 genes): 1 Ensembl ID is shared by 3 rows ' \
                  '(the row with the most counts is kept); 3 genes not found in Ensembl are left out. ' \
                  'Choice: keep the most expressed row', check[:message]
+  end
+
+  # Keeping every row is no reduction: the loom keeps failing uniqueness, as without a choice.
+  test 'keep_all is not a gene policy for the loom check' do
+    loom_path = Scfair::Rules.var_index_file_path('loom')
+    result = validate({ "#{loom_path}#series" => LOOM_IDS }, format: 'loom', gene_policy: 'keep_all')
+    check = result[:valid_checks].find { |c| c[:field] == 'var.index.uniqueness' }
+    assert_equal 'failed', check[:status]
+    assert_match(/H5AD export box of the compliance page/, check[:message])
   end
 
   test 'gene policy needs at least one gene found in Ensembl, and does not apply to an H5AD' do

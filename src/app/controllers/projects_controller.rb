@@ -9,6 +9,7 @@ require 'set'
 
 class ProjectsController < ApplicationController
   include ComplianceHelpers
+  include GenePolicyChoice
 
   # Request parameters naming a file of the project (e.g. loom_file=parsing/output.loom). Actions join
   # them to the project directory, so they must be relative paths that stay inside it.
@@ -1879,6 +1880,30 @@ class ProjectsController < ApplicationController
     end
 
     if new_public_state && !@project.public?
+      # The gene handling chosen next to the switch: only a policy keeping one row per Ensembl ID (a public H5AD
+      # must be scFAIR-compliant). A changed choice re-validates the loom first.
+      policy = params[:gene_policy].to_s.presence
+      if policy
+        unless Scfair::GenePolicy.selectable?(policy, @project, publishing: true)
+          message = 'Keeping every row is not scFAIR-compliant: choose another gene handling to make the project public.'
+          respond_to do |format|
+            format.html { redirect_to project_path(@project, view: 'settings'), alert: message }
+            format.json { render json: { success: false, error: message, needs_gene_policy: true }, status: :unprocessable_entity }
+          end
+          return
+        end
+        save_project_gene_policy!(@project, policy)
+      end
+      if !Scfair::GenePolicy.reduces?(CompliancePipeline.project_gene_policy(@project)) &&
+         Basic.project_gene_choice_needed?(@project)
+        message = 'Choose how to handle genes sharing an Ensembl ID or not found in Ensembl before making the project public.'
+        respond_to do |format|
+          format.html { redirect_to project_path(@project, view: 'settings'), alert: message }
+          format.json { render json: { success: false, error: message, needs_gene_policy: true }, status: :unprocessable_entity }
+        end
+        return
+      end
+
       can_publish, reason = @project.can_be_public?
       unless can_publish
         respond_to do |format|
@@ -6129,13 +6154,14 @@ class ProjectsController < ApplicationController
       h5ad_path = rel_path.sub(/loom\z/, 'h5ad')
       export_run = nil
       h5ad_status = 'missing'
-      scfair_h5ad_status = 'missing'
+      gene_index = nil
+      gene_choice_needed = false
       begin
         if rel_path.to_s.match?(/\.loom\z/i)
           export_run = Basic.latest_h5ad_export_run(@project, rel_path)
           h5ad_status = Basic.h5ad_export_status(@project, rel_path, run: export_run)
-          scfair_run = Basic.latest_h5ad_export_run(@project, rel_path, scfair: true)
-          scfair_h5ad_status = Basic.h5ad_export_status(@project, rel_path, run: scfair_run, scfair: true)
+          gene_index = Basic.loom_gene_index(@project, rel_path)
+          gene_choice_needed = Scfair::GenePolicy.choice_needed?(gene_index)
         end
       rescue ArgumentError => e
         Rails.logger.warn("get_loom_files_json: h5ad status skipped for #{rel_path}: #{e.message}")
@@ -6154,9 +6180,10 @@ class ProjectsController < ApplicationController
         h5ad_run_id: export_run&.id,
         h5ad_status_id: export_run&.status_id,
         h5ad_error: Basic.h5ad_export_error(export_run, h5ad_status),
-        # scFAIR-compliant H5AD (one gene per Ensembl ID), made from the compliance page.
-        scfair_h5ad_status: scfair_h5ad_status,
-        url_scfair_h5ad: "#{server_url}#{get_file_project_path(@project.key, filename: Basic.h5ad_rel_path_for_loom(rel_path, scfair: true))}",
+        # Genes sharing an Ensembl ID or not found in Ensembl: the export needs a gene choice (Scfair::GenePolicy).
+        gene_choice_needed: gene_choice_needed,
+        gene_index: gene_choice_needed ? gene_index : nil,
+        h5ad_gene_policy: gene_choice_needed && export_run ? Basic.h5ad_export_run_gene_policy(export_run) : nil,
         content: h_annots_by_path[rel_path]
       )
     end
@@ -6169,6 +6196,7 @@ class ProjectsController < ApplicationController
       atac = compliance_atac_assay_present?(@project.cxg_validation_result)
       render json: {
         files: list_files,
+        gene_policy: gene_policy_payload(@project),
         atac: atac,
         dna_accessibility: atac ? dna_accessibility_download_entries(server_url) : []
       }
@@ -6188,9 +6216,23 @@ class ProjectsController < ApplicationController
     end
 
     user_id = current_user&.id || @project.user_id
-    result = Basic.find_or_start_h5ad_export(Rails.logger, @project, loom_rel, user_id)
+    # The owner (or an editor) picks the gene handling; a visitor's export uses the saved choice, else the default.
+    can_choose = can_choose_gene_policy?(@project)
+    policy = params[:gene_policy].to_s.presence
+    if policy && can_choose
+      unless Scfair::GenePolicy.selectable?(policy, @project)
+        return render json: { error: 'This gene handling cannot be chosen for this project.' }, status: :unprocessable_entity
+      end
+      save_project_gene_policy!(@project, policy)
+    end
+    result = Basic.find_or_start_h5ad_export(
+      Rails.logger, @project, loom_rel, user_id,
+      gene_policy: can_choose ? policy : nil, default_policy: !can_choose
+    )
     if result[:error].present? && result[:run].nil?
-      return render json: { error: result[:error], h5ad_status: result[:h5ad_status] }, status: :unprocessable_entity
+      return render json: {
+        error: result[:error], h5ad_status: result[:h5ad_status], needs_gene_policy: result[:needs_gene_policy]
+      }.compact, status: :unprocessable_entity
     end
 
     run = result[:run]

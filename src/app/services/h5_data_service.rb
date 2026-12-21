@@ -1051,6 +1051,34 @@ class H5DataService
     found
   end
 
+  # Gene IDs of a loom's var index (row_attrs/Accession), counted like Scfair::VarIndexValidator.gene_index_summary:
+  # { 'n_genes', 'n_repeated_ids', 'n_repeated_rows', 'n_unknown' }. One docker call; raises when it cannot run.
+  def self.loom_gene_index(h5_file, index_path = 'row_attrs/Accession')
+    script = <<~PYTHON
+      import collections, h5py, json, re, sys
+
+      unknown = re.compile(r'^__unknown(-[0-9]+)?$')
+      with h5py.File(sys.argv[1], 'r', locking=False) as f:
+          raw = f[sys.argv[2]][()]
+      ids = [(v.decode('utf-8', 'replace') if isinstance(v, bytes) else str(v)).strip() for v in raw]
+      counts = collections.Counter(i for i in ids if i)
+      repeated = {i: c for i, c in counts.items() if c > 1 and not unknown.match(i)}
+      print(json.dumps({
+          'n_genes': sum(counts.values()),
+          'n_repeated_ids': len(repeated),
+          'n_repeated_rows': sum(repeated.values()),
+          'n_unknown': sum(c for i, c in counts.items() if unknown.match(i)),
+      }))
+    PYTHON
+    stdout, stderr, status = Open3.capture3(
+      'docker', 'exec', '-i', ASAP_RUN_CONTAINER, 'python3', '-', h5_file.to_s, strip_leading_slash(index_path),
+      stdin_data: script
+    )
+    raise "loom_gene_index failed for #{h5_file}: #{stderr.presence || stdout}" unless status.success?
+
+    JSON.parse(stdout.to_s.lines.last.to_s)
+  end
+
   # Copy an existing metadata dataset to a new path. Fails if source is missing or target exists.
   def self.copy_metadata_dataset!(h5_file, source_path, target_path, already_locked: false)
     source = strip_leading_slash(source_path)

@@ -5354,7 +5354,7 @@ module Basic
     # Only successful runs count (a failed run stops early and says nothing about the cost of a full one). Since asap_run
     # v8.11 the methods tested on a million cells (large_dataset_ok, on the method or its step) stream their input, so
     # runs made with an older image do not describe them: those methods learn from v8.11+ runs only. Every method also
-    # gets the benchmark points of lib/pred_benchmarks.json (PredBenchmarks), measured on the v8.11 image.
+    # gets the benchmark points of lib/pred_benchmarks.json (PredBenchmarks), measured on the v8.11 to v8.13 images.
     STREAMED_SINCE_VERSION = [8, 11].freeze
 
     def get_run_stats version
@@ -5396,7 +5396,11 @@ module Basic
       end
 
       std_methods.each do |s|
-        PredBenchmarks.points_for(h_steps[s.step_id]&.name, s.name).each do |p|
+        # The command as create_runs builds it: StdMethod keys override the Step's (the benchmark "match" conditions)
+        step_cmd = Basic.safe_parse_json(h_steps[s.step_id]&.command_json, {})
+        method_cmd = Basic.safe_parse_json(s.command_json, {})
+        command = (step_cmd.is_a?(Hash) ? step_cmd : {}).merge(method_cmd.is_a?(Hash) ? method_cmd : {})
+        PredBenchmarks.points_for(h_steps[s.step_id]&.name, s.name, command: command).each do |p|
           h_run_stats[s.id][:runs].push({ :id => 'benchmark', :t => p['t'], :m => p['m_kb'], :c => PredBenchmarks.cpus,
                                           'nber_cols' => p['nber_cols'].to_i, 'nber_rows' => p['nber_rows'].to_i })
         end

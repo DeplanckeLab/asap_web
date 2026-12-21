@@ -88,7 +88,8 @@ class RunResourcePredictionTest < ActiveSupport::TestCase
     data = { "cpus" => 16, "points" => [
       { "step" => "tsne", "method" => "seurat", "aliases" => ["seurat_tsne"], "nber_cols" => 5000, "nber_rows" => 30000, "t" => 12.5, "m_kb" => 900_000, "status" => "ok" },
       { "step" => "tsne", "method" => "seurat", "nber_cols" => 1_000_000, "nber_rows" => 30000, "t" => nil, "m_kb" => nil, "status" => "timeout" },
-      { "step" => "umap", "method" => "seurat", "nber_cols" => 5000, "nber_rows" => 30000, "t" => 9.0, "status" => "ok" }
+      { "step" => "umap", "method" => "seurat", "nber_cols" => 5000, "nber_rows" => 30000, "t" => 9.0, "status" => "ok" },
+      { "step" => "umap", "method" => "seurat", "variant" => "other_input", "nber_cols" => 5000, "nber_rows" => 30000, "t" => 99.0, "status" => "ok" }
     ] }
     PredBenchmarks.stub(:data, data) do
       assert_equal 1, PredBenchmarks.points_for("tsne", "seurat").size
@@ -96,6 +97,34 @@ class RunResourcePredictionTest < ActiveSupport::TestCase
       assert_empty PredBenchmarks.points_for("tsne", "scanpy")
       assert_equal 1, PredBenchmarks.points_for("umap", "seurat").size
       assert_empty PredBenchmarks.points_for(nil, "seurat")
+    end
+  end
+
+  test "benchmark points: matched by the command when the method name is not the harness's" do
+    pt = ->(step, method, match) { { "step" => step, "method" => method, "match" => match, "nber_cols" => 5000, "nber_rows" => 30000, "t" => 2.0, "m_kb" => 1_000, "status" => "ok" } }
+    data = { "cpus" => 16, "points" => [
+      pt.call("cell_filtering", "filter_cols", { "program" => "filter.v8.py", "filter_mode" => "FilterCols" }),
+      pt.call("module_score", "seurat", { "program" => "ASAP.jar", "mode" => "ModuleScore" }),
+      pt.call("scaling", "seurat", { "program" => "scaling.v8.R" }),
+      pt.call("hvg", "vst", {})
+    ] }
+    # prod: cell filtering is "qc_plots", its Step or StdMethod holds the program and -T in opts
+    qc_plots = { "program" => "python3 /srv/filter.v8.py", "opts" => [{ "opt" => "-T", "value" => "FilterCols" }, { "opt" => "-o", "param_key" => "output_dir" }] }
+    PredBenchmarks.stub(:data, data) do
+      assert_equal 1, PredBenchmarks.points_for("cell_filtering", "qc_plots", command: qc_plots).size
+      assert_empty PredBenchmarks.points_for("cell_filtering", "qc_plots"), "no command: names only"
+      rows = qc_plots.merge("opts" => [{ "opt" => "-T", "value" => "FilterRows" }])
+      assert_empty PredBenchmarks.points_for("cell_filtering", "qc_plots", command: rows), "another -T mode"
+      assert_empty PredBenchmarks.points_for("gene_filtering", "qc_plots", command: qc_plots), "another step"
+      assert_empty PredBenchmarks.points_for("cell_filtering", "x", command: { "program" => "python3 /srv/old_filter.v8.py", "opts" => qc_plots["opts"] }),
+                   "the program must be the script itself"
+      jar = { "program" => "java -jar /srv/ASAP.jar -T ModuleScore" }
+      assert_equal 1, PredBenchmarks.points_for("module_score", "ms", command: jar).size, "-T in the program string"
+      assert_equal 1, PredBenchmarks.points_for("scaling", "seurat_v2", command: { "program" => "Rscript --vanilla scaling.v8.R" }).size
+      assert_empty PredBenchmarks.points_for("scaling", "scanpy", command: { "program" => "python3.12 scaling.v8.py" })
+      assert_empty PredBenchmarks.points_for("hvg", "other", command: { "program" => "Rscript hvg.v8.R" }), "an empty match never matches"
+      assert_equal 1, PredBenchmarks.points_for("hvg", "vst", command: { "program" => "Rscript hvg.v8.R" }).size
+      refute PredBenchmarks.command_match?({ "program" => "filter.v8.py", "unknown" => "x" }, qc_plots), "unknown condition"
     end
   end
 

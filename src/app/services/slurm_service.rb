@@ -10,6 +10,21 @@ class SlurmService
     slurm_job_id.to_s.match?(JOB_ID_RE)
   end
 
+  # --mem from the predicted RAM. The models fit one power law per method and predict down to 0.65x the measured
+  # peak (benchmark of 5,000 to 1,000,000 cells, 21 Dec 2026); a job above its --mem can be killed. So the request is
+  # 1.5x the prediction, at least 1 GB more, and never more than the largest node (a request above every node would
+  # never be scheduled). nil without a positive prediction.
+  MEM_MARGIN_FACTOR = 1.5
+  MEM_MARGIN_MIN_MB = 1024
+
+  def self.memory_request_mb(predicted_ram_kb, max_node_mb: nil)
+    predicted_mb = predicted_ram_kb.to_f / 1024.0
+    return nil unless predicted_mb.positive? && predicted_mb.finite?
+
+    mb = [predicted_mb * MEM_MARGIN_FACTOR, predicted_mb + MEM_MARGIN_MIN_MB].max.ceil
+    max_node_mb.to_i.positive? ? [mb, max_node_mb.to_i].min : mb
+  end
+
   class SlurmError < StandardError; end
 
   def initialize(logger: Rails.logger)
@@ -33,7 +48,7 @@ class SlurmService
     # still applies.
     predicted_ram_kb = run.pred_max_ram.to_i
     memory_mb = if predicted_ram_kb.positive?
-      (predicted_ram_kb.to_f / 1024.0).ceil
+      self.class.memory_request_mb(predicted_ram_kb, max_node_mb: max_node_memory_mb)
     elsif options.key?(:memory_mb) && !options[:memory_mb].nil?
       # Explicit override only (tests / callers). Do not use run.max_ram here:
       # that is measured usage from a finished run, not a prediction.
@@ -55,7 +70,7 @@ class SlurmService
 
     @logger.info("[SlurmService] Resource requirements for Run##{run_id}:")
     @logger.info("  - CPUs: #{cores} (from nber_cores: #{run.nber_cores})")
-    @logger.info("  - Memory: #{memory_mb ? "#{memory_mb}MB" : "unconstrained (no --mem)"} (predicted_kb: #{run.pred_max_ram}, actual_mb: #{run.max_ram})")
+    @logger.info("  - Memory: #{memory_mb ? "#{memory_mb}MB" : "unconstrained (no --mem)"} (predicted_kb: #{run.pred_max_ram} x #{MEM_MARGIN_FACTOR}, actual_mb: #{run.max_ram})")
     @logger.info("  - Time limit: #{time_limit}s (#{time_limit / 60}min) (predicted: #{run.pred_process_duration.inspect}, min #{min_walltime}s)")
     
     if options[:check_resources] != false
@@ -425,6 +440,16 @@ class SlurmService
 
   # Returns true if at least 10% of total node memory is still free.
   # Used as the submission gate when no RAM prediction is available.
+  # Memory of the largest node (MB, sinfo %m); nil when sinfo fails.
+  def max_node_memory_mb
+    out = `sinfo -h -o "%m" 2>&1`
+    return nil unless $?.success?
+
+    out.split("\n").map { |line| parse_memory_availability(line.strip) }.max
+  rescue StandardError
+    nil
+  end
+
   def node_has_free_memory_headroom?
     free_result  = `sinfo -h -o "%e" 2>&1`
     total_result = `sinfo -h -o "%m" 2>&1`

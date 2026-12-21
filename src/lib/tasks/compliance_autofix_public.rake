@@ -25,6 +25,9 @@ class AutofixPublicRun
   BACKUP_SUFFIX = '.bak-autofix'
   EXPORT_TIMEOUT = 8.hours
   IDLE_TIMEOUT = 30.minutes
+  # ASAP validates every finished export by itself (SlurmJobMonitorJob queues ScfairH5adValidationJob): its result is
+  # awaited, and only run here when it has not appeared after this long.
+  H5AD_VALIDATION_WAIT = 30.minutes
   POLL_SECONDS = 30
   QUIET_TZ = 'America/New_York'
 
@@ -100,7 +103,8 @@ class AutofixPublicRun
     Array(result[:remaining]).first(10).each { |m| log("    remaining: #{m.to_s[0, 300]}") }
   end
 
-  # Exports the loom again (its fixed metadata make the H5AD stale), waits, then validates the new file.
+  # Exports the loom again (its fixed metadata make the H5AD stale), waits, then reads the validation ASAP makes of the
+  # new file.
   def reexport!(project, loom_rel)
     result = Basic.find_or_start_h5ad_export(Rails.logger, project, loom_rel, project.user_id, default_policy: true)
     run = result[:run]
@@ -121,10 +125,23 @@ class AutofixPublicRun
       log("  #{loom_rel}: run #{run.id} failed: #{run.error.to_s[0, 300]}")
       return :failed
     end
-    ScfairH5adValidationJob.perform_now(run.id)
-    validation = Basic.scfair_h5ad_validation(run)
+    validation = h5ad_validation(run)
     log("  #{loom_rel}: exported; H5AD #{validation.nil? ? 'not validated' : (validation['valid'] ? 'valid' : "#{validation['errors_count']} error(s)")}")
     :exported
+  end
+
+  # The result of the H5AD validation queued when the export finished; run here only when it does not come.
+  def h5ad_validation(run)
+    deadline = Time.current + H5AD_VALIDATION_WAIT
+    until (validation = Basic.scfair_h5ad_validation(run))
+      if Time.current > deadline
+        log("  run #{run.id}: no H5AD validation after #{H5AD_VALIDATION_WAIT / 60} min: validating here")
+        ScfairH5adValidationJob.perform_now(run.id)
+        return Basic.scfair_h5ad_validation(run)
+      end
+      sleep POLL_SECONDS
+    end
+    validation
   end
 
   def archive_again!(project)

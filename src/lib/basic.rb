@@ -64,11 +64,12 @@ module Basic
     '.h5ad' => 'H5AD',
     '.rds' => 'RDS'
   }.freeze
-  INTEGRATION_METHODS = %w[harmony cca rpca uncorrected].freeze
+  INTEGRATION_METHODS = %w[harmony cca rpca scvi uncorrected].freeze
   INTEGRATION_METHOD_LABELS = {
     'harmony' => 'Harmony',
     'cca' => 'CCA',
     'rpca' => 'RPCA',
+    'scvi' => 'scVI',
     'uncorrected' => 'Uncorrected'
   }.freeze
 
@@ -7865,8 +7866,8 @@ module Basic
     end
 
     # Why a method is closed from large_dataset_min_cells cells, by StdMethod name (other methods: not tested).
-    # Integration (Harmony, CCA, RPCA, Uncorrected) is not a method row and never reaches this gate: integration.v8.R
-    # refuses CCA / RPCA above 200,000 cells itself.
+    # Integration (Harmony, CCA, RPCA, scVI, Uncorrected) is not a method row and never reaches this gate:
+    # integration.v8.R runs CCA / RPCA above 50,000 cells on a sketch of the cells itself.
     LARGE_DATASET_CLOSED_REASONS = {
       'deseq2' => 'it loads the whole matrix into memory'
     }.freeze

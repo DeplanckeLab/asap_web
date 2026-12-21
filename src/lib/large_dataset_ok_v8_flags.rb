@@ -23,8 +23,9 @@ require_relative 'filter_v8_python_std_methods'
 # Not flagged: DESeq2 (kept in memory by decision), the legacy gene_filtering methods that run R/filtering.R (Brennecke
 # hvg, m3drop: they load the whole matrix; superseded by the hvg step) and other steps not tested.
 # Not concerned: integration. It makes a new project through the Parsing method `integration` (the Harmony / CCA /
-# RPCA / Uncorrected choice is a project attribute, not a method row) and never goes through the size gate; Harmony
-# took 79 min / 12 GB at 1.07M cells, and integration.v8.R refuses CCA / RPCA above 200,000 cells.
+# RPCA / scVI / Uncorrected choice is a project attribute, not a method row) and never goes through the size gate;
+# Harmony took 79 min / 12 GB at 1.07M cells, and from January 2027 integration.v8.R runs CCA / RPCA above 50,000
+# cells on a sketch of 5,000 cells per batch.
 module LargeDatasetOkV8Flags
   VERSION_ID = 8
   STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge marker_enrich module_score].freeze

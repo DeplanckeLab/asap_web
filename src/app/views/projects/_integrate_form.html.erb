@@ -14,12 +14,13 @@
             ['Harmony', 'harmony'],
             ['CCA', 'cca'],
             ['RPCA', 'rpca'],
+            ['scVI', 'scvi'],
             ['Uncorrected', 'uncorrected']
           ], 'harmony'),
           id: "integrate_method",
           class: "w-full max-w-xs px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white",
           required: true %>
-    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Method used to integrate the selected projects into a single dataset.</p>
+    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Method used to integrate the selected projects into a single dataset. Above 50,000 cells, CCA and RPCA integrate a sketch of 5,000 cells per batch and project the other cells onto it. scVI needs raw counts.</p>
   </div>
 
   <!-- Number of PCs -->
@@ -35,7 +36,7 @@
            value="50"
            class="w-full max-w-xs px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white"
            required>
-    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Used by Harmony, CCA, and RPCA (ignored for uncorrected). Default: 50.</p>
+    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Used by Harmony, CCA, RPCA and scVI (ignored for uncorrected). Default: 50.</p>
   </div>
 
   <!-- Projects to Integrate -->
@@ -95,7 +96,7 @@
       </table>
     </div>
     <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
-      Only metadata with at least two categories are listed. For Harmony, CCA, and RPCA, choose
+      Only metadata with at least two categories are listed. For Harmony, CCA, RPCA and scVI, choose
       <strong>None</strong> to treat each source project as its own batch when no suitable column exists.
     </p>
   </div>

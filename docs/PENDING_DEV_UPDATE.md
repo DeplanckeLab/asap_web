@@ -52,7 +52,7 @@ Dev and production run on the same host and share:
 | D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
 | D6 genome sequence lists | one list per assembly: latest of each organism loaded 18 December (1,032 lists), older assemblies loading (log `/data/asap2_test/dumps/d6_genome_sequences_per_assembly_20261218_125441.log`) |
 | D8 asap_run v8.12, D9 predictions code | done (18 December, deployed to both instances 23:14) |
-| D10-D12 (January release) | to do |
+| D10-D15 (January release) | to do |
 
 ---
 
@@ -203,7 +203,8 @@ What the tasks change:
   the legacy R gene filtering methods (`R/filtering.R`: Brennecke `hvg`, `m3drop`) stay
   closed above 100,000 cells; if those two are no longer used, they can be marked
   `obsolete`. Integration (a new project from several, Parsing method `integration`) has
-  no size gate: `integration.v8.R` refuses CCA and RPCA above 200,000 cells itself.
+  no size gate: `integration.v8.R` refuses CCA and RPCA above 200,000 cells itself (from
+  v8.13, D15: it runs them on a sketch above 50,000 cells).
   The task prints `missing:` for a step or method it does not find: check that list.
 
 ---
@@ -565,6 +566,41 @@ application time zone). With `LIVE_ONLY=1` and `ONLY=<key>`, they can be combine
 - A Solid Queue task (`refresh_pred_models`, production section of `src/config/recurring.yml`) rebuilds these files
   every night when `ASAP_PRED_MODELS_REFRESH=1`. **Never set this flag on dev**: dev would overwrite production's
   models with models of dev's runs. It is set on production only (production step 27).
+
+## D14 -- Find markers runs Wilcoxon; the approximate t-test is obsolete
+
+- Find markers (step `markers`, method `asap_markers`) ran `de_approx.v8.py --method t_test_approx`.
+  It now runs `de.v8.py --method wilcoxon` (Seurat FindAllMarkers' default test), which reads the
+  same gene-chunked copy of large looms. Same `cat_N.tsv` files, columns and `output.json`. At
+  1 million cells x 12 clusters: 87 s / 3.8 GB instead of 289 s / 5.6 GB (copy already built).
+- The DE method "Approximate t-test (Welch)" (`t_test_approx`) is marked obsolete: the forms no
+  longer offer it, and its past runs keep their method. The t-test computes the same Welch test,
+  through the same copy: at 1 million cells, 55 s against 254 s (Wilcoxon, the default: 71 s).
+
+Run on dev (synced to production by the deploy), after D10 (the new commands need the v8.13 image
+pinned on dev):
+
+```bash
+docker compose exec website bin/rake reference_data:markers_v8_std_methods
+docker compose exec website bin/rake reference_data:de_t_test_approx_v8_std_methods
+```
+
+The first should print `updated:   step:markers#<id>, std_method:asap_markers#<id>`; the second a
+summary with `updated: ["std_method:t_test_approx#<id>"]`.
+
+## D15 -- Integration: scVI, CCA and RPCA on large projects (code and image only)
+
+- The integrate-projects form offers scVI (scvi-tools 1.5.3, CPU PyTorch). It needs raw counts. On
+  the benchmark it takes about 15 minutes from 100,000 to 1 million cells (the number of training
+  epochs shrinks as cells grow), with at most 3.9 GB of memory for the scVI part.
+- CCA and RPCA ran out of time on large projects (exact CCA: 57 min at 50,000 cells) and were
+  refused above 200,000 cells. Above 50,000 cells they now integrate a sketch of 5,000 cells per
+  batch (Seurat v5 `SketchData` / `ProjectIntegration`) and project the other cells onto it; the
+  run's warnings say so. At 50,000 cells the sketch took 9 min / 2.9 GB (CCA) and 8 min / 3.1 GB
+  (RPCA), against 57 min / 12.7 GB and 12.5 min / 11.3 GB exact, with the same cell-type
+  separation and as good or better batch mixing.
+- Both come with the v8.13 image of D10 (`Dockerfile.v8.13` adds a separate Python environment,
+  `/opt/scvi_env`, for scVI: about 1.8 GB more). Nothing else to run.
 
 ### Code-only changes (nothing to run)
 

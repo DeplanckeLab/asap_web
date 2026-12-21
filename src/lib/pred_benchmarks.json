@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-21T11:25:22",
- "image": "asap_run:bench-v8.11 (Dockerfile.v8.11 at asap_run fa9ee04, built locally); asap_run:bench-v8.12 (Dockerfile.v8.12 at asap_run 1ebec5f, built locally; scripts as in the deployed fabdavid/asap_run:v8.12); asap_run:bench-v8.13 (Dockerfile.v8.13 at asap_run 5e475e0, built locally; pca.v8.py reads small chunks on 2 threads)",
+ "generated": "2026-12-21T11:32:03",
+ "image": "asap_run:bench-v8.11 (Dockerfile.v8.11 at asap_run fa9ee04, built locally); asap_run:bench-v8.12 (Dockerfile.v8.12 at asap_run 1ebec5f, built locally; scripts as in the deployed fabdavid/asap_run:v8.12); asap_run:bench-v8.13 (Dockerfile.v8.13 at asap_run a916393, built locally from its pre-rebase twin 5e475e0, same pca.v8.py: reads small chunks on 2 threads)",
  "cpus": 16,
  "genes": 30000,
  "fixture": "bench/pred/make_fixture.py: synthetic Poisson counts, 12 cell types, 8 samples (2 batches), median depth 1,500, ~95% zeros; LogNormalize layer, 2,000 HVG, 50-D PCA, clusters precomputed",

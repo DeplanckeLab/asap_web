@@ -21,6 +21,13 @@ production:
   expire_unfinished_compliance_uploads:
     command: "ComplianceUnfinishedUploads.expire!"
     schedule: every hour at minute 37
+  # Prediction training data and JSON models (as rake build_pred_models, without the R models), which also feed the
+  # Method scalability page. Does nothing unless ASAP_PRED_MODELS_REFRESH=1 (production's .env only: dev shares the
+  # models folder). Not in the development section on purpose.
+  refresh_pred_models:
+    class: PredModelsRefreshJob
+    queue: default
+    schedule: every day at 3:17am
 
 development:
   clear_solid_queue_finished_jobs:

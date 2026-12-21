@@ -192,6 +192,7 @@ Rails.application.routes.draw do
   end
   resources :std_methods do
     patch :index_filters, on: :collection
+    get :scalability, on: :collection
   end
   resources :statuses
   resources :guided_tours do

@@ -6,6 +6,10 @@
       <p class="mt-2 text-gray-600 dark:text-gray-300">
         Manage standard methods available in ASAP.
       </p>
+      <p class="mt-2 text-sm">
+        <%= link_to 'Method scalability: run time and memory by number of cells', scalability_std_methods_path,
+                    class: 'text-gray-700 underline hover:text-gray-900' %>
+      </p>
     </div>
     <% if can_edit_synced_reference_data? %>
       <%

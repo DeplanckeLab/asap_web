@@ -124,5 +124,28 @@
       <% end %>
     </dl>
   </div>
-</div>
 
+  <% unless @std_method.obsolete %>
+    <div class="rounded-lg border border-gray-200 bg-white shadow-sm p-4 space-y-3">
+      <div class="flex items-center justify-between gap-4">
+        <h2 class="text-base font-semibold text-gray-900">Run time and memory by number of cells</h2>
+        <%= link_to 'All methods', scalability_std_methods_path, class: 'text-sm text-gray-600 hover:text-gray-800 shrink-0' %>
+      </div>
+      <% if @scalability %>
+        <% if @scalability[:data_date].present? %>
+          <p class="text-sm text-gray-500">Data of <%= l(Time.zone.parse(@scalability[:data_date]).to_date, format: :long) %>.</p>
+        <% end %>
+        <%= render 'scalability_key', data: @scalability %>
+        <%= tag.div class: 'grid grid-cols-1 lg:grid-cols-2 gap-4',
+                    data: { controller: 'method-scalability',
+                            method_scalability_data_value: @scalability.to_json,
+                            method_scalability_labels_value: false } do %>
+          <div class="w-full" style="min-height: 330px" data-method-scalability-target="panel" data-panel="0" data-measure="time"></div>
+          <div class="w-full" style="min-height: 330px" data-method-scalability-target="panel" data-panel="0" data-measure="ram"></div>
+        <% end %>
+      <% else %>
+        <p class="text-sm text-gray-500">No run or benchmark measurement of this method yet.</p>
+      <% end %>
+    </div>
+  <% end %>
+</div>

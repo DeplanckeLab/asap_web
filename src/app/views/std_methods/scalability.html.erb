@@ -1,0 +1,64 @@
+<% content_for :title, "Method scalability - ASAP" %>
+<div class="max-w-7xl mx-auto py-10 px-4 sm:px-6 lg:px-8 space-y-6">
+  <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+    <div>
+      <h1 class="text-3xl font-semibold text-gray-900 dark:text-white">Method scalability</h1>
+      <p class="mt-2 max-w-3xl text-gray-600 dark:text-gray-300">
+        Run time and peak memory of each analysis method against the number of cells, from the runs made on ASAP
+        <% if @version %>(version <%= @version.id %>)<% end %>
+        and from a benchmark on synthetic data. ASAP predicts the cost of a run from the fitted model.
+      </p>
+      <% if @scalability && @scalability[:data_date].present? %>
+        <p class="mt-1 text-sm text-gray-500">Data of <%= l(Time.zone.parse(@scalability[:data_date]).to_date, format: :long) %>.</p>
+      <% end %>
+    </div>
+    <%= link_to 'Standard methods', std_methods_path, class: 'inline-flex items-center px-3 py-2 rounded-md border border-gray-200 text-sm text-gray-700 hover:bg-gray-50 shrink-0' %>
+  </div>
+
+  <% if @scalability.blank? || @scalability[:panels].empty? %>
+    <div class="rounded-lg border border-dashed border-gray-300 bg-white px-6 py-10 text-center text-gray-500">
+      No measurements yet.
+    </div>
+  <% else %>
+    <%= tag.div class: 'space-y-4', data: { controller: 'method-scalability',
+                                            method_scalability_data_value: @scalability.to_json,
+                                            method_scalability_measure_value: 'time' } do %>
+      <div class="rounded-lg border border-gray-200 bg-white shadow-sm p-4 space-y-3">
+        <div class="inline-flex rounded-md border border-gray-300 overflow-hidden" role="group" aria-label="Quantity shown">
+          <% [['time', 'Run time'], ['ram', 'Peak memory']].each_with_index do |(key, label), i| %>
+            <button type="button"
+                    class="px-4 py-2 text-sm font-medium <%= i.zero? ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 border-l border-gray-300' %>"
+                    aria-pressed="<%= i.zero? %>"
+                    data-method-scalability-target="button"
+                    data-action="method-scalability#show"
+                    data-method-scalability-measure-param="<%= key %>"><%= label %></button>
+          <% end %>
+        </div>
+        <%= render 'scalability_key', data: @scalability %>
+      </div>
+
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <% @scalability[:panels].each_with_index do |panel, i| %>
+          <section class="rounded-lg border border-gray-200 bg-white shadow-sm p-3">
+            <h2 class="px-1 text-base font-semibold text-gray-900"><%= panel[:title] %></h2>
+            <div class="w-full" style="min-height: 330px" data-method-scalability-target="panel" data-panel="<%= i %>"></div>
+            <% if panel[:no_data].present? %>
+              <p class="px-1 text-xs text-gray-500">No run yet: <%= panel[:no_data].join(', ') %>.</p>
+            <% end %>
+          </section>
+        <% end %>
+      </div>
+    <% end %>
+
+    <% if @scalability[:empty_steps].present? %>
+      <div class="rounded-lg border border-gray-200 bg-white shadow-sm p-4 text-sm text-gray-600">
+        <h2 class="font-semibold text-gray-900 mb-2">Steps without measurements</h2>
+        <ul class="list-disc pl-5 space-y-1">
+          <% @scalability[:empty_steps].each do |s| %>
+            <li><%= s[:title] %><% if s[:methods].present? %>: <%= s[:methods].join(', ') %><% end %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+  <% end %>
+</div>

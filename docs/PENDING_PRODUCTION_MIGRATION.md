@@ -8,7 +8,7 @@ What to run on dev first is in [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md).
 
 Run hand steps from `/srv/asap` with `docker compose exec website bin/rake ...`.
 
-Last updated: 2026-12-21 (steps 13-26, December 2026; steps 1-12 date from 2026-02-20)
+Last updated: 2026-12-21 (steps 13-27, December 2026; steps 1-12 date from 2026-02-20)
 
 ---
 
@@ -59,6 +59,7 @@ resumes after a failure).
 | optional | 22, 24 | `file_formats` rows; read-only re-validation report. |
 | optional | 15 | `./retag_asap_run_major.sh v8` |
 | after (next release) | 26 | `build_pred_models` (JSON models, benchmark points). |
+| after (next release) | 27 | `ASAP_PRED_MODELS_REFRESH=1` in production's `.env` (never dev's): nightly refresh of the JSON models. |
 
 Already done on production (2026-12-18): steps 1-6, 7-8, 10 (no candidate project left).
 
@@ -649,3 +650,24 @@ means the file is missing. A method with fewer than 3 usable runs loses its old 
 and R), which were trained on failed or pre-v8.11 runs, and shows "?" until it has some:
 without the benchmark file, that is most methods tested on a million cells, since
 production has few v8.11 runs yet. Details in dev D9.
+
+## Step 27 -- Nightly refresh of the prediction models
+
+**By hand on production, once:** add this line to production's `.env` (`/srv/asap/.env`), and to production's only.
+Dev reads the same models folder (`/data/asap/pred_models`) and must never write it.
+
+```bash
+ASAP_PRED_MODELS_REFRESH=1
+```
+
+Then recreate the containers that read `.env` (`docker compose up -d`). Every night at 3:17, Solid Queue then
+rebuilds `run_stats/<version>.json` and the JSON models with the code of `build_pred_models`, but not the R models
+(they need `docker run`; step 26 builds them). These files also feed the new public page
+`/std_methods/scalability` and the plot on each method's page. To check it at once, without waiting for the night:
+
+```bash
+docker compose exec website bin/rails runner 'p PredModelsRefreshJob.perform_now'
+```
+
+It prints, per version, the models written and removed. `nil` means the flag is not seen: the job logs
+"ASAP_PRED_MODELS_REFRESH is not set: nothing done" and writes nothing.

@@ -1,8 +1,8 @@
 class StdMethodsController < ApplicationController
   skip_before_action :authenticate_user!, only: [:index_filters], raise: false
   before_action :set_std_method, only: [:show, :edit, :update, :destroy]
-  before_action :ensure_admin!, except: [:index, :show, :index_filters]
-  before_action :ensure_synced_reference_data_writable!, except: [:index, :show, :index_filters]
+  before_action :ensure_admin!, except: [:index, :show, :index_filters, :scalability]
+  before_action :ensure_synced_reference_data_writable!, except: [:index, :show, :index_filters, :scalability]
 
   def index
     @versions = Version.where('id > 3').order(id: :desc)
@@ -33,6 +33,14 @@ class StdMethodsController < ApplicationController
   end
 
   def show
+    @scalability = MethodScalability.for_method(@std_method)
+  end
+
+  # Public: run time and peak memory against the number of cells for every live method of the current version, from the
+  # instance's runs and the benchmark (MethodScalability). Admins may look at another version with ?version_id=.
+  def scalability
+    @version = scalability_version
+    @scalability = MethodScalability.for_version(@version)
   end
 
   def new
@@ -76,6 +84,16 @@ class StdMethodsController < ApplicationController
 
   def std_methods_index_filters
     session[:std_methods_index_filters] ||= {}
+  end
+
+  def scalability_version
+    requested = params[:version_id].presence
+    if requested
+      scope = admin? ? Version.where('id > 3') : Version.activated.where('id > 3')
+      found = scope.find_by(id: requested)
+      return found if found
+    end
+    Version.latest_active
   end
 
   def set_std_method

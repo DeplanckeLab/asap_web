@@ -5431,25 +5431,30 @@ module Basic
       end
       build_versions = DockerBuild.pluck(:id, :tag).to_h { |id, tag| [id, docker_tag_version(tag)] }
 
-      all_runs = Run.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys, :status_id => 3).to_a +
-        DelRun.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys, :status_id => 3).to_a
-      all_runs.reject! { |r| r.process_duration.to_i == 0 }
+      # Only the columns used, not whole records: this also runs nightly in a Solid Queue worker (PredModelsRefreshJob),
+      # over every successful run and deleted run of the version.
+      run_cols = %i[id std_method_id process_duration max_ram nber_cores pred_params_json docker_build_id]
+      all_runs = [Run, DelRun].flat_map do |klass|
+        klass.joins(:project).where(:projects => {:version_id => version}, :std_method_id => h_run_stats.keys, :status_id => 3)
+             .pluck(*run_cols.map { |c| "#{klass.table_name}.#{c}" }).map { |row| run_cols.zip(row).to_h }
+      end
+      all_runs.reject! { |r| r[:process_duration].to_i == 0 }
 
       all_runs.each do |r|
-        next unless h_run_stats[r.std_method_id]
-        next if h_streamed[r.std_method_id] && !version_at_least?(build_versions[r.docker_build_id], STREAMED_SINCE_VERSION)
+        next unless h_run_stats[r[:std_method_id]]
+        next if h_streamed[r[:std_method_id]] && !version_at_least?(build_versions[r[:docker_build_id]], STREAMED_SINCE_VERSION)
 
         # runs.max_ram is in MB (GNU time %M / 1024 since e016b22e, and the SLURM monitor); the models and every
         # reader of a prediction use KB (display_mem(kb * 1024), SLURM --mem = KB / 1024)
-        h_tmp = {:id => r.id, :t => r.process_duration, :m => r.max_ram && (r.max_ram.to_f * 1024).round, :c => r.nber_cores || 1}
-        h_predict_params = Basic.safe_parse_json(r.pred_params_json, {})
+        h_tmp = {:id => r[:id], :t => r[:process_duration], :m => r[:max_ram] && (r[:max_ram].to_f * 1024).round, :c => r[:nber_cores] || 1}
+        h_predict_params = Basic.safe_parse_json(r[:pred_params_json], {})
         next unless h_predict_params.keys.size > 0
 
         h_predict_params.each_key do |k|
           h_tmp[k] = (['nber_cols', 'nber_rows'].include? k) ?  h_predict_params[k].to_i : h_predict_params[k]
         end
         if h_tmp['nber_cols'] and h_tmp['nber_rows'] and h_tmp['nber_cols'] != 0 and h_tmp['nber_rows'] != 0
-          h_run_stats[r.std_method_id][:runs].push(h_tmp)
+          h_run_stats[r[:std_method_id]][:runs].push(h_tmp)
         end
       end
 

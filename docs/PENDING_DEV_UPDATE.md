@@ -557,6 +557,15 @@ application time zone). With `LIVE_ONLY=1` and `ONLY=<key>`, they can be combine
       -e INCLUDE_UNVALIDATED=1 -e SKIP_VALIDATED_SINCE=2026-12-21 -e STATE_NAME=autofix_unvalidated_dry \
       website bash -lc 'bin/rake compliance:autofix_public >> log/compliance_autofix_unvalidated_dry.log 2>&1'
 
+## D15 -- Method scalability page, nightly model refresh (code only)
+
+- New public page `/std_methods/scalability` (linked from the std_methods list), and the same plot on each method's
+  page: run time and peak memory against the number of cells, from `run_stats/<version>.json` and the JSON models.
+  Dev shows production's files (the folder is shared).
+- A Solid Queue task (`refresh_pred_models`, production section of `src/config/recurring.yml`) rebuilds these files
+  every night when `ASAP_PRED_MODELS_REFRESH=1`. **Never set this flag on dev**: dev would overwrite production's
+  models with models of dev's runs. It is set on production only (production step 27).
+
 ### Code-only changes (nothing to run)
 
 Cell filtering: the five QC values are read in parallel, and on production some reads fail

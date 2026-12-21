@@ -2,10 +2,10 @@
 
 require_relative 'de_preview_v8_std_methods'
 
-# Upserts the v8 DE StdMethod t_test_approx (de_approx.v8.py Welch; streams large looms).
-#
-# Large DE inputs (>= Basic.large_dataset_min_cells) should only run this method
-# (StdMethod.obj_attrs_json large_dataset_ok; see LargeDatasetOkV8Flags).
+# Upserts the v8 DE StdMethod t_test_approx (de_approx.v8.py Welch), obsolete since January 2027:
+# de.v8.py's t_test computes the same Welch test and, like wilcoxon, streams the same gene-chunked
+# copy of large looms. At 1 million cells (copy already built) t_test_approx takes 254 s, t_test
+# 55 s, wilcoxon 71 s. The row stays so that existing runs keep their method; the forms hide it.
 module DeTTestApproxV8StdMethods
   VERSION_ID = 8
   STEP_NAME = 'de'
@@ -57,15 +57,15 @@ module DeTTestApproxV8StdMethods
         label: 'Approximate t-test (Welch)',
         short_label: 't-test approx',
         description:
-          'Welch t-test per gene with Benjamini–Hochberg FDR. Streams large dense looms via a ' \
-          'gene-chunked cache (scalable). Prefer this method for datasets with many cells.',
+          'Welch t-test per gene with Benjamini–Hochberg FDR, read through a gene-chunked copy ' \
+          'of the loom. Obsolete since January 2027: the t-test computes the same test faster.',
         link: template&.link.to_s,
         speed_id: template&.speed_id || 3,
         command_json: JSON.pretty_generate(STD_METHOD_COMMAND_JSON),
         attrs_json: JSON.pretty_generate(DePreviewV8StdMethods::PREVIEW_ATTRS.deep_dup),
         obj_attrs_json: JSON.pretty_generate(obj_attrs),
         attr_layout_json: template&.attr_layout_json.presence || '[]',
-        obsolete: false
+        obsolete: true
       }
       if template&.respond_to?(:version_id) && template.version_id.present?
         attrs[:version_id] = template.version_id

@@ -47,4 +47,13 @@ class DeLogTransformOptTest < ActiveSupport::TestCase
     assert_includes MarkersV8StdMethods::STD_METHOD_COMMAND_JSON['opts'], want
     assert_equal({ 1 => 'none', 2 => 'log10', 3 => 'log2', 4 => 'ln' }, Basic::DATA_TRANSFORMATION_NAMES)
   end
+
+  test 'Find markers runs de.v8.py Wilcoxon in FindAllMarkers mode' do
+    cmd = MarkersV8StdMethods::STD_METHOD_COMMAND_JSON
+    assert_equal 'python -u de.v8.py', cmd['program']
+    assert_equal 'python -u de.v8.py', MarkersV8StdMethods::STEP_COMMAND_JSON['program']
+    assert_includes cmd['opts'], { 'opt' => '--method', 'value' => 'wilcoxon' }
+    assert_includes cmd['opts'], { 'opt' => '--write-tsv', 'value' => 'true', 'valueless_flag' => true }
+    assert_nil(cmd['opts'].find { |o| %w[--group --group-2].include?(o['opt']) })
+  end
 end

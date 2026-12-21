@@ -2,9 +2,12 @@
 
 # Upserts the ASAP release v8 markers step and asap_markers StdMethod.
 #
-# v8+ Identify markers uses de_approx.v8.py FindAllMarkers (omit --group / --group-2)
-# with --method t_test_approx (Welch; streams large dense looms) and --write-tsv so each
-# category writes markers/<run_id>/cat_N.tsv.
+# v8+ Identify markers uses de.v8.py FindAllMarkers (omit --group / --group-2) with
+# --method wilcoxon (Seurat FindAllMarkers' default test; streams the gene-chunked copy of
+# large dense looms) and --write-tsv so each category writes markers/<run_id>/cat_N.tsv.
+# It used de_approx.v8.py --method t_test_approx until January 2027: same files and columns,
+# but at 1 million cells x 12 clusters Wilcoxon takes 87 s / 3.8 GB against 289 s / 5.6 GB
+# (gene-chunked copy already built).
 # Older docker images keep the Java FindMarkers asap_markers StdMethod.
 #
 # preview_cell_fraction is listed in predict_params so RAM/time prediction scales
@@ -43,16 +46,16 @@ module MarkersV8StdMethods
   STEP_COMMAND_JSON = {
     'host_name' => 'localhost',
     'docker_image' => 'asap_run',
-    'program' => 'python de_approx.v8.py',
+    'program' => 'python -u de.v8.py',
     'async' => true
   }.freeze
 
   STD_METHOD_COMMAND_JSON = {
-    'program' => 'python de_approx.v8.py',
+    'program' => 'python -u de.v8.py',
     'opts' => [
       { 'opt' => '-f', 'param_key' => 'groups_filename' },
       { 'opt' => '-o', 'param_key' => 'output_dir' },
-      { 'opt' => '--method', 'value' => 't_test_approx' },
+      { 'opt' => '--method', 'value' => 'wilcoxon' },
       { 'opt' => '--input-dataset', 'param_key' => 'input_matrix_dataset' },
       { 'opt' => '--group-dataset', 'param_key' => 'groups_dataset' },
       { 'opt' => '--is-count', 'value' => '#{input_matrix_is_count_table}' },

@@ -318,6 +318,11 @@
         <%= render partial: 'runs/pca_dimension_card', locals: { s: pca_dims } if pca_dims %>
       <% end %>
 
+      <%# JackStraw: Seurat's JackStraw plot and the PC p-values %>
+      <% if @run.status_id == 3 && @step&.name == JackstrawV8StdMethods::STEP_NAME && @jackstraw_plot %>
+        <%= render partial: 'runs/jackstraw_card', locals: { d: @jackstraw_plot } %>
+      <% end %>
+
       <% if @run && @step && !@step.has_std_view %>
         <%= render partial: 'projects/views/run_inner_command_card', locals: {
           run: @run,

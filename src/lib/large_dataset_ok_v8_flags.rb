@@ -18,6 +18,8 @@ require_relative 'filter_v8_python_std_methods'
 # - doublet_calling, per sample (required from 100,000 cells): scrublet 23 min / 8 GiB, DoubletFinder 2 h 03 / 44 GiB.
 # - gene_filtering (filter.v8.py FilterRows) 62 min / 1 GB.
 # - module_score (ASAP.jar ModuleScore, asap_run 11 Dec 2026): 10-11 min / 3-4 GB for 50-500 genes.
+# - jackstraw (jackstraw.v8.py, asap_run v8.13; benchmark of 21 Dec 2026, 1,000,000 cells, 2,000 variable genes, 100
+#   replicates, 16 CPUs): 55 s for 50 PCs, 63 s for 100, 70 s for 150, 84 s for 200, 19.2 GB each.
 # - ge and marker_enrich read gene lists (DE results, marker tables) and the gene sets in the database, never the cell
 #   matrix, so their cost does not depend on the number of cells.
 # Not flagged: DESeq2 (kept in memory by decision), the legacy gene_filtering methods that run R/filtering.R (Brennecke
@@ -48,6 +50,7 @@ module LargeDatasetOkV8Flags
     # aliases: names of rows created before the reference_data tasks renamed these methods (4-5 July 2026).
     { step_name: 'pca_sc', method_name: 'pca', aliases: %w[scanpy] },
     { step_name: 'pca_sc', method_name: 'seurat' },
+    { step_name: 'jackstraw', method_name: 'jackstraw' },
     { step_name: 'clustering', method_name: 'seurat_louvain' },
     { step_name: 'clustering', method_name: 'seurat_louvain_mlr' },
     { step_name: 'clustering', method_name: 'seurat_slm' },

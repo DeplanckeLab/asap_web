@@ -123,7 +123,8 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     specs = LargeDatasetOkV8Flags::STD_METHOD_SPECS
     [
       %w[de t_test_approx], %w[de wilcoxon], %w[umap seurat], %w[tsne scanpy], %w[normalization seurat_sct],
-      %w[clustering seurat_leiden], %w[pca_sc seurat], %w[doublet_calling scrublet]
+      %w[clustering seurat_leiden], %w[pca_sc seurat], %w[doublet_calling scrublet],
+      %w[jackstraw jackstraw] # 84 s for 200 PCs at 1M cells (benchmark of 21 Dec 2026)
     ].each do |step_name, method_name|
       assert_includes specs.map { |s| s.slice(:step_name, :method_name) }, { step_name: step_name, method_name: method_name }
     end

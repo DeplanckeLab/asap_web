@@ -217,6 +217,14 @@ class RunsController < ApplicationController
     rescue => e
       Rails.logger.error("[prepare_run_show_data] Error loading run data: #{e.message}")
     end
+
+    # JackStraw: Seurat's JackStraw plot and the PC p-values (runs/_jackstraw_card)
+    @jackstraw_plot = nil
+    if @step&.name == JackstrawV8StdMethods::STEP_NAME && @run.status_id == 3
+      output_mtime = File.exist?(output_json_file) ? File.mtime(output_json_file).to_i : nil
+      @jackstraw_plot = JackstrawPlotData.for_run(@run, project: @project, project_dir: @project_dir, h_res: @h_res,
+                                                  cache_version: output_mtime)
+    end
     
     # Get steps hash for display helpers
     @h_steps = {}

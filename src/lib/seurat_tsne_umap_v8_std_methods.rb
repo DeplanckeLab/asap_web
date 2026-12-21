@@ -1,17 +1,19 @@
 # frozen_string_literal: true
 
+require_relative "jackstraw_v8_std_methods"
+
 # Updates ASAP release v8 Seurat t-SNE / UMAP StdMethods (tsne.v8.R, umap.v8.R).
 module SeuratTsneUmapV8StdMethods
   VERSION_ID = 8
 
   NBER_PCS_EXPRESSIONS = {
-    "default_expression" => "min(50, #input_matrix.nber_rows|min)",
+    "default_expression" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DEFAULT_EXPRESSION,
     "max_val_expression" => "min(#input_matrix.nber_rows|min, 200)"
   }.freeze
 
   NBER_PCS_ATTR = {
     "nber_pcs" => {
-      "description" => "Number of PCA dimensions to use as input (omit in R to use all available PCs).",
+      "description" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DESCRIPTION,
       "label" => "Number of PCs from PCA to use",
       "type" => "int",
       "min_val" => 2,

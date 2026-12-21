@@ -297,6 +297,9 @@ application.register("plotly-figure", PlotlyFigureController)
 import MethodScalabilityController from "controllers/method_scalability_controller"
 application.register("method-scalability", MethodScalabilityController)
 
+import JackstrawPlotController from "controllers/jackstraw_plot_controller"
+application.register("jackstraw-plot", JackstrawPlotController)
+
 import ConfirmDeleteController from "controllers/confirm_delete_controller"
 application.register("confirm-delete", ConfirmDeleteController)
 console.log('Confirm delete controller registered')

@@ -1741,6 +1741,21 @@ module Basic
       opt.sub(/\A(-*)/) { "#{$1}no_" }
     end
 
+    # JackStraw run (set_run): the PCA run chosen as input_matrix gives the datasets the script reads. A PCA run the
+    # form does not offer (SCTransform data, unscaled input; JackstrawV8StdMethods.pca_unavailable_reason) fails the
+    # run with the reason.
+    def apply_jackstraw_pca_inputs!(h_var, h_res, pca_run)
+      reason = JackstrawV8StdMethods.pca_unavailable_reason(pca_run)
+      if reason
+        h_res[:error] = "JackStraw cannot run on this PCA: #{reason}."
+        return
+      end
+
+      inputs = JackstrawV8StdMethods.pca_run_inputs(pca_run)
+      h_var['pca_input_matrix_dataset'] = inputs[:input_dataset]
+      h_var['pca_variable_features_dataset'] = inputs[:features_dataset]
+    end
+
     # Resolve CLI arg/opt raw value: command_json entry value, then run attr, then std_method attr default.
     # Blank strings are treated as missing so attrs_json defaults still apply (e.g. form sending metric="").
     def command_json_resolve_param_raw(entry, h_var, std_method_attr)
@@ -7360,6 +7375,12 @@ module Basic
                 if filter_mdata.present?
                   h_var['filter_mdata'] = filter_mdata
                   logger.debug("filter_mdata from gene_filtering lineage: #{filter_mdata}")
+                end
+
+                # JackStraw: the input is a PCA run; the script reads the scaled layer and the variable genes that PCA
+                # was computed from (command_json param keys pca_input_matrix_dataset, pca_variable_features_dataset)
+                if step.name == JackstrawV8StdMethods::STEP_NAME
+                  apply_jackstraw_pca_inputs!(h_var, h_res, linked_run)
                 end
               end
 

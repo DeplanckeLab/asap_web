@@ -52,7 +52,7 @@ Dev and production run on the same host and share:
 | D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
 | D6 genome sequence lists | one list per assembly: latest of each organism loaded 18 December (1,032 lists), older assemblies loading (log `/data/asap2_test/dumps/d6_genome_sequences_per_assembly_20261218_125441.log`) |
 | D8 asap_run v8.12, D9 predictions code | done (18 December, deployed to both instances 23:14) |
-| D10-D15 (January release) | to do |
+| D10-D16 (January release) | to do |
 
 ---
 
@@ -598,9 +598,56 @@ summary with `updated: ["std_method:t_test_approx#<id>"]`.
   batch (Seurat v5 `SketchData` / `ProjectIntegration`) and project the other cells onto it; the
   run's warnings say so. At 50,000 cells the sketch took 9 min / 2.9 GB (CCA) and 8 min / 3.1 GB
   (RPCA), against 57 min / 12.7 GB and 12.5 min / 11.3 GB exact, with the same cell-type
-  separation and as good or better batch mixing.
+  separation and as good or better batch mixing. At 100,000 cells: sketch 11 min / 2.7 GB (CCA)
+  and 11 min / 3.2 GB (RPCA); exact 3.8 h / 34 GB and 32 min / 22 GB.
 - Both come with the v8.13 image of D10 (`Dockerfile.v8.13` adds a separate Python environment,
   `/opt/scvi_env`, for scVI: about 1.8 GB more). Nothing else to run.
+
+## D16 -- JackStraw step
+
+- New step "JackStraw", right after PCA, for single-cell projects. It tests which principal
+  components of a PCA run carry more signal than chance, as Seurat's `JackStraw` and
+  `ScoreJackStraw` do (Chung & Storey 2015): 1% of the genes are permuted 100 times in the scaled
+  matrix the PCA used. It runs `jackstraw.v8.py` from asap_run v8.13. The form picks a PCA run
+  and the number of PCs to test (default and maximum: the PCs that PCA computed); replicates
+  (100), fraction permuted (0.01), score threshold (1e-5), PC p-value threshold (0.05) and seed
+  (42) are advanced options. The scaled matrix and the variable genes come from the PCA run's own
+  command line (all genes when the PCA used all genes).
+- PCA runs on SCTransform data (Seurat refuses JackStraw there too), PCA runs whose input is not
+  the layer of a Scaling run, and imported PCAs are not offered: the form lists them under
+  "Not offered:" with the reason. A run submitted on one anyway fails with the same reason.
+- Run page: the JackStraw plot (Seurat's `JackStrawPlot`: sorted gene p-values of each PC
+  against the uniform distribution) and the p-value of each PC (-log10, line at 0.05), with the
+  number of significant PCs above them. Significant PCs are blue (solid line, filled circle), the
+  others orange (dashed line, open triangle).
+- UMAP, t-SNE and clustering: the default number of PCs is now the leading significant PCs of
+  the latest successful JackStraw run on the chosen PCA (at most that PCA's PCs), else 50 as
+  before. The form expressions accept a fallback for this (`#input_matrix.jackstraw_nber_pcs|min?50`).
+- Offered at any size (`large_dataset_ok`): at 1,000,000 cells, 2,000 variable genes, 100
+  replicates and 16 CPUs it takes 55 s for 50 PCs, 84 s for 200 PCs, and 19.2 GB.
+- The step takes the rank after PCA. When a step already has that rank, the steps after PCA move
+  down by one (their order is kept).
+
+Run on dev (synced to production by the deploy), after D10. First check that the v8.13 image
+pinned on dev contains the script:
+
+```bash
+docker run --rm --entrypoint ls fabdavid/asap_run:v8.13 /srv/jackstraw.v8.py
+docker compose exec website bin/rake reference_data:jackstraw_v8_std_methods
+docker compose exec website bin/rake reference_data:clustering_v8_std_methods
+docker compose exec website bin/rake reference_data:tsne_umap_v8_std_methods
+docker compose exec website bin/rake reference_data:seurat_tsne_umap_v8_std_methods
+docker compose exec website bin/rake asap:large_dataset_ok_v8_flags
+```
+
+- `ls` prints `/srv/jackstraw.v8.py` (if it fails, the image was built without the script: rebuild
+  v8.13 before going on).
+- The JackStraw task prints `created:   step:jackstraw#<id>, std_method:jackstraw`, and, when the
+  rank after PCA was taken, `ranks moved down to make room after PCA: step:<name>#<id> 7->8, ...`.
+  Run again, it prints `unchanged:` for both.
+- The clustering, t-SNE / UMAP and Seurat t-SNE / UMAP tasks list their methods under `updated:`
+  (new default and help text of the number of PCs).
+- The flags task prints `updated: std_method:jackstraw#<id>`.
 
 ### Code-only changes (nothing to run)
 

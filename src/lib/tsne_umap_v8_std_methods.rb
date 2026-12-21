@@ -1,17 +1,19 @@
 # frozen_string_literal: true
 
+require_relative "jackstraw_v8_std_methods"
+
 # Upserts ASAP release v8 Scanpy t-SNE and UMAP StdMethods (tsne.v8.py, umap.v8.py).
 module TsneUmapV8StdMethods
   VERSION_ID = 8
 
   NBER_PCS_EXPRESSIONS = {
-    "default_expression" => "min(50, #input_matrix.nber_rows|min)",
+    "default_expression" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DEFAULT_EXPRESSION,
     "max_val_expression" => "min(#input_matrix.nber_rows|min, 200)"
   }.freeze
 
   SHARED_PCA_DIMS_ATTR = {
     "nber_pcs" => {
-      "description" => "Number of principal components used as input, at most the number computed by PCA.",
+      "description" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DESCRIPTION,
       "label" => "Number of PCs from PCA to use",
       "type" => "int",
       "min_val" => 2,

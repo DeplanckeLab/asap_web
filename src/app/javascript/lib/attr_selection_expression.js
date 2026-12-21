@@ -7,10 +7,12 @@
  * nber_cols is the cell count. Downstream steps (clustering, t-SNE, UMAP) should
  * reference nber_rows when constraining the number of PCs to use.
  *
- * Reference form: #<attr_name>.<field_name>[|min|max|first]
+ * Reference form: #<attr_name>.<field_name>[|min|max|first][?<number>]
  * - |min   smallest numeric field across selected objects
  * - |max   largest
  * - |first first selected object only (default when suffix omitted)
+ * - ?N     value used when no selected object has the field, e.g. #input_matrix.jackstraw_nber_pcs|min?50
+ *          (PCA options carry jackstraw_nber_pcs only when a JackStraw run tested that PCA)
  *
  * After substitution, arithmetic is evaluated (no arbitrary JavaScript).
  * Rounding: floor(...), ceil(...), round(...)
@@ -134,10 +136,16 @@ export function substituteAttrSelectionRefs(attrsRoot, expression) {
     return { ok: true, text: expression || "", unresolved: [] }
   }
   const unresolved = []
-  const refRe = /#([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?:\|(min|max|first))?/g
-  const text = expression.replace(refRe, (full, refAttr, refField, agg) => {
+  const refRe = /#([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?:\|(min|max|first))?(?:\?(\d+(?:\.\d+)?))?/g
+  const text = expression.replace(refRe, (full, refAttr, refField, agg, fallback) => {
     const mode = agg || "first"
-    const n = getSelectionFieldNumeric(attrsRoot, refAttr, refField, mode)
+    let n = getSelectionFieldNumeric(attrsRoot, refAttr, refField, mode)
+    // The fallback applies once something is selected for the attr: with nothing selected the reference stays
+    // unresolved, as without a fallback
+    if ((n === null || !Number.isFinite(n)) && fallback !== undefined &&
+        parseInputDataHiddenObjects(attrsRoot, refAttr).length > 0) {
+      n = parseFloat(fallback)
+    }
     if (attrExpressionsDebugEnabled()) {
       const objs = parseInputDataHiddenObjects(attrsRoot, refAttr)
       attrExpressionsDebugLog("ref", {

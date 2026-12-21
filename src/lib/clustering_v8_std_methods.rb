@@ -1,17 +1,19 @@
 # frozen_string_literal: true
 
+require_relative "jackstraw_v8_std_methods"
+
 # Upserts ASAP release v8 clustering StdMethods (clustering.v8.R, clustering.v8.py).
 module ClusteringV8StdMethods
   VERSION_ID = 8
   STEP_NAME = "clustering"
 
   NBER_PCS_EXPRESSIONS = {
-    "default_expression" => "min(50, #input_matrix.nber_rows|min)",
+    "default_expression" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DEFAULT_EXPRESSION,
     "max_val_expression" => "min(#input_matrix.nber_rows|min, 200)"
   }.freeze
 
   SEURAT_NBER_DIMS_ATTR = {
-    "description" => "Number of principal components used as input, at most the number computed by PCA.",
+    "description" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DESCRIPTION,
     "label" => "Number of PCs from PCA to use",
     "type" => "int",
     "min_val" => 2,
@@ -21,7 +23,7 @@ module ClusteringV8StdMethods
   }.merge(NBER_PCS_EXPRESSIONS).freeze
 
   SCANPY_NBER_DIMS_ATTR = {
-    "description" => "Number of principal components used as input, at most the number computed by PCA.",
+    "description" => JackstrawV8StdMethods::DOWNSTREAM_NBER_PCS_DESCRIPTION,
     "label" => "Number of PCs from PCA to use",
     "type" => "int",
     "min_val" => 2,

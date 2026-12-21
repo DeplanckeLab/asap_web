@@ -1,6 +1,7 @@
 import { applyCspNonce } from "lib/csp_nonce"
 
-// Plotly.js, loaded once from the CDN on first use (plotly_figure_controller, method_scalability_controller).
+// Plotly.js, loaded once from the CDN on first use (plotly_figure_controller, method_scalability_controller,
+// jackstraw_plot_controller).
 const PLOTLY_SRC = "https://cdn.plot.ly/plotly-2.26.0.min.js"
 
 let plotlyLoading = null

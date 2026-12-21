@@ -229,6 +229,13 @@
                     <% unless form_allows_large_datasets %>
                       <% matching_annots = matching_annots.reject { |annot| Basic.annot_large_dataset?(annot) } %>
                     <% end %>
+                    <%# JackStraw: PCA runs on SCTransform data or on an unscaled matrix are not offered; the reason is listed under the field. %>
+                    <% jackstraw_excluded_annots = [] %>
+                    <% if @step&.name == JackstrawV8StdMethods::STEP_NAME && attr_name.to_s == 'input_matrix' %>
+                      <% matching_annots, jackstraw_excluded_annots = JackstrawV8StdMethods.partition_pca_annots(matching_annots, @h_runs || {}) %>
+                    <% end %>
+                    <%# PCA options carry the leading significant PCs of their latest JackStraw run (UMAP, t-SNE and clustering default to them). %>
+                    <% jackstraw_pcs_by_annot = (allowed_source_step_names & [JackstrawV8StdMethods::PCA_STEP_NAME, 'pca']).any? ? JackstrawV8StdMethods.leading_pcs_by_pca_annot(@project, matching_annots) : {} %>
                     <% min_items = attr['min_nber_items'] || 0 %>
                     <% max_items = attr['max_nber_items'] %>
                     <% is_multiple = attr['req_data_structure'] == 'array' && (max_items.nil? || max_items > 1) %>
@@ -317,6 +324,7 @@
                                        step_rank: step&.rank
                                      } %>
                                   <% data_hash[:categories] = categories if categories.present? %>
+                                  <% data_hash[:jackstraw_nber_pcs] = jackstraw_pcs_by_annot[annot.id] if jackstraw_pcs_by_annot[annot.id] %>
                                   <% data_value = data_hash.to_json %>
                                   <% display_label = [step&.label.presence || step&.name&.humanize, annot.display_name].compact.join(' - ') %>
                                   <label class="flex items-start px-4 py-3 hover:bg-gray-50 cursor-pointer border-b border-gray-100 last:border-b-0"
@@ -368,11 +376,23 @@
                       <% end %>
                     <% else %>
                       <% step_hint = attr['source_steps'].present? ? attr['source_steps'].to_sentence : 'the upstream steps' %>
-                      <% if candidate_annots.empty? %>
+                      <% if jackstraw_excluded_annots.any? %>
+                        <p class="text-sm italic text-gray-500">None of the PCA runs of this project can be tested with JackStraw.</p>
+                      <% elsif candidate_annots.empty? %>
                         <p class="text-sm italic text-gray-500">No metadata is available yet. Complete <%= step_hint %> first.</p>
                       <% else %>
                         <p class="text-sm italic text-gray-500">No metadata matches this field's requirements (expected data types are not present on datasets from <%= step_hint %>).</p>
                       <% end %>
+                    <% end %>
+                    <% if jackstraw_excluded_annots.any? %>
+                      <div class="mt-2 text-xs text-gray-600" data-jackstraw-excluded-pca="1">
+                        <p class="font-medium">Not offered:</p>
+                        <ul class="list-disc pl-5 space-y-1">
+                          <% jackstraw_excluded_annots.each do |annot, reason| %>
+                            <li><%= annot.name.to_s.sub(%r{\A/col_attrs/}, '') %>: <%= reason %>.</li>
+                          <% end %>
+                        </ul>
+                      </div>
                     <% end %>
                   <% else %>
                     <input type="text" id="attrs_<%= attr_name %>" name="<%= form_attr_name %>" 

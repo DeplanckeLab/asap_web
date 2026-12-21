@@ -520,6 +520,30 @@ with the saved choice, else the newer one; archived projects are only listed):
 
 On 2026-12-21 production had three such files (dz2k1m, 5snkpq, 17qtec); dev had none.
 
+## D14 -- Automatic compliance fixes of public projects
+
+Two compliance errors can be fixed from the data itself, as the fix form does: a label column
+that no longer matches the names of its ontology IDs (an ontology release renamed a term, e.g.
+CL:1000334 is now "villus tip enterocyte"), rewritten from the IDs; and `feature_is_filtered`
+False for genes all-zero in X but not in raw.X, computed from X and raw.X.
+`compliance:autofix_public` does it for every public project (v4+) that went through compliance:
+it restores an archived project (after an S3 copy `<key>.bak-autofix`), validates, fixes, validates
+again, re-exports the H5AD only when the loom was fixed, and archives the project again. Previous
+values stay in the loom as `.bkp.N`. IDs ASAP cannot resolve keep their label. Even a dry run
+saves a fresh validation report on each project (its compliance page then shows the current
+ontologies). The fix form's write path moved from `ComplianceController` to `ComplianceFixApply`,
+shared by both.
+
+After the deploy, on production (in its own container, so a website restart does not stop it):
+
+    docker compose run -d --rm --name asap_autofix -e DRY_RUN=1 -e LIVE_ONLY=1 website bash -lc \
+      'bin/rake compliance:autofix_public >> log/compliance_autofix_public_dry.log 2>&1'
+    docker compose run -d --rm --name asap_autofix website bash -lc \
+      'bin/rake compliance:autofix_public >> log/compliance_autofix_public.log 2>&1'
+
+On 2026-12-21: 38 such projects on production (8 v8 and 2 v5 live, 28 v8 archived); dev's two
+public projects have no scFAIR metadata, so nothing to fix there.
+
 ### Code-only changes (nothing to run)
 
 Cell filtering: the five QC values are read in parallel, and on production some reads fail

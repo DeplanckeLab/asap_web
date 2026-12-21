@@ -23,7 +23,10 @@ class ComplianceComputedFixJob < ApplicationJob
                  .to_h { |entry| [Scfair::Rules.field_path('loom', entry[:layer], entry[:term_field]), entry[:id]] }
   end
 
-  def perform(project_id, field_path, main_loom_path)
+  # options 'validate' => false: no validation queued at the end (ComplianceAutoFix validates by itself).
+  # Returns { loom path => summary } of the files computed, or nil when the validated loom failed.
+  def perform(project_id, field_path, main_loom_path, options = {})
+    validate = options.to_h.stringify_keys.fetch('validate', true)
     @project = Project.find_by(id: project_id)
     return unless @project
 
@@ -63,7 +66,8 @@ class ComplianceComputedFixJob < ApplicationJob
     message += " (#{summaries.size} of #{looms.size} files; failed: #{failures.join('; ')})" if failures.any?
     broadcast('applying', "#{message}. Running validation...")
     Rails.logger.info("[ComplianceComputedFixJob] Project##{@project.id} #{message}")
-    ScfairValidationJob.perform_later(@project.id)
+    ScfairValidationJob.perform_later(@project.id) if validate
+    summaries
   rescue StandardError => e
     Rails.logger.error("[ComplianceComputedFixJob] Project##{project_id}: #{e.class}: #{e.message}")
     Rails.logger.error(e.backtrace.first(20).join("\n")) if e.backtrace
@@ -71,6 +75,7 @@ class ComplianceComputedFixJob < ApplicationJob
       @project.update_column(:being_validated, false)
       broadcast('failed', "Could not compute #{field_path.to_s.split('/').last}: #{e.message}")
     end
+    nil
   end
 
   private

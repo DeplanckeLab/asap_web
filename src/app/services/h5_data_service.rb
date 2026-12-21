@@ -1079,6 +1079,35 @@ class H5DataService
     JSON.parse(stdout.to_s.lines.last.to_s)
   end
 
+  # The distinct (first, second) value pairs of two 1D datasets of the same length (e.g. an ontology ID column and its
+  # label column), with their counts: [[first, second, count], ...]. nil when either dataset is missing; raises when
+  # the check cannot run.
+  def self.unique_value_pairs(h5_file, first_path, second_path)
+    script = <<~PYTHON
+      import collections, h5py, json, sys
+
+      def strings(ds):
+          return [(v.decode('utf-8', 'replace') if isinstance(v, bytes) else str(v)) for v in ds[()]]
+
+      with h5py.File(sys.argv[1], 'r', locking=False) as f:
+          if sys.argv[2] not in f or sys.argv[3] not in f:
+              print('null')
+              sys.exit(0)
+          a, b = strings(f[sys.argv[2]]), strings(f[sys.argv[3]])
+      if len(a) != len(b):
+          raise SystemExit('length mismatch: %d vs %d' % (len(a), len(b)))
+      print(json.dumps([[x, y, n] for (x, y), n in collections.Counter(zip(a, b)).items()]))
+    PYTHON
+    stdout, stderr, status = Open3.capture3(
+      'docker', 'exec', '-i', ASAP_RUN_CONTAINER, 'python3', '-', h5_file.to_s,
+      strip_leading_slash(first_path), strip_leading_slash(second_path),
+      stdin_data: script
+    )
+    raise "unique_value_pairs failed for #{h5_file}: #{stderr.presence || stdout}" unless status.success?
+
+    JSON.parse(stdout.to_s.lines.last.to_s)
+  end
+
   # Copy an existing metadata dataset to a new path. Fails if source is missing or target exists.
   def self.copy_metadata_dataset!(h5_file, source_path, target_path, already_locked: false)
     source = strip_leading_slash(source_path)

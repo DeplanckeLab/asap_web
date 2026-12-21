@@ -114,16 +114,16 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
 
   test 'large_dataset_step_notice names the greyed-out methods' do
     ENV['ASAP_LARGE_DATASET_MIN_CELLS'] = '100000'
-    msg = Basic.large_dataset_step_notice(1_306_127, %w[DESeq2 CCA])
-    assert_match(/\AFrom 100,000 cells \(the selected input has 1,306,127 cells\), these methods are not offered: DESeq2, CCA\./, msg)
+    msg = Basic.large_dataset_step_notice(1_306_127, %w[DESeq2 M3Drop])
+    assert_match(/\AFrom 100,000 cells \(the selected input has 1,306,127 cells\), these methods are not offered: DESeq2, M3Drop\./, msg)
     assert_match(/this method is not offered: DESeq2\./, Basic.large_dataset_step_notice(1_306_127, %w[DESeq2]))
   end
 
-  test 'large_dataset_ok flags cover the methods tested at 1M cells and leave DESeq2, CCA and RPCA out' do
+  test 'large_dataset_ok flags cover the methods tested at 1M cells and leave DESeq2 and integration out' do
     specs = LargeDatasetOkV8Flags::STD_METHOD_SPECS
     [
       %w[de t_test_approx], %w[de wilcoxon], %w[umap seurat], %w[tsne scanpy], %w[normalization seurat_sct],
-      %w[clustering seurat_leiden], %w[pca_sc seurat], %w[doublet_calling scrublet], %w[integration harmony]
+      %w[clustering seurat_leiden], %w[pca_sc seurat], %w[doublet_calling scrublet]
     ].each do |step_name, method_name|
       assert_includes specs.map { |s| s.slice(:step_name, :method_name) }, { step_name: step_name, method_name: method_name }
     end
@@ -132,7 +132,14 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     # LogNormalize: the live row is seurat_log, the seurat row is obsolete on dev and prod
     assert_includes specs, { step_name: 'normalization', method_name: 'seurat_log', aliases: %w[seurat] }
     names = specs.map { |s| s[:method_name] }
-    %w[deseq2 cca rpca].each { |m| assert_not_includes names, m }
+    assert_not_includes names, 'deseq2'
+    # Integration is a Parsing method (`integration`) choosing Harmony / CCA / RPCA / Uncorrected from the project's
+    # attributes: no row of a step named integration to flag, and the gate never sees it
+    assert_not_includes specs.map { |s| s[:step_name] }, 'integration'
+    assert_not_includes LargeDatasetOkV8Flags::STEP_NAMES, 'integration'
+    %w[cca rpca].each do |m|
+      assert_equal 'not tested on this many cells', Basic.large_dataset_closed_reason(StdMethod.new(name: m))
+    end
     assert_equal specs.uniq.size, specs.size
     # Gene lists and gene sets only, never the cell matrix
     assert_includes LargeDatasetOkV8Flags::STEP_NAMES, 'marker_enrich'

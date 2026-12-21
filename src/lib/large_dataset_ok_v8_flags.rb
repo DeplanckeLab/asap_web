@@ -16,13 +16,15 @@ require_relative 'filter_v8_python_std_methods'
 #   UMAP scanpy 45 min, Seurat 30 min.
 # - de wilcoxon / t-tests 2-5 min after a once-per-loom gene-chunked copy (3 min); markers 7 min; heatmap 30 s.
 # - doublet_calling, per sample (required from 100,000 cells): scrublet 23 min / 8 GiB, DoubletFinder 2 h 03 / 44 GiB.
-# - gene_filtering (filter.v8.py FilterRows) 62 min / 1 GB; integration Harmony 79 min / 12 GB.
+# - gene_filtering (filter.v8.py FilterRows) 62 min / 1 GB.
 # - module_score (ASAP.jar ModuleScore, asap_run 11 Dec 2026): 10-11 min / 3-4 GB for 50-500 genes.
 # - ge and marker_enrich read gene lists (DE results, marker tables) and the gene sets in the database, never the cell
 #   matrix, so their cost does not depend on the number of cells.
-# Not flagged: DESeq2 (kept in memory by decision), integration CCA / RPCA (refused above 200,000 cells by
-# integration.v8.R), the legacy gene_filtering methods that run R/filtering.R (Brennecke hvg, m3drop: they load
-# the whole matrix; superseded by the hvg step) and other steps not tested.
+# Not flagged: DESeq2 (kept in memory by decision), the legacy gene_filtering methods that run R/filtering.R (Brennecke
+# hvg, m3drop: they load the whole matrix; superseded by the hvg step) and other steps not tested.
+# Not concerned: integration. It makes a new project through the Parsing method `integration` (the Harmony / CCA /
+# RPCA / Uncorrected choice is a project attribute, not a method row) and never goes through the size gate; Harmony
+# took 79 min / 12 GB at 1.07M cells, and integration.v8.R refuses CCA / RPCA above 200,000 cells.
 module LargeDatasetOkV8Flags
   VERSION_ID = 8
   STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge marker_enrich module_score].freeze
@@ -61,9 +63,7 @@ module LargeDatasetOkV8Flags
     { step_name: 'de', method_name: 't_test' },
     { step_name: 'de', method_name: 't_test_overestim_var' },
     { step_name: 'doublet_calling', method_name: 'doublet_finder' },
-    { step_name: 'doublet_calling', method_name: 'scrublet' },
-    { step_name: 'integration', method_name: 'harmony' },
-    { step_name: 'integration', method_name: 'uncorrected' }
+    { step_name: 'doublet_calling', method_name: 'scrublet' }
   ].freeze
   # Methods matched by the script their command runs (the Step command_json merged with the StdMethod's, as
   # ReqsController#create_runs does), where the method names are not defined in this repository.

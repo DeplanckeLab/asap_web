@@ -199,10 +199,11 @@ What the tasks change:
   the step's recommended method (`default_std_method` in the step's `attrs_json`; PCA had
   none), unless one is already set.
 - `large_dataset_ok_v8_flags` marks the methods tested at 1 million cells (list and
-  timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2,
-  CCA/RPCA integration and the legacy R gene filtering methods (`R/filtering.R`:
-  Brennecke `hvg`, `m3drop`) stay closed above 100,000 cells; if those two are no longer
-  used, they can be marked `obsolete`.
+  timings in `lib/large_dataset_ok_v8_flags.rb`), module scores included. DESeq2 and
+  the legacy R gene filtering methods (`R/filtering.R`: Brennecke `hvg`, `m3drop`) stay
+  closed above 100,000 cells; if those two are no longer used, they can be marked
+  `obsolete`. Integration (a new project from several, Parsing method `integration`) has
+  no size gate: `integration.v8.R` refuses CCA and RPCA above 200,000 cells itself.
   The task prints `missing:` for a step or method it does not find: check that list.
 
 ---
@@ -435,7 +436,7 @@ Code-only on dev; the models are rebuilt from production (D5: the folder is shar
   v8.11 image), so a method has a prediction before it has runs.
 - From 100,000 cells, a method not flagged `large_dataset_ok` is offered when its model
   covers the size (data up to at least half the input) and predicts under 100 GB and 2 days;
-  DESeq2, CCA and RPCA stay closed. At any size a method predicted above the limits is greyed
+  DESeq2 stays closed. At any size a method predicted above the limits is greyed
   out with its prediction, and the server refuses it at submission too. Predictions beyond
   twice the largest input of a model are shown as "≈ ...".
 
@@ -495,8 +496,10 @@ It should print `updated: step:marker_enrich#125, std_method:seurat_log#343, std
   these points. A point now also reaches a method whose name the benchmark cannot know by
   the command it runs: cell filtering is `qc_plots` (`filter.v8.py -T FilterCols`). Checked
   against the method list of production: every measured method gets its points; gene filtering
-  (`filter.v8.py -T FilterRows` is run by no method) and integration (no method on production)
-  have none.
+  (`filter.v8.py -T FilterRows` is run by no method) and integration have none. Integration
+  runs as the Parsing method `integration`, and its Harmony / CCA / RPCA / Uncorrected choice
+  is a project attribute, so its runs get no prediction: SLURM gets no `--mem` and the 24 h
+  time limit (Harmony at 1 million cells: 77 min, 10 GB).
 - SLURM `--mem` was the predicted RAM. One power law per method predicts down to 0.65x the
   measured peak on the benchmark, and a job above its `--mem` can be killed: jobs now request
   1.5x the prediction, at least 1 GB more, capped at the largest node (`SlurmService.memory_request_mb`).

@@ -7795,7 +7795,7 @@ module Basic
     # From large_dataset_min_cells cells a method runs when it was tested on a million cells (large_dataset_ok on it or
     # its step), or when its prediction model covers this size (runs or benchmarks of at least half as many cells,
     # RunResourcePrediction::EXTRAPOLATION_FACTOR) and stays within the limits; the methods of
-    # LARGE_DATASET_CLOSED_REASONS (whole matrix in memory, refused by the script) stay closed. At any size, a method
+    # LARGE_DATASET_CLOSED_REASONS (whole matrix in memory) stay closed. At any size, a method
     # predicted above 100 GB or 2 days is closed. prediction: a RunResourcePrediction::Prediction already computed
     # (e.g. on a subsample size), nil for none, or :compute.
     def method_availability(std_method, project:, nber_cols:, nber_rows: nil, prediction: :compute)
@@ -7860,10 +7860,10 @@ module Basic
     end
 
     # Why a method is closed from large_dataset_min_cells cells, by StdMethod name (other methods: not tested).
+    # Integration (Harmony, CCA, RPCA, Uncorrected) is not a method row and never reaches this gate: integration.v8.R
+    # refuses CCA / RPCA above 200,000 cells itself.
     LARGE_DATASET_CLOSED_REASONS = {
-      'deseq2' => 'it loads the whole matrix into memory',
-      'cca' => 'its anchors need too much memory (it stops above 200,000 cells)',
-      'rpca' => 'its anchors need too much memory (it stops above 200,000 cells)'
+      'deseq2' => 'it loads the whole matrix into memory'
     }.freeze
 
     def large_dataset_closed_reason(std_method)

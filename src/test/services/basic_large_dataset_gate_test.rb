@@ -134,6 +134,37 @@ class BasicLargeDatasetGateTest < ActiveSupport::TestCase
     names = specs.map { |s| s[:method_name] }
     %w[deseq2 cca rpca].each { |m| assert_not_includes names, m }
     assert_equal specs.uniq.size, specs.size
+    # Gene lists and gene sets only, never the cell matrix
+    assert_includes LargeDatasetOkV8Flags::STEP_NAMES, 'marker_enrich'
+  end
+
+  test 'large_dataset_ok flags every row named after the spec, the live one and its obsolete twin' do
+    hex = SecureRandom.hex(4)
+    image = register_for_test_cleanup(DockerImage.create!(name: "test/asap_run_ldo_#{hex}", tag: 'v8',
+                                                          full_name: "test/asap_run_ldo_#{hex}:v8"))
+    step = lambda do |name|
+      register_for_test_cleanup(Step.create!(name: name, label: name, rank: 1, docker_image_id: image.id))
+    end
+    clustering, normalization, marker_enrich = step.call('clustering'), step.call('normalization'), step.call('marker_enrich')
+    make = lambda do |st, name, obsolete|
+      register_for_test_cleanup(StdMethod.create!(name: name, label: name, step_id: st.id, docker_image_id: image.id,
+                                                  obsolete: obsolete))
+    end
+    # As on dev and prod: SLM 369 live / 372 obsolete twin, LogNormalize seurat_log 343 live / seurat 313 obsolete
+    slm_twin = make.call(clustering, 'seurat_slm', true)
+    slm = make.call(clustering, 'seurat_slm', false)
+    kmeans = make.call(clustering, 'kmeans', false)
+    lognorm_old = make.call(normalization, 'seurat', true)
+    lognorm = make.call(normalization, 'seurat_log', false)
+
+    summary = LargeDatasetOkV8Flags.upsert!(docker_image_id: image.id)
+
+    flagged = ->(record) { Basic.json_flag_true?(Basic.safe_parse_json(record.reload.obj_attrs_json, {})[Basic::LARGE_DATASET_OK_ATTR]) }
+    [slm, slm_twin, lognorm, lognorm_old].each { |sm| assert flagged.call(sm), "#{sm.name}##{sm.id} not flagged" }
+    assert_not flagged.call(kmeans)
+    assert Basic.json_flag_true?(Basic.safe_parse_json(marker_enrich.reload.attrs_json, {})[Basic::LARGE_DATASET_OK_ATTR])
+    assert_includes summary[:updated], "step:marker_enrich##{marker_enrich.id}"
+    assert_includes summary[:updated], "std_method:seurat_slm##{slm.id}"
   end
 
   test 'large_dataset_ok command specs match ScaleData and FilterRows commands only' do

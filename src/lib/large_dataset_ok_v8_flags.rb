@@ -18,15 +18,19 @@ require_relative 'filter_v8_python_std_methods'
 # - doublet_calling, per sample (required from 100,000 cells): scrublet 23 min / 8 GiB, DoubletFinder 2 h 03 / 44 GiB.
 # - gene_filtering (filter.v8.py FilterRows) 62 min / 1 GB; integration Harmony 79 min / 12 GB.
 # - module_score (ASAP.jar ModuleScore, asap_run 11 Dec 2026): 10-11 min / 3-4 GB for 50-500 genes.
+# - ge and marker_enrich read gene lists (DE results, marker tables) and the gene sets in the database, never the cell
+#   matrix, so their cost does not depend on the number of cells.
 # Not flagged: DESeq2 (kept in memory by decision), integration CCA / RPCA (refused above 200,000 cells by
 # integration.v8.R), the legacy gene_filtering methods that run R/filtering.R (Brennecke hvg, m3drop: they load
 # the whole matrix; superseded by the hvg step) and other steps not tested.
 module LargeDatasetOkV8Flags
   VERSION_ID = 8
-  STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge module_score].freeze
+  STEP_NAMES = %w[cell_filtering import_metadata heatmap markers ge marker_enrich module_score].freeze
   STD_METHOD_SPECS = [
-    # LogNormalize [Seurat] is seurat_log (id 343) on dev and prod, where the seurat row (313) is obsolete: the first
-    # name found is flagged, so seurat_log comes first (until 21 Dec 2026 only the obsolete row was flagged).
+    # Every row of the step named method_name or one of its aliases is flagged: a step can hold an obsolete twin with
+    # the same name or an older one. Until 21 Dec 2026 only the first row found was flagged, and on dev and prod that
+    # was the obsolete one for LogNormalize (seurat_log 343 live, seurat 313 obsolete) and SLM (seurat_slm 369 live,
+    # 372 obsolete).
     { step_name: 'normalization', method_name: 'seurat_log', aliases: %w[seurat] },
     { step_name: 'normalization', method_name: 'seurat_rc' },
     { step_name: 'normalization', method_name: 'seurat_clr' },
@@ -98,15 +102,13 @@ module LargeDatasetOkV8Flags
           next
         end
 
-        std_method = [spec[:method_name], *spec[:aliases]].lazy.filter_map do |name|
-          StdMethod.find_by(docker_image_id: docker_image.id, step_id: step.id, name: name)
-        end.first
-        unless std_method
+        std_methods = std_methods_for_spec(docker_image, step, spec)
+        if std_methods.empty?
           summary[:missing] << "std_method:#{spec[:step_name]}/#{spec[:method_name]}"
           next
         end
 
-        flag_std_method!(std_method, summary)
+        std_methods.each { |sm| flag_std_method!(sm, summary) }
       end
 
       COMMAND_SPECS.each do |spec|
@@ -127,6 +129,12 @@ module LargeDatasetOkV8Flags
       end
 
       summary
+    end
+
+    # Rows of the step named after the spec (method_name or an alias), live and obsolete, in id order.
+    def std_methods_for_spec(docker_image, step, spec)
+      StdMethod.where(docker_image_id: docker_image.id, step_id: step.id,
+                      name: [spec[:method_name], *spec[:aliases]]).order(:id).to_a
     end
 
     private

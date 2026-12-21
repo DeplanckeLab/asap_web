@@ -630,7 +630,8 @@ file-check uploads (10 per guest address).
 ## Step 26 -- asap_run v8.12 / v8.13 and prediction models
 
 **Production:** the images are built on dev and their pin synced (dev D8, D10), and the
-LogNormalize [Seurat] flag comes with the sync too (dev D11); nothing to run for them here.
+LogNormalize [Seurat], SLM [Seurat] and marker enrichment flags come with the sync too (dev D11);
+nothing to run for them here.
 The doublet and H5AD export scripts get their fixes when `/srv/asap_run_new` is pulled
 (shared, mounted over the image).
 

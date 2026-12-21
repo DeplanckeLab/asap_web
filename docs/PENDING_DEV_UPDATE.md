@@ -468,18 +468,25 @@ production step 26, once the D12 benchmark file is deployed.
    a tag production uses): `./build_asap_run.sh 8.13` (`Dockerfile.v8.13` in asap_run, same
    content as v8.12). The sync then moves production's pin.
 
-## D11 -- LogNormalize [Seurat] offered from 100,000 cells
+## D11 -- LogNormalize [Seurat], SLM [Seurat] and marker enrichment offered from 100,000 cells
 
-On both instances the LogNormalize [Seurat] method is `seurat_log` (id 343); the row named
-`seurat` (313) is obsolete. `large_dataset_ok_v8_flags` flagged `seurat`, so from 100,000 cells
-the normalization form did not offer LogNormalize [Seurat] (seen on production, 21 December
-2026, project of 1,462,702 cells). Run on dev (synced to production by the deploy):
+- On both instances the LogNormalize [Seurat] method is `seurat_log` (id 343); the row named
+  `seurat` (313) is obsolete. SLM [Seurat] has two rows named `seurat_slm`: 369 (live) and 372
+  (obsolete). `large_dataset_ok_v8_flags` flagged only the first row it found for a name, and on
+  both instances that was the obsolete one (313, 372). So from 100,000 cells the forms did not
+  offer LogNormalize [Seurat] (seen on production, 21 December 2026, project of 1,462,702 cells)
+  or SLM [Seurat]. The task now flags every row with the method's name or an alias.
+- Marker enrichment (step `marker_enrich`, id 125) reads only the marker tables of a Find markers
+  run and the gene sets in the database, never the cell matrix, like gene enrichment (`ge`),
+  which was already flagged. It is now flagged as well.
+
+Run on dev (synced to production by the deploy):
 
 ```bash
 docker compose exec website bin/rake asap:large_dataset_ok_v8_flags
 ```
 
-It should print `updated: std_method:seurat_log#343`.
+It should print `updated: step:marker_enrich#125, std_method:seurat_log#343, std_method:seurat_slm#369`.
 
 ## D12 -- Benchmark points, SLURM memory (code only)
 

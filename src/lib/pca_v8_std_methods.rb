@@ -163,16 +163,20 @@ module PcaV8StdMethods
         end
       end
 
-      summary[:recommended] = ensure_default_std_method!(step)
+      method_names = StdMethod.where(step_id: step.id, version_id: version_id).pluck(:name)
+      summary[:recommended] = ensure_default_std_method!(step, method_names: method_names)
       summary
     end
 
     # The form marks the step's default_std_method as "Recommended"; PCA had none. RunPCA [Seurat] continues the default
-    # chain (LogNormalize, vst, Seurat scaling). A value already set in the database is kept.
-    def ensure_default_std_method!(step)
+    # chain (LogNormalize, vst, Seurat scaling). A value already set in the database is kept when it names a method of
+    # the step (method_names); one that names none (dev's Scanpy row is "scanpy", not "pca") marks nothing and is
+    # replaced. Without method_names, any value set is kept.
+    def ensure_default_std_method!(step, method_names: nil)
       h = Basic.safe_parse_json(step.attrs_json, {})
       h = {} unless h.is_a?(Hash)
-      return nil if Array(h['default_std_method']).any?
+      current = Array(h['default_std_method']).map(&:to_s)
+      return nil if current.any? && (method_names.nil? || current.any? { |name| method_names.map(&:to_s).include?(name) })
 
       h['default_std_method'] = DEFAULT_STD_METHOD
       step.update!(attrs_json: h.to_json)

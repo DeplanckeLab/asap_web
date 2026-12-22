@@ -24,5 +24,19 @@ class PcaDefaultMethodTest < ActiveSupport::TestCase
     step = FakeStep.new({ 'default_std_method' => ['pca'] }.to_json)
     assert_nil PcaV8StdMethods.ensure_default_std_method!(step)
     assert_equal %w[pca], JSON.parse(step.attrs_json)['default_std_method']
+
+    step = FakeStep.new({ 'default_std_method' => ['scanpy'] }.to_json)
+    assert_nil PcaV8StdMethods.ensure_default_std_method!(step, method_names: %w[scanpy seurat])
+    assert_equal %w[scanpy], JSON.parse(step.attrs_json)['default_std_method']
+  end
+
+  # Dev's PCA form marked no method as recommended after the 18 Dec 2026 deploy. One possible cause: a default naming
+  # no method of the step (dev's Scanpy row is "scanpy"), which the form resolves to nothing.
+  test 'a recommended method naming no method of the step is replaced' do
+    step = FakeStep.new({ 'default_std_method' => ['pca'], 'project_types' => ['sc'] }.to_json)
+    assert_equal 'seurat', PcaV8StdMethods.ensure_default_std_method!(step, method_names: %w[scanpy seurat])
+    h = JSON.parse(step.attrs_json)
+    assert_equal %w[seurat], h['default_std_method']
+    assert_equal ['sc'], h['project_types']
   end
 end

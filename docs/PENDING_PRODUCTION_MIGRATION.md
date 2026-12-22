@@ -8,7 +8,7 @@ What to run on dev first is in [PENDING_DEV_UPDATE.md](PENDING_DEV_UPDATE.md).
 
 Run hand steps from `/srv/asap` with `docker compose exec website bin/rake ...`.
 
-Last updated: 2026-12-21 (steps 13-27, December 2026; steps 1-12 date from 2026-02-20)
+Last updated: 2026-12-22 (steps 13-27, December 2026; steps 1-12 date from 2026-02-20)
 
 ---
 
@@ -633,7 +633,8 @@ file-check uploads (10 per guest address).
 **Production:** the images are built on dev and their pin synced (dev D8, D10), and the
 LogNormalize [Seurat], SLM [Seurat] and marker enrichment flags (dev D11), Find markers on Wilcoxon
 and the obsolete approximate t-test (dev D16), the JackStraw step and the new PC defaults of UMAP,
-t-SNE and clustering (dev D18) come with the sync too; nothing to run for them here.
+t-SNE and clustering (dev D18), and the recommended PCA method (dev D19) come with the sync too;
+nothing to run for them here.
 scVI and the sketched CCA / RPCA integration come with the v8.13 image (dev D17).
 The doublet and H5AD export scripts get their fixes when `/srv/asap_run_new` is pulled
 (shared, mounted over the image).

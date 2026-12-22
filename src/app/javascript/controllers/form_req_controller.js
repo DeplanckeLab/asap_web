@@ -783,6 +783,9 @@ export default class extends Controller {
       }
 
       field.value = value == null ? '' : String(value)
+      // An input data widget keeps a carried value only when it matches one of its options; otherwise it pre-selects
+      // the recommended one (input_data_selector hiddenFieldHoldsUserChoice)
+      field.dataset.carriedFromPreviousMethod = '1'
     })
 
     this.attrsContainerTarget.querySelectorAll('[data-multi-category-filter="true"]').forEach((container) => {

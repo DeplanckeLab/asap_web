@@ -74,7 +74,7 @@ export default class extends Controller {
     this.updateRecommendationBadges()
     this.applyCurrentMatrixContextFromForm()
     // A value restored from the hidden field (a run being edited or restarted) is the user's: never replaced
-    this.lineageUserPicked = this.hasHiddenFieldTarget && String(this.hiddenFieldTarget.value || "").trim().length > 0
+    this.lineageUserPicked = this.hiddenFieldHoldsUserChoice()
     this.applyLineagePreselectFromForm()
     this.updateSelectedItems()
     this.validateSelection()
@@ -701,10 +701,10 @@ export default class extends Controller {
     if (!this.hasHiddenFieldTarget) {
       return
     }
-    if (String(this.hiddenFieldTarget.value || "").trim().length > 0) {
+    if (this.optionTargets.some((input) => input.checked)) {
       return
     }
-    if (this.optionTargets.some((input) => input.checked)) {
+    if (this.hiddenFieldHoldsUserChoice()) {
       return
     }
 
@@ -721,6 +721,33 @@ export default class extends Controller {
     }
 
     this.selectSingleOption(recommendedInput)
+  }
+
+  // Whether the hidden field holds the user's choice. A value rendered by the server (a run being edited or restarted)
+  // is one, even when it matches no option. A value carried over from the previous method (form_req sets
+  // data-carried-from-previous-method) is one only when it matches an option of this method: Seurat v3 takes counts
+  // where the other HVG methods take the normalized matrix. An empty value or an empty list ("[]", written when nothing
+  // is selected) is none, so that a later method switch still pre-selects the recommended option.
+  hiddenFieldHoldsUserChoice() {
+    if (!this.hasHiddenFieldTarget) {
+      return false
+    }
+    const raw = String(this.hiddenFieldTarget.value || "").trim()
+    if (!raw) {
+      return false
+    }
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed == null || parsed === "" || (Array.isArray(parsed) && parsed.length === 0)) {
+        return false
+      }
+    } catch (_error) {
+      // a value that is not JSON is still a value
+    }
+    if (this.hiddenFieldTarget.dataset.carriedFromPreviousMethod === "1") {
+      return this.optionTargets.some((input) => input.checked)
+    }
+    return true
   }
 
   detectPreferredLoomForInitialMatrixSelection() {

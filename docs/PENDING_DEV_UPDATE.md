@@ -6,7 +6,7 @@ left to run on production itself is in [PENDING_PRODUCTION_MIGRATION.md](PENDING
 
 Run each step from `/srv/asap2_test` with `docker compose exec website bin/rake ...`.
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 ---
 
@@ -52,7 +52,7 @@ Dev and production run on the same host and share:
 | D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
 | D6 genome sequence lists | one list per assembly: latest of each organism loaded 18 December (1,032 lists), older assemblies loading (log `/data/asap2_test/dumps/d6_genome_sequences_per_assembly_20261218_125441.log`) |
 | D8 asap_run v8.12, D9 predictions code | done (18 December, deployed to both instances 23:14) |
-| D10-D18 (January release) | to do |
+| D10-D19 (January release) | to do |
 
 ---
 
@@ -651,6 +651,35 @@ docker compose exec website bin/rake asap:large_dataset_ok_v8_flags
 - The clustering, t-SNE / UMAP and Seurat t-SNE / UMAP tasks list their methods under `updated:`
   (new default and help text of the number of PCs).
 - The flags task prints `updated: std_method:jackstraw#<id>`.
+
+## D19 -- Fixes from the 22 December dev retest
+
+A full pipeline on a fresh dev sandbox (PBMC 1k, parsing to module score, after the 18 December
+deploy) found three problems:
+
+- PCA: neither method was marked "Recommended". `reference_data:pca_v8_std_methods` (D3) keeps a
+  `default_std_method` already set in the step's `attrs_json`, even one naming no PCA method
+  (dev's Scanpy row is `scanpy`, not `pca`), which the form resolves to nothing. The task now
+  replaces such a value with RunPCA [Seurat]; a value naming an existing method is still kept.
+- Gene enrichment, gene set details: the genes kept from the DE input were never marked
+  "Enriched in related DE". The GE run writes them to `tmp/<run user_id>_<de run>_<fc>_<fdr>_filtered_ids.json`;
+  the details looked for `tmp/u<viewer id>_...` (or `g<crc>_...` for a guest). They now read
+  the run's file, else apply the same FDR / fold-change rule to the DE table.
+- Forms with an input matrix: after switching to a method whose recommended input differs (HVG
+  Seurat v3 [Scanpy] takes counts, the others the normalized matrix), nothing was selected, for
+  that method and every method chosen after it, including vst [Seurat]. The form now selects
+  the recommended input when the value carried over from the previous method fits none of the
+  new method's options; a value that fits is kept, as before.
+
+Run on dev (synced to production by the deploy):
+
+```bash
+docker compose exec website bin/rake reference_data:pca_v8_std_methods
+```
+
+It should print `recommended method set: seurat`. `(kept the existing one)` means the step
+already names an existing PCA method: then open the PCA form of a project and check which one is
+marked "Recommended". The two other fixes are code only.
 
 ### Code-only changes (nothing to run)
 

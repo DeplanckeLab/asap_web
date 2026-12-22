@@ -3114,14 +3114,10 @@ class ProjectsController < ApplicationController
           end
         end
 
-        filtered_filename = "#{de_filter_cache_key}_#{input_de['run_id']}_#{h_ge_run_attrs['fc_cutoff']}_#{h_ge_run_attrs['fdr_cutoff']}_filtered_ids.json"
-        filtered_file = project_dir + 'tmp' + filtered_filename
-        if File.exist?(filtered_file)
-          h_filtered = Basic.safe_parse_json(File.read(filtered_file), {})
-          (h_filtered[params[:type]] || []).each do |gid|
-            ensembl_id = h_stable_ids[gid.to_s]
-            @h_enriched_genes[ensembl_id] = 1 if ensembl_id
-          end
+        h_filtered = ge_run_filtered_gene_ids(ge_run, h_ge_run_attrs, input_de['run_id'], project_dir, de_output_file)
+        (h_filtered[params[:type]] || []).each do |gid|
+          ensembl_id = h_stable_ids[gid.to_s]
+          @h_enriched_genes[ensembl_id] = 1 if ensembl_id
         end
       end
     end
@@ -15016,6 +15012,21 @@ class ProjectsController < ApplicationController
 
   def project_data_dir
     Pathname.new(ENV.fetch('USER_DATA_DIR')) + @project.user_id.to_s + @project.key
+  end
+
+  # Gene row ids ('up' / 'down') a GE run kept from its DE input, for the "Enriched in related DE" marks of the gene
+  # set details: the file the GE run wrote (Basic.write_ge_filtered_ids_json!, named after the run's user_id, not the
+  # viewer's), else the same rule applied to the DE text table with the run's cutoffs.
+  def ge_run_filtered_gene_ids(ge_run, h_ge_run_attrs, de_run_id, project_dir, de_output_file)
+    fc_cutoff = h_ge_run_attrs['fc_cutoff']
+    fdr_cutoff = h_ge_run_attrs['fdr_cutoff']
+    filtered_file = Pathname.new(project_dir.to_s) + 'tmp' +
+                    Basic.ge_filtered_ids_filename(ge_run.user_id, de_run_id, fc_cutoff, fdr_cutoff)
+    return Basic.safe_parse_json(File.read(filtered_file), {}) if File.exist?(filtered_file)
+    return {} if fc_cutoff.blank? || fdr_cutoff.blank?
+    return {} unless de_output_file && File.exist?(de_output_file.to_s) && File.size(de_output_file.to_s).positive?
+
+    Basic.ge_filtered_gene_ids_from_output_txt(de_output_file, fdr_cutoff, fc_cutoff)
   end
 
   def de_filter_cache_key

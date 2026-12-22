@@ -3084,21 +3084,9 @@ module Basic
       vec_down_ids = []
 
       if File.exist?(output_txt.to_s) && File.size(output_txt.to_s).positive?
-        File.foreach(output_txt.to_s, mode: 'rt', encoding: 'UTF-8') do |line|
-          cols = line.chomp.split("\t")
-          next if cols.size <= 7 || cols[7] == 'NA' || cols[5] == 'NA'
-
-          fdr = Float(cols[7]) rescue nil
-          logfc = Float(cols[5]) rescue nil
-          gene_id = Float(cols[0]) rescue nil
-          next unless fdr && logfc && gene_id && fdr <= fdr_c
-
-          if logfc >= 0 && logfc >= log_fc_c
-            vec_up_ids << gene_id.to_i
-          elsif logfc <= 0 && logfc <= -log_fc_c
-            vec_down_ids << gene_id.to_i
-          end
-        end
+        filtered = ge_filtered_gene_ids_from_output_txt(output_txt, fdr_cutoff, fc_cutoff)
+        vec_up_ids = filtered['up']
+        vec_down_ids = filtered['down']
       else
         # output.txt is created lazily by the DE results UI (run_de_filter). GE must not
         # depend on that visit — derive filtered ids from the loom DE matrix instead.
@@ -3111,9 +3099,42 @@ module Basic
 
       tmp_dir = base + 'tmp'
       FileUtils.mkdir_p(tmp_dir.to_s)
-      dest = tmp_dir + "#{user_id}_#{run_id}_#{fc_cutoff}_#{fdr_cutoff}_filtered_ids.json"
+      dest = tmp_dir + ge_filtered_ids_filename(user_id, run_id, fc_cutoff, fdr_cutoff)
       File.write(dest.to_s, JSON.generate({ 'down' => vec_down_ids, 'up' => vec_up_ids }))
       dest.to_s
+    end
+
+    # Name of the file write_ge_filtered_ids_json! writes in <project>/tmp: user_id is the GE run's user_id (the
+    # gene set details of a GE result read it back with the same values).
+    def ge_filtered_ids_filename(user_id, de_run_id, fc_cutoff, fdr_cutoff)
+      "#{user_id}_#{de_run_id}_#{fc_cutoff}_#{fdr_cutoff}_filtered_ids.json"
+    end
+
+    # Gene row ids (column 0, _StableID) of a DE text table kept by gene enrichment: FDR (column 7) <= fdr_cutoff and
+    # log2 FC (column 5) >= log2(fc_cutoff) for 'up', <= -log2(fc_cutoff) for 'down'. Same rules as lib/filter_de.cpp.
+    def ge_filtered_gene_ids_from_output_txt(output_txt, fdr_cutoff, fc_cutoff)
+      fdr_c = fdr_cutoff.to_f
+      fc_val = fc_cutoff.to_f
+      fc_val = 1.0 if fc_val <= 0
+      log_fc_c = Math.log2(fc_val)
+      vec_up_ids = []
+      vec_down_ids = []
+      File.foreach(output_txt.to_s, mode: 'rt', encoding: 'UTF-8') do |line|
+        cols = line.chomp.split("\t")
+        next if cols.size <= 7 || cols[7] == 'NA' || cols[5] == 'NA'
+
+        fdr = Float(cols[7]) rescue nil
+        logfc = Float(cols[5]) rescue nil
+        gene_id = Float(cols[0]) rescue nil
+        next unless fdr && logfc && gene_id && fdr <= fdr_c
+
+        if logfc >= 0 && logfc >= log_fc_c
+          vec_up_ids << gene_id.to_i
+        elsif logfc <= 0 && logfc <= -log_fc_c
+          vec_down_ids << gene_id.to_i
+        end
+      end
+      { 'up' => vec_up_ids, 'down' => vec_down_ids }
     end
 
     # First discrete groups annot id from run attrs (v8 DE: list_cat_json order matches /attrs/de_<run>_k).

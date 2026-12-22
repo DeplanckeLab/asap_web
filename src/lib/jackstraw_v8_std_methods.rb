@@ -6,7 +6,7 @@
 # signal than random: Seurat's JackStraw + ScoreJackStraw, run after RunPCA. asap_run's jackstraw.v8.py (from image
 # v8.13) gives the same PC p-values as Seurat; it recomputes each replicate's PCA exactly from an update of X'X
 # instead of over the cells (1,000,000 cells, 2,000 genes, 100 replicates, 16 CPUs: 55 s for 50 PCs, 84 s for 200,
-# 19.2 GB).
+# 20 GB).
 #
 # The form picks a PCA run (pca_sc output). The script reads that PCA's own inputs, which set_run resolves from the
 # PCA run (pca_run_inputs): the scaled layer (--input_meta) and its variable genes (--features, left out when the

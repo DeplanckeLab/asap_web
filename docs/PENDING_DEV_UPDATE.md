@@ -52,7 +52,7 @@ Dev and production run on the same host and share:
 | D5 RAM units and prediction models | units converted (18 December); models: rebuilt from production after its deploy (shared folder) |
 | D6 genome sequence lists | one list per assembly: latest of each organism loaded 18 December (1,032 lists), older assemblies loading (log `/data/asap2_test/dumps/d6_genome_sequences_per_assembly_20261218_125441.log`) |
 | D8 asap_run v8.12, D9 predictions code | done (18 December, deployed to both instances 23:14) |
-| D10-D16 (January release) | to do |
+| D10-D18 (January release) | to do |
 
 ---
 
@@ -204,7 +204,7 @@ What the tasks change:
   closed above 100,000 cells; if those two are no longer used, they can be marked
   `obsolete`. Integration (a new project from several, Parsing method `integration`) has
   no size gate: `integration.v8.R` refuses CCA and RPCA above 200,000 cells itself (from
-  v8.13, D15: it runs them on a sketch above 50,000 cells).
+  v8.13, D17: it runs them on a sketch above 50,000 cells).
   The task prints `missing:` for a step or method it does not find: check that list.
 
 ---
@@ -493,14 +493,15 @@ It should print `updated: step:marker_enrich#125, std_method:seurat_log#343, std
 ## D12 -- Benchmark points, SLURM memory (code only)
 
 - `src/lib/pred_benchmarks.json`: every v8 method measured from 5,000 to 1,000,000 cells (16
-  CPUs, 7 sizes, 302 records; asap_run `bench/pred`). The models of production step 26 use
-  these points. A point now also reaches a method whose name the benchmark cannot know by
+  CPUs, 7 sizes, 316 records with those of D16-D18: Find markers on Wilcoxon, the DE tests from a
+  cold cache, CCA / RPCA on a sketch, scVI, JackStraw; asap_run `bench/pred`). The models of
+  production step 26 use these points. A point now also reaches a method whose name the benchmark cannot know by
   the command it runs: cell filtering is `qc_plots` (`filter.v8.py -T FilterCols`). Checked
   against the method list of production: every measured method gets its points; gene filtering
   (`filter.v8.py -T FilterRows` is run by no method) and integration have none. Integration
-  runs as the Parsing method `integration`, and its Harmony / CCA / RPCA / Uncorrected choice
-  is a project attribute, so its runs get no prediction: SLURM gets no `--mem` and the 24 h
-  time limit (Harmony at 1 million cells: 77 min, 10 GB).
+  runs as the Parsing method `integration`, and its Harmony / CCA / RPCA / scVI / Uncorrected
+  choice is a project attribute, so its runs get no prediction: SLURM gets no `--mem` and the
+  24 h time limit (at 1 million cells: Harmony 77 min, 10.7 GB; scVI 92 min, 6.5 GB).
 - SLURM `--mem` was the predicted RAM. One power law per method predicts down to 0.65x the
   measured peak on the benchmark, and a job above its `--mem` can be killed: jobs now request
   1.5x the prediction, at least 1 GB more, capped at the largest node (`SlurmService.memory_request_mb`).
@@ -567,7 +568,7 @@ application time zone). With `LIVE_ONLY=1` and `ONLY=<key>`, they can be combine
   every night when `ASAP_PRED_MODELS_REFRESH=1`. **Never set this flag on dev**: dev would overwrite production's
   models with models of dev's runs. It is set on production only (production step 27).
 
-## D14 -- Find markers runs Wilcoxon; the approximate t-test is obsolete
+## D16 -- Find markers runs Wilcoxon; the approximate t-test is obsolete
 
 - Find markers (step `markers`, method `asap_markers`) ran `de_approx.v8.py --method t_test_approx`.
   It now runs `de.v8.py --method wilcoxon` (Seurat FindAllMarkers' default test), which reads the
@@ -588,22 +589,24 @@ docker compose exec website bin/rake reference_data:de_t_test_approx_v8_std_meth
 The first should print `updated:   step:markers#<id>, std_method:asap_markers#<id>`; the second a
 summary with `updated: ["std_method:t_test_approx#<id>"]`.
 
-## D15 -- Integration: scVI, CCA and RPCA on large projects (code and image only)
+## D17 -- Integration: scVI, CCA and RPCA on large projects (code and image only)
 
 - The integrate-projects form offers scVI (scvi-tools 1.5.3, CPU PyTorch). It needs raw counts. On
-  the benchmark it takes about 15 minutes from 100,000 to 1 million cells (the number of training
-  epochs shrinks as cells grow), with at most 3.9 GB of memory for the scVI part.
+  the benchmark (16 CPUs) the whole integration run takes 25 min at 100,000 cells and 92 min /
+  6.5 GB at 1 million (Harmony: 8 min and 77 min / 10.7 GB); training itself takes 13 to 19 min
+  over that range, because the number of epochs shrinks as cells grow (80 at 100,000, 8 at 1 million).
 - CCA and RPCA ran out of time on large projects (exact CCA: 57 min at 50,000 cells) and were
   refused above 200,000 cells. Above 50,000 cells they now integrate a sketch of 5,000 cells per
   batch (Seurat v5 `SketchData` / `ProjectIntegration`) and project the other cells onto it; the
-  run's warnings say so. At 50,000 cells the sketch took 9 min / 2.9 GB (CCA) and 8 min / 3.1 GB
-  (RPCA), against 57 min / 12.7 GB and 12.5 min / 11.3 GB exact, with the same cell-type
-  separation and as good or better batch mixing. At 100,000 cells: sketch 11 min / 2.7 GB (CCA)
-  and 11 min / 3.2 GB (RPCA); exact 3.8 h / 34 GB and 32 min / 22 GB.
+  run's warnings say so. At 50,000 cells the sketch took 9 min / 3.0 GB (CCA) and 8 min / 3.3 GB
+  (RPCA), against 57 min / 13.3 GB and 12.5 min / 11.8 GB exact, with the same cell-type
+  separation and as good or better batch mixing. At 100,000 cells: sketch 11 min / 2.9 GB (CCA)
+  and 11 min / 3.4 GB (RPCA); exact 3.8 h / 36 GB and 32 min / 23 GB. At 1 million cells the
+  sketch runs take 70 min / 4.3 GB (CCA) and 73 min / 4.9 GB (RPCA).
 - Both come with the v8.13 image of D10 (`Dockerfile.v8.13` adds a separate Python environment,
   `/opt/scvi_env`, for scVI: about 1.8 GB more). Nothing else to run.
 
-## D16 -- JackStraw step
+## D18 -- JackStraw step
 
 - New step "JackStraw", right after PCA, for single-cell projects. It tests which principal
   components of a PCA run carry more signal than chance, as Seurat's `JackStraw` and
@@ -624,7 +627,7 @@ summary with `updated: ["std_method:t_test_approx#<id>"]`.
   the latest successful JackStraw run on the chosen PCA (at most that PCA's PCs), else 50 as
   before. The form expressions accept a fallback for this (`#input_matrix.jackstraw_nber_pcs|min?50`).
 - Offered at any size (`large_dataset_ok`): at 1,000,000 cells, 2,000 variable genes, 100
-  replicates and 16 CPUs it takes 55 s for 50 PCs, 84 s for 200 PCs, and 19.2 GB.
+  replicates and 16 CPUs it takes 1 min and 20 GB for 50 PCs (benchmark point), 84 s for 200 PCs.
 - The step takes the rank after PCA. When a step already has that rank, the steps after PCA move
   down by one (their order is kept).
 

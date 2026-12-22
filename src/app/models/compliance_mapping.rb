@@ -9,7 +9,9 @@ class ComplianceMapping < ApplicationRecord
   validates :field_group_id, presence: true
   validates :target_path, presence: true
   # compute_from_matrices: values computed by ASAP from the data (ComplianceComputedFixJob)
-  validates :action_type, presence: true, inclusion: { in: %w[map_from resolve_paired set_value compute_from_matrices] }
+  # set_spike_in_values: the spike-in rows set to the schema's value (Scfair::SpikeInValues)
+  validates :action_type, presence: true,
+                          inclusion: { in: %w[map_from resolve_paired set_value compute_from_matrices set_spike_in_values] }
 
   # Parse the resolve map from JSON
   def resolve_map

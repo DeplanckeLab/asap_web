@@ -2,7 +2,7 @@ import { Controller } from "@hotwired/stimulus"
 import consumer from "channels/consumer"
 
 // Handles the compliance fix form:
-// - Toggling field group actions (skip / map_from / set_value / compute_from_matrices)
+// - Toggling field group actions (skip / map_from / set_value / compute_from_matrices / set_spike_in_values)
 // - Updating hidden action inputs so the backend knows which action to apply
 // - Previewing metadata values when selecting a source annotation
 // - Ontology term autocomplete with paired field auto-fill
@@ -857,10 +857,12 @@ export default class extends Controller {
     const mapPanel = document.getElementById(`map_from_${groupId}`)
     const valuePanel = document.getElementById(`set_value_${groupId}`)
     const computePanel = document.getElementById(`compute_${groupId}`)
+    const spikeInPanel = document.getElementById(`spike_ins_${groupId}`)
 
     if (mapPanel) mapPanel.classList.toggle('hidden', action !== 'map_from')
     if (valuePanel) valuePanel.classList.toggle('hidden', action !== 'set_value')
     if (computePanel) computePanel.classList.toggle('hidden', action !== 'compute_from_matrices')
+    if (spikeInPanel) spikeInPanel.classList.toggle('hidden', action !== 'set_spike_in_values')
 
     // Clean up resolve inputs and state when switching away from map_from
     if (action !== 'map_from' && mapPanel) {
@@ -889,6 +891,9 @@ export default class extends Controller {
       } else if (action === 'compute_from_matrices') {
         // Values computed by ASAP from the data, in the background (ComplianceComputedFixJob)
         input.value = 'compute_from_matrices'
+      } else if (action === 'set_spike_in_values') {
+        // Spike-in rows set to the schema's value, genes unchanged (Scfair::SpikeInValues)
+        input.value = 'set_spike_in_values'
       }
     })
 
@@ -1991,8 +1996,8 @@ export default class extends Controller {
       return
     }
 
-    if (action === 'compute_from_matrices') {
-      // ASAP computes every value from the data
+    if (action === 'compute_from_matrices' || action === 'set_spike_in_values') {
+      // ASAP computes every value from the data (the spike-in rows: the schema's value)
       badge.classList.remove('hidden')
       return
     }

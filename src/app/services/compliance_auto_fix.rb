@@ -9,6 +9,9 @@
 #   label; a column where such an ID carries several labels is left alone.
 # - var feature_is_filtered False for genes all-zero in X but not in raw.X (var.cross_field.feature_is_filtered):
 #   computed from X and raw.X (ComplianceComputedFixJob), on every loom of the project.
+# - var feature_type / feature_chromosome of spike-in features that differ from the schema's "synthetic" / "na"
+#   (var.cross_field.feature_type / feature_chromosome): the spike-in rows rewritten (Scfair::SpikeInValues), genes
+#   unchanged.
 # Previous values are kept as .bkp.N (MetadataRewritePolicyGate "archive"). The loom is validated before and after.
 class ComplianceAutoFix
   include ComplianceFixApply
@@ -33,17 +36,20 @@ class ComplianceAutoFix
 
     before = validate!(loom_path)
     label_fixes = plan_label_fixes(loom_path)
+    spike_in_fixes = plan_spike_in_fixes(loom_path, before)
     compute = failed_check?(before, FEATURE_FILTERED_CHECK)
-    plan = { labels: label_fixes.transform_values { |f| f[:changes] }, feature_is_filtered: compute }
+    plan = { labels: label_fixes.transform_values { |f| f[:changes] },
+             spike_ins: spike_in_fixes.transform_values { |f| f[:changes] }, feature_is_filtered: compute }
     summary = { errors_before: errors_of(before).size, plan: plan }
-    return summary.merge(status: 'nothing_to_fix', remaining: messages(before)) if label_fixes.empty? && !compute
+    written = label_fixes.merge(spike_in_fixes)
+    return summary.merge(status: 'nothing_to_fix', remaining: messages(before)) if written.empty? && !compute
     return summary.merge(status: 'planned', remaining: messages(before)) unless apply
 
-    if label_fixes.any?
-      result = apply_compliance_fixes(@project, loom_path, label_fixes.transform_values { |f| f[:fix] },
+    if written.any?
+      result = apply_compliance_fixes(@project, loom_path, written.transform_values { |f| f[:fix] },
                                       previous_metadata_policy: PREVIOUS_METADATA_POLICY)
-      raise "label fixes not applied: #{result[:message] || result[:status]}" unless result[:status] == 'ok'
-      raise "label fixes: #{result[:errors].map { |e| e[:message] }.join('; ')}" if result[:errors].any?
+      raise "fixes not applied: #{result[:message] || result[:status]}" unless result[:status] == 'ok'
+      raise "fixes: #{result[:errors].map { |e| e[:message] }.join('; ')}" if result[:errors].any?
     end
     if compute
       done = ComplianceComputedFixJob.perform_now(@project.id, feature_filtered_path, loom_path, 'validate' => false)
@@ -65,6 +71,25 @@ class ComplianceAutoFix
       out[label_path] = planned if planned
     rescue StandardError => e
       @logger.warn("[ComplianceAutoFix] #{@project.key} #{label_field}: not planned: #{e.message}")
+    end
+  end
+
+  # { var field path => { fix: fix form entry, changes: { value now => spike-in rows } } } for every spike-in field
+  # whose check failed and whose spike-in rows hold another value than the schema's.
+  def plan_spike_in_fixes(loom_path, report)
+    Scfair::SpikeInValues.fields.each_with_object({}) do |field, out|
+      next unless failed_check?(report, Scfair::SpikeInValues.check_id(field))
+
+      path = Scfair::Rules.field_path('loom', :var, field)
+      expected = Scfair::SpikeInValues.expected(field)
+      pairs = H5DataService.unique_value_pairs(loom_path, Scfair::SpikeInValues.biotype_path, path) || []
+      wrong = pairs.select { |biotype, value, _n| biotype == Scfair::VarCrossFieldValidator::SPIKE_IN_BIOTYPE && value != expected }
+      next if wrong.empty?
+
+      out[path] = { fix: { action: Scfair::SpikeInValues::ACTION },
+                    changes: wrong.to_h { |_biotype, value, n| [value, n] } }
+    rescue StandardError => e
+      @logger.warn("[ComplianceAutoFix] #{@project.key} #{field} spike-ins: not planned: #{e.message}")
     end
   end
 

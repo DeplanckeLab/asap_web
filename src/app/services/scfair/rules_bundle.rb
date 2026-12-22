@@ -98,9 +98,10 @@ module Scfair
         paths << 'ontology.organism_specific.development_stage'
       when 'assay_ontology_term_id', 'assay'
         paths << 'ontology.semantics.assay_ontology_term_id.lineage'
-      when 'feature_is_filtered'
-        # VarCrossFieldValidator: the flags against the all-zero features of X and raw.X
-        paths << 'var.cross_field.feature_is_filtered'
+      when 'feature_is_filtered', 'feature_type', 'feature_chromosome'
+        # VarCrossFieldValidator: the flags against the all-zero features of X and raw.X; the gene type and sequence
+        # name of each gene in its annotation, and the spike-in values
+        paths << "var.cross_field.#{field}"
       end
 
       # Ontology semantic / label-pair validators emit field ids like
@@ -2063,7 +2064,8 @@ module Scfair
 
     # Values computed by ASAP instead of mapped or set (fix_form.field_groups[].compute_action).
     # from_matrices: feature_is_filtered from the all-zero genes of X and raw.X (ComplianceComputedFixJob).
-    FIX_FORM_COMPUTE_ACTIONS = %w[from_matrices].freeze
+    # spike_ins: the spike-in rows of feature_type / feature_chromosome set to the schema's value (Scfair::SpikeInValues).
+    FIX_FORM_COMPUTE_ACTIONS = %w[from_matrices spike_ins].freeze
 
     def fix_form_compute_action(value)
       action = value.to_s.presence

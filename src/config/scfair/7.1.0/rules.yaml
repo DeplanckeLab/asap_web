@@ -1588,16 +1588,21 @@ fix_form:
       layer: var
       term_field: feature_type
       label: Feature Type
-      description: Gene type of the gene in its annotation (e.g. protein_coding), synthetic for spike-ins; map from legacy row metadata
+      description: Gene type of the gene in its annotation (e.g. protein_coding), synthetic for spike-ins; map from
+        legacy row metadata. "Set spike-in values" writes synthetic on the spike-in rows only.
       display_order: 25
       field_kind: free_text
+      # Scfair::SpikeInValues: the rows whose feature_biotype is spike-in set to the schema's value; genes unchanged.
+      compute_action: spike_ins
     - id: feature_chromosome
       layer: var
       term_field: feature_chromosome
       label: Feature Chromosome
-      description: Ensembl sequence name (e.g. 1, MT; no chr prefix added) or na for spike-ins; map from legacy row metadata
+      description: Ensembl sequence name (e.g. 1, MT; no chr prefix added) or na for spike-ins; map from legacy row
+        metadata. "Set spike-in values" writes na on the spike-in rows only.
       display_order: 26
       field_kind: free_text
+      compute_action: spike_ins
   # Legacy ASAP row_attrs names that can be mapped to scFAIR var columns (first match wins).
   var_legacy_sources:
     feature_name: [Gene, gene_name, GeneSymbol, Name]

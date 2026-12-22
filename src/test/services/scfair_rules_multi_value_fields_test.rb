@@ -77,6 +77,25 @@ class ScfairRulesMultiValueFieldsTest < TestBaseWithoutFixtures
                     'var.cross_field.feature_is_filtered'
   end
 
+  test 'the feature_type and feature_chromosome groups get the errors of their annotation checks' do
+    %w[feature_type feature_chromosome].each do |field|
+      paths = Scfair::Rules.compliance_field_message_paths("/row_attrs/#{field}")
+      assert_includes paths, "var.cross_field.#{field}"
+      refute_includes paths, 'var.cross_field.feature_is_filtered'
+    end
+    refute_includes Scfair::Rules.compliance_field_message_paths('/row_attrs/feature_name'),
+                    'var.cross_field.feature_chromosome'
+  end
+
+  test 'feature_type and feature_chromosome offer the spike-in values' do
+    groups = Scfair::Rules.fix_form_field_group_definitions.index_by { |g| g[:id].to_s }
+    assert_equal 'spike_ins', groups['feature_type'][:compute_action]
+    assert_equal 'spike_ins', groups['feature_chromosome'][:compute_action]
+    assert_equal 'na', Scfair::SpikeInValues.expected('/row_attrs/feature_chromosome')
+    assert_equal 'synthetic', Scfair::SpikeInValues.expected('feature_type')
+    assert_nil Scfair::SpikeInValues.expected('/row_attrs/feature_name')
+  end
+
   test 'a fix form compute_action outside the known ones is refused' do
     bundle = Scfair::Rules.current_bundle
     assert_nil bundle.send(:fix_form_compute_action, nil)

@@ -46,6 +46,9 @@
   is_constrained = constraint.present?
   # Values ASAP computes from the data (rules.yaml compute_action; ComplianceComputedFixJob)
   has_compute = group[:compute_action] == 'from_matrices'
+  # Spike-in rows set to the schema's value, genes unchanged (Scfair::SpikeInValues)
+  has_spike_ins = group[:compute_action] == Scfair::SpikeInValues::COMPUTE_ACTION
+  spike_in_value = has_spike_ins ? Scfair::SpikeInValues.expected(group[:term_field]) : nil
   is_auto_filled = is_auto_organism || is_auto_title || is_auto_schema_version ||
                    is_auto_schema_reference || is_auto_ensembl
 %>
@@ -358,6 +361,7 @@
                   elsif is_constrained then 'set_value'
                   elsif group_has_no_errors then 'skip'
                   elsif has_compute then 'compute_from_matrices'
+                  elsif has_spike_ins && fg[:term_error].to_s.include?('spike-in ') then Scfair::SpikeInValues::ACTION
                   elsif pf_single_term then 'set_value'
                   elsif pf_has_source then 'map_from'
                   elsif pf_has_terms then 'set_value'
@@ -458,6 +462,32 @@
               <span class="text-gray-700">Compute from X and raw.X</span>
             </label>
           <% end %>
+
+          <% if has_spike_ins %>
+            <label class="inline-flex items-center gap-1.5 text-sm">
+              <input type="radio"
+                     name="group_action_<%= group_id %>"
+                     value="<%= Scfair::SpikeInValues::ACTION %>"
+                     <%= 'checked' if pf_action == Scfair::SpikeInValues::ACTION %>
+                     data-action="change->compliance-fix#toggleGroupAction"
+                     data-group-id="<%= group_id %>"
+                     class="text-blue-600 focus:ring-blue-500">
+              <span class="text-gray-700">Set spike-in values</span>
+            </label>
+          <% end %>
+        </div>
+      <% end %>
+
+      <%# ── Spike-in rows set to the schema's value (Scfair::SpikeInValues) ── %>
+      <% if has_spike_ins && !is_constrained %>
+        <div id="spike_ins_<%= group_id %>" class="<%= pf_action == Scfair::SpikeInValues::ACTION ? '' : 'hidden' %> pl-6">
+          <div class="bg-gray-50 border border-gray-200 rounded-md p-3 text-xs text-gray-600">
+            <p>
+              Every feature whose <code>feature_biotype</code> is <code>spike-in</code> (ERCC controls) gets
+              <code><%= spike_in_value %></code>, as the schema requires. Gene rows keep their current values; a gene
+              error, if any, is not changed by this action. Applied to every LOOM file of the project.
+            </p>
+          </div>
         </div>
       <% end %>
 
@@ -996,6 +1026,7 @@
                               when 'map_from' then 'map_from'
                               when 'set_value' then 'set_value'
                               when 'compute_from_matrices' then 'compute_from_matrices'
+                              when Scfair::SpikeInValues::ACTION then Scfair::SpikeInValues::ACTION
                               else 'skip'
                               end
       %>

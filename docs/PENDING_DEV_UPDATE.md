@@ -549,6 +549,20 @@ After the deploy, on production (in its own container, so a website restart does
 On 2026-12-21: 38 such projects on production (8 v8 and 2 v5 live, 28 v8 archived); dev's two
 public projects have no scFAIR metadata, so nothing to fix there.
 
+Spike-ins: parse.v8.py writes `feature_chromosome = "spike-in"` for ERCC features where the
+schema wants `"na"` (le9sfu on production: its 92 ERCC rows). The fix form did not show the
+error: the var annotation checks (`var.cross_field.feature_type` / `feature_chromosome`) were
+not tied to their field groups. Those groups now get the error and offer "Set spike-in values"
+(rules.yaml `compute_action: spike_ins`, `Scfair::SpikeInValues`): only the rows whose
+`feature_biotype` is `spike-in` get `na` / `synthetic`, on every loom of the project, the
+previous column kept as `.bkp.N`. `ComplianceAutoFix` does the same when the check fails. To
+fix le9sfu after the deploy (a new state file: it is marked done in the first run's):
+
+    docker compose run -d --rm --name asap_autofix -e ONLY=le9sfu -e STATE_NAME=autofix_le9sfu \
+      website bash -lc 'bin/rake compliance:autofix_public >> log/compliance_autofix_le9sfu.log 2>&1'
+
+The parser change (`"na"` at the source) is for asap_run.
+
 Options to choose the projects: `INCLUDE_UNVALIDATED=1` also takes the public projects that never
 went through compliance (their first validation is made by the task: on production 86 more, v4 to
 v7, 19 of them live), `VERSIONS=5,6` keeps these version_ids, and

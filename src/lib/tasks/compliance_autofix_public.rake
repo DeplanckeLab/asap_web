@@ -2,9 +2,10 @@
 
 # Fixes, without a person, the compliance errors of public projects that ASAP can settle from the data
 # (ComplianceAutoFix: label columns that no longer match the names of their ontology IDs; feature_is_filtered from X
-# and raw.X), then re-exports the H5AD of each matrix loom, only when the loom was fixed. Projects: public, v4 or later,
-# that went through compliance (a ComplianceValidation row). An archived project is restored from S3 first (after a
-# server-side copy of its archive, <key><BACKUP_SUFFIX>) and archived again at the end, also after an error.
+# and raw.X; the feature_type / feature_chromosome of spike-in rows), then re-exports the H5AD of each matrix loom,
+# only when the loom was fixed. Projects: public, v4 or later, that went through compliance (a ComplianceValidation
+# row). An archived project is restored from S3 first (after a server-side copy of its archive, <key><BACKUP_SUFFIX>)
+# and archived again at the end, also after an error.
 #
 # Long: run it in its own container, so a website restart does not stop it:
 #   docker compose run -d --rm --name asap_autofix website bash -lc \
@@ -129,6 +130,10 @@ class AutofixPublicRun
         (result[:errors_after] ? ", #{result[:errors_after]} after" : ''))
     Array(result.dig(:plan, :labels)).each do |path, changes|
       changes.each { |id, now, expected| log("    #{path}: #{id} '#{now}' -> '#{expected}'") }
+    end
+    Array(result.dig(:plan, :spike_ins)).each do |path, changes|
+      expected = Scfair::SpikeInValues.expected(path)
+      changes.each { |now, n| log("    #{path}: #{n} spike-in row(s) '#{now}' -> '#{expected}'") }
     end
     log('    feature_is_filtered: computed from X and raw.X') if result.dig(:plan, :feature_is_filtered)
     Array(result[:remaining]).first(10).each { |m| log("    remaining: #{m.to_s[0, 300]}") }

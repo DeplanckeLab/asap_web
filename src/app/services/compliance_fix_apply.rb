@@ -211,6 +211,10 @@ module ComplianceFixApply
           else
             ops << { op: 'set_value', target: field_hdf5, value: value }
           end
+
+        elsif action == Scfair::SpikeInValues::ACTION
+          source = adjust_source_if_versioned(field_path, variant_versioned)
+          ops << Scfair::SpikeInValues.loom_op(field_path, source: strip_leading_slash(source), target: field_hdf5)
         end
       end
 
@@ -362,6 +366,13 @@ module ComplianceFixApply
 
       applied_entry = { field: field_path, action: 'set_value', value: value }
 
+    elsif action == Scfair::SpikeInValues::ACTION
+      # Only the spike-in rows change: the column is rewritten from itself (from its .bkp.N copy when archived above).
+      source = adjust_source_if_versioned(field_path, versioned_paths)
+      ops << Scfair::SpikeInValues.loom_op(field_path, source: strip_leading_slash(source), target: field_hdf5)
+
+      applied_entry = { field: field_path, action: action, value: Scfair::SpikeInValues.expected(field_path) }
+
     else
       return nil
     end
@@ -413,6 +424,8 @@ module ComplianceFixApply
   #   { op: 'set_value', target: 'col_attrs/sex', value: 'female' }
   #   { op: 'set_global_attr', attr_name: 'title', value: 'My Dataset' }
   #   { op: 'set_global_attr', attr_name: 'ensembl_release', value: '115', dtype: 'int' }  (see set_global_attr_op)
+  #   { op: 'set_where', source: 'row_attrs/feature_chromosome', target: 'row_attrs/feature_chromosome',
+  #     where: 'row_attrs/feature_biotype', equals: 'spike-in', value: 'na' }  (Scfair::SpikeInValues.loom_op)
   #
   # Returns a hash with results per operation index: { 0 => { "status" => "ok" }, ... }
   # On total failure returns nil.
@@ -433,6 +446,31 @@ module ComplianceFixApply
 
       def decode(v):
           return v.decode() if hasattr(v, 'decode') else str(v)
+
+      # set_where (Scfair::SpikeInValues.loom_op): target = source, with value on the rows where the where column
+      # equals equals. Returns (True, rows changed) or (False, reason).
+      def set_where(f, op):
+          source, target, where = op['source'], op['target'], op['where']
+          if source not in f:
+              return False, 'source not found: ' + source
+          if where not in f:
+              return False, 'condition column not found: ' + where
+          vals = [decode(v) for v in f[source][:]]
+          cond = [decode(v) for v in f[where][:]]
+          if len(vals) != len(cond):
+              return False, 'source and condition column lengths differ'
+          changed = 0
+          out = []
+          for v, c in zip(vals, cond):
+              if c == op['equals'] and v != op['value']:
+                  out.append(op['value'])
+                  changed += 1
+              else:
+                  out.append(v)
+          if target in f:
+              del f[target]
+          f.create_dataset(target, data=np.array(out, dtype=h5py.special_dtype(vlen=str)))
+          return True, changed
 
       loom_path = sys.argv[1]
       ops = json.loads(base64.b64decode(sys.argv[2]).decode('utf-8'))
@@ -522,6 +560,10 @@ module ComplianceFixApply
                           f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
                       results[key] = {'status': 'ok'}
 
+                  elif kind == 'set_where':
+                      ok, info = set_where(f, op)
+                      results[key] = {'status': 'ok', 'n_changed': info} if ok else {'status': 'error', 'reason': info}
+
                   elif kind == 'read_categories':
                       field = op['field']
                       if field not in f:
@@ -601,6 +643,31 @@ module ComplianceFixApply
 
       def decode(v):
           return v.decode() if hasattr(v, 'decode') else str(v)
+
+      # set_where (Scfair::SpikeInValues.loom_op): target = source, with value on the rows where the where column
+      # equals equals. Returns (True, rows changed) or (False, reason).
+      def set_where(f, op):
+          source, target, where = op['source'], op['target'], op['where']
+          if source not in f:
+              return False, 'source not found: ' + source
+          if where not in f:
+              return False, 'condition column not found: ' + where
+          vals = [decode(v) for v in f[source][:]]
+          cond = [decode(v) for v in f[where][:]]
+          if len(vals) != len(cond):
+              return False, 'source and condition column lengths differ'
+          changed = 0
+          out = []
+          for v, c in zip(vals, cond):
+              if c == op['equals'] and v != op['value']:
+                  out.append(op['value'])
+                  changed += 1
+              else:
+                  out.append(v)
+          if target in f:
+              del f[target]
+          f.create_dataset(target, data=np.array(out, dtype=h5py.special_dtype(vlen=str)))
+          return True, changed
 
       payload = json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'))
       all_results = {}
@@ -689,6 +756,10 @@ module ComplianceFixApply
                               else:
                                   f.create_dataset(attrs_path, data=np.array([value], dtype=h5py.special_dtype(vlen=str)))
                               file_results[key] = {'status': 'ok'}
+
+                          elif kind == 'set_where':
+                              ok, info = set_where(f, op)
+                              file_results[key] = {'status': 'ok', 'n_changed': info} if ok else {'status': 'error', 'reason': info}
 
                           else:
                               file_results[key] = {'status': 'error', 'reason': 'unknown op: ' + kind}
